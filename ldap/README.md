@@ -616,7 +616,7 @@ bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--allow-bind-mo
 
 ## 在這台還原
 
-先在目標機器執行 `sudo bash fix-local-uid.sh restore --dry-run` 只列出要還原的項目。確認後執行 `sudo bash fix-local-uid.sh restore`。還原會讓編號回到可能與 NAS 撞號的範圍。還原 uid 或只還原主要群組時，都會先列出受影響的 Docker bind mount 來源，並另外要求同意。只還原主要群組時，會檢查家目錄內屬於目前主要群組的檔案。
+先在目標機器執行 `sudo bash fix-local-uid.sh restore --dry-run` 只列出要還原的項目。確認後執行 `sudo bash fix-local-uid.sh restore`。還原會讓編號回到可能與 NAS 撞號的範圍。還原 uid 或只還原主要群組時，都會先列出受影響的 Docker bind mount 來源，並另外要求同意。只還原主要群組時，會列出含有該群組檔案的來源，不限家目錄，所以可能多列。
 
 用 `--host` 還原多台機器時（含 `install-all.sh remove` 第 2 步），會先查完所有目標。實際還原時，任一台未通過檢查（包括查不到容器掛載）就整批停止，只有加上 `--allow-bind-mounts` 才會跳過未通過的機器、繼續還原其餘機器，最後仍以非零狀態結束。只要有一台的掛載受影響且未取得同意，整批都不還原。`--yes` 不代表同意修改掛載來源。非互動執行時，請單獨執行 `fix-local-uid.sh restore` 並加上 `--allow-bind-mounts`，完成後再繼續移除。
 

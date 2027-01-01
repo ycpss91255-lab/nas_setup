@@ -42,6 +42,7 @@
 # 動手前列出受影響的來源(含停止的容器),另外確認。沒有 docker 指令就不檢查。
 # 只查系統的 docker,不含 rootless docker、K3s hostPath;來源是 / 的不列。
 # 查不到時,here 也要確認,從自己的電腦執行會跳過那台,bind-mounts 會回報錯誤。
+# 從自己的電腦 restore 時,任一台沒通過檢查就全部不還原,加 --allow-bind-mounts 才跳過那台。
 # 非互動執行要事先加 --allow-bind-mounts 才能同意,--yes 不算同意。
 # 之後新增的本機帳號也從新編號開始、不加入群組 100:
 #   /etc/login.defs   UID_MIN、GID_MIN(useradd 用)
@@ -636,7 +637,7 @@ restore_uid_free() {
 
 restore_tool() {
     local dry=0 restoring=1 binds plan=() mplan=() rec u cur uid old new saved_linger created gid group members pending
-    local file bak hash orig previous actual found=0 nas_group home group_tests=()
+    local file bak hash orig previous actual found=0 nas_group group_tests=()
     local -A targets=()
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF restore"
     while [ $# -gt 0 ]; do
@@ -664,11 +665,8 @@ restore_tool() {
                 ;;
             gid:*)
                 read -r uid old new created pending < "$rec"
-                IFS=: read -r gid home < <(awk -F: -v u="$u" '$1==u {print $4 ":" $6}' /etc/passwd) || stale_restore "$u:找不到本機帳號"
-                if [ "$gid" = "$new" ] && [ -d "$home" ]; then
-                    home="$(readlink -f -- "$home" | sed 's/[][?*\\]/\\&/g')"
-                    group_tests+=(${group_tests[0]+-o} \( -gid "$new" \( -path "$home" -o -path "${home%/}/*" \) \))
-                fi
+                gid="$(awk -F: -v u="$u" '$1==u {print $4; f=1} END {exit !f}' /etc/passwd)" || stale_restore "$u:找不到本機帳號"
+                [ "$gid" != "$new" ] || group_tests+=(${group_tests[0]+-o} -gid "$new")
                 [ "$gid" = "$new" ] || { [ "$gid" = "$old" ] && [ "$pending" = restore ]; } ||
                     stale_restore "$u:主要群組與記錄不符,若主要群組尚未改完請先重跑 here"
                 [ "$old" != "$NAS_GID" ] || [ -n "$nas_group" ] || stale_restore "找不到本機群組 $NAS_GID"
