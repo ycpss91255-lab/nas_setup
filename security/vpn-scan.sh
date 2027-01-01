@@ -4,6 +4,7 @@ export LC_ALL=C
 R=${VPN_SCAN_ROOT:-}
 [[ $R ]] || PATH=/usr/sbin:/usr/bin:/sbin:/bin
 (( EUID == 0 )) || { echo '需要 root' >&2; exit 1; }
+[[ ${VPN_SCAN_CHILD:-} ]] || VPN_SCAN_CHILD=1 exec timeout -k 10 "${VPN_SCAN_LIMIT:-900}" bash "$0"
 
 NAMES='tailscaled?|derper|headscale|wg|wg-quick|wireguard(-go)?|boringtun(-cli)?|amneziawg(-go)?|openvpn3?|openvpn3-.*|openvpn-(client|server)|zerotier(-one|-cli)?|cloudflared|warp-(svc|cli|taskbar)|frpc|frps|ngrok|nebula|netbird(-ui)?|netclient|twingated?|softether.*|vpn(client|server|bridge|cmd|c|agentd?)|hamachid?|v2ray|v2raya|xray|sing-box|clash(-verge.*|-meta.*|-premium.*|-linux.*)?|mihomo|hysteria2?|tuic-(client|server)|trojan(-go)?|ss-(local|redir|server|tunnel)|ssserver|sslocal|shadowsocks.*|chisel|rathole|tincd?|n2n|supernode|protonvpn.*|nordvpnd?|mullvad.*|expressvpnd?|surfshark.*|windscribe.*|openconnect|ocserv|gpclient|globalprotect.*|pangp.*|openfortivpn|forticlient.*|charon(-nm|-systemd)?|strongswan.*|swanctl|xl2tpd|pptpd?|pppd|sshuttle|tun2socks|iodined?|innernet|firezone.*|easytier.*|tor'
 PACKAGES='tailscale|wireguard(-tools|-go|-dkms)?|amneziawg.*|openvpn3?(-client)?|zerotier-one|strongswan(-starter|-swanctl)?|libreswan|xl2tpd|pptpd|cloudflared|cloudflare-warp|frp[cs]?|ngrok|nebula|netbird(-ui)?|twingate.*|softether.*|logmein-hamachi|v2raya?|xray|sing-box|clash.*|mihomo|hysteria|trojan(-go)?|shadowsocks.*|sshuttle|tinc|n2n|nordvpn.*|protonvpn.*|proton-vpn.*|mullvad.*|expressvpn|openconnect|ocserv|openfortivpn|forticlient|globalprotect.*|vpnc|iodine|chisel|tor'
@@ -13,42 +14,85 @@ DEFAULTS='tunl0|gre0|gretap0|erspan0|sit0|ip6tnl0|ip_vti0|ip6_vti0|ip6gre0'
 
 emit() {
     local field line=VPN
-    for field; do line+=$'\t'${field//[[:cntrl:]]/}; done
+    for field; do field=${field//[[:cntrl:]]/}; line+=$'\t'${field:--}; done
     printf '%s\n' "$line"
 }
 gap() { emit GAP "$1" - - "$2"; }
-owner() { stat -c %U "$1" 2>/dev/null || echo '?'; }
+brief() { timeout -k 5 30 "$@"; }
+account() { local name; name=$(getent passwd "$1" | cut -d: -f1); echo "${name:-$1}"; }
+owner() { account "$(stat -c %u "$1" 2>/dev/null || echo '?')"; }
+field() { sed -n "s/^$2:[[:space:]]*\([^[:space:]]*\).*/\1/p" "$1/status" 2>/dev/null; }
+runner() { account "$(field "$1" Uid)"; }
+arguments() { tr '\n\0' ' \n' < "$1/cmdline"; }
 
-declare -A handles=() devices=() normal=() other=()
+grab() {
+    local label=$1 path=$2 state
+    shift 2
+    REPLY=$("$@" 2>/dev/null) && return 0
+    sleep 0.1
+    REPLY=$("$@" 2>/dev/null) && return 0
+    state=$(field "${path%%/fd/*}" State)
+    [[ ( -e $path || -L $path ) && $state != [ZX] ]] && lost[$label]=$(( ${lost[$label]:-0} + 1 ))
+    return 1
+}
+
+report_lost() {
+    local label
+    for label in "${!lost[@]}"; do gap "$1" "${lost[$label]} 個程序的${label}讀不到"; done
+    lost=()
+}
+
+judge() {
+    local kind=$1 what=$2 rc=$3 partial=$4 count
+    (( rc )) || return 0
+    if (( rc == 124 || rc == 137 )); then gap "$kind" "$what 沒有找完，逾時或被中斷"; return; fi
+    if (( rc != partial )) || [[ ! -s $errors ]]; then gap "$kind" "$what 沒有找完，結束碼 $rc"; return; fi
+    count=$(grep -cvE 'No such file or directory|No such process' "$errors") || count=0
+    (( count == 0 )) || gap "$kind" "$what 有 $count 個位置讀不到"
+}
+
+trusted() {
+    local exe
+    exe=$(readlink "$1/exe" 2>/dev/null)
+    [[ $exe =~ ^/usr/bin/(slirp4netns|qemu-system-[a-z0-9_]+)$ && $1/exe -ef $R$exe ]]
+}
+
+declare -A handles=() devices=() normal=() other=() lost=()
 
 collect_namespaces() {
     local p pid link root mnt rest path
     local -A seen=()
-    handles=()
+    handles=() lost=()
     for p in "$R"/proc/[0-9]*; do
         pid=${p##*/}
-        link=$(readlink "$p/ns/net" 2>/dev/null) || continue
+        grab 網路命名空間 "$p" readlink "$p/ns/net" || continue
+        link=$REPLY
         handles[$link]+="$p/ns/net "
-        mnt=$(readlink "$p/ns/mnt" 2>/dev/null) || continue
+        grab 掛載命名空間 "$p" readlink "$p/ns/mnt" || continue
+        mnt=$REPLY
         [[ ${seen[$mnt]+x} ]] && continue
+        grab 掛載清單 "$p" cat "$p/mountinfo" || continue
         seen[$mnt]=1
         while read -r _ _ _ root path rest; do
             [[ $rest == *' - nsfs '* && $root == net:* ]] || continue
             handles[$root]+="$R/proc/$pid/root$path "
-        done < <(cat "$p/mountinfo" 2>/dev/null)
+        done <<< "$REPLY"
     done
 }
 
 read_namespace() {
     local handle links ports count
-    for handle in $1; do
-        links=$(nsenter --net="$handle" ip -d -o link 2>/dev/null) && [[ $links ]] || continue
-        ports=$(nsenter --net="$handle" ss -Hlntup 2>/dev/null) || continue
-        count=$(nsenter --net="$handle" ip xfrm state count 2>/dev/null) || count=
+    for handle in $2; do
+        [[ $(brief stat -Lfc %T "$handle" 2>/dev/null) == nsfs && $(brief stat -Lc %i "$handle" 2>/dev/null) == "${1//[^0-9]/}" ]] || continue
+        links=$(brief nsenter --net="$handle" ip -d -o link 2>/dev/null) && [[ $links ]] || continue
+        ports=$(brief nsenter --net="$handle" ss -Hlntup 2>/dev/null) || continue
+        count=$(brief nsenter --net="$handle" ip xfrm state count 2>&1) || count+=' failed'
         scan_links "$links"
         scan_ports "$ports"
-        if [[ $count =~ count\ ([0-9]+) ]] && (( BASH_REMATCH[1] > 0 )); then
-            emit RUN IPsec - xfrm "${BASH_REMATCH[1]} 條連線"
+        if [[ $count =~ count\ ([0-9]+) && $count != *failed ]]; then
+            if (( BASH_REMATCH[1] > 0 )); then emit RUN IPsec - xfrm "${BASH_REMATCH[1]} 條連線"; fi
+        elif [[ $count != *'Protocol not supported'* ]]; then
+            gap 網路 "$1 的 IPsec 狀態讀不到"
         fi
         return 0
     done
@@ -58,12 +102,12 @@ read_namespace() {
 scan_links() {
     local line name kind
     while IFS= read -r line; do
-        name=${line#*: }; name=${name%%:*}; name=${name%%@*}
-        [[ $name =~ ^($DEFAULTS)$ ]] && continue
+        name=${line#*: }; name=${name%%: *}
         [[ $line =~ \\\ +($KINDS)(\ |$) ]] || continue
         kind=${BASH_REMATCH[1]}
+        [[ ! $kind =~ ^(wireguard|amneziawg|ovpn|tun|ppp)$ && ${name%%@*} =~ ^($DEFAULTS)$ ]] && continue
         if [[ $kind == tun ]]; then
-            devices[$name]=$(( ${devices[$name]:-0} + 1 ))
+            devices[x$name]=$(( ${devices[x$name]:-0} + 1 ))
         else
             emit RUN 網卡 - "$name" "$kind"
         fi
@@ -80,7 +124,7 @@ scan_ports() {
             *) continue ;;
         esac
         [[ $address == 127.* || $address == '[::1]'* ]] && continue
-        [[ $who == *'"slirp4netns"'* || $who == *'"qemu-system'* ]] && continue
+        [[ $who =~ pid=([0-9]+) ]] && trusted "$R/proc/${BASH_REMATCH[1]}" && continue
         [[ ${seen[$proto$port]+x} ]] && continue
         seen[$proto$port]=1
         who=${who#*\"} who=${who%%\"*}
@@ -94,75 +138,84 @@ scan_network() {
     collect_namespaces
     (( ${#handles[@]} )) || { gap 網路 '讀不到任何網路命名空間'; return; }
     for ns in "${!handles[@]}"; do
-        read_namespace "${handles[$ns]}" || retry+=("$ns")
+        read_namespace "$ns" "${handles[$ns]}" || retry+=("$ns")
     done
-    (( ${#retry[@]} )) || return 0
-    collect_namespaces
-    for ns in "${retry[@]}"; do
-        [[ ${handles[$ns]:-} ]] || continue
-        read_namespace "${handles[$ns]}" || gap 網路 "$ns 讀不到"
-    done
+    if (( ${#retry[@]} )); then
+        collect_namespaces
+        for ns in "${retry[@]}"; do
+            [[ ${handles[$ns]:-} ]] || continue
+            read_namespace "$ns" "${handles[$ns]}" || gap 網路 "$ns 讀不到"
+        done
+    fi
+    report_lost 網路
 }
 
 scan_tun() {
-    local fd p comm exe name key value
+    local fd fds p comm exe name key value rc=0 have known unknown
+    fds=$(find "$R"/proc/[0-9]*/fd -maxdepth 1 -lname /dev/net/tun 2> "$errors") || rc=$?
+    judge 網路 '虛擬網卡的使用者' "$rc" 1
     while IFS= read -r fd; do
+        [[ $fd ]] || continue
         p=${fd%/fd/*}
-        comm=$(cat "$p/comm" 2>/dev/null) || continue
-        exe=$(readlink "$p/exe" 2>/dev/null)
+        grab 虛擬網卡 "$fd" cat "$p/fdinfo/${fd##*/}" || continue
         name=
         while read -r key value; do
             [[ $key == iff: ]] && name=$value
-        done < <(cat "$p/fdinfo/${fd##*/}" 2>/dev/null)
-        if [[ $exe =~ ^/usr/bin/(slirp4netns|qemu-system-[a-z0-9_]+)$ && $(stat -Lc %u "$p/exe" 2>/dev/null) == 0 ]]; then
-            [[ $name ]] && normal[$name]=$(( ${normal[$name]:-0} + 1 ))
+        done <<< "$REPLY"
+        if trusted "$p"; then
+            [[ $name ]] && normal[x$name]=$(( ${normal[x$name]:-0} + 1 ))
         else
-            [[ $name ]] && other[$name]=$(( ${other[$name]:-0} + 1 ))
-            emit RUN 虛擬網卡 "$(owner "$p")" "$comm" "使用 ${name:-/dev/net/tun}，程式 $exe"
+            [[ $name ]] && other[x$name]=$(( ${other[x$name]:-0} + 1 ))
+            comm=$(cat "$p/comm" 2>/dev/null)
+            exe=$(readlink "$p/exe" 2>/dev/null)
+            emit RUN 虛擬網卡 "$(runner "$p")" "$comm" "使用 ${name:-/dev/net/tun}，程式 $exe"
         fi
-    done < <(find "$R"/proc/[0-9]*/fd -maxdepth 1 -lname /dev/net/tun 2>/dev/null)
+    done <<< "$fds"
     for name in "${!devices[@]}"; do
-        if (( devices[$name] > ${normal[$name]:-0} + ${other[$name]:-0} )); then
-            emit RUN 虛擬網卡 - "$name" '找不到使用它的程序'
-        fi
+        have=${devices[$name]} known=${normal[$name]:-0} unknown=${other[$name]:-0}
+        if (( have > known + unknown )); then emit RUN 虛擬網卡 - "${name#x}" '找不到使用它的程序'; fi
     done
     for name in "${!normal[@]}"; do
-        if (( normal[$name] > ${devices[$name]:-0} )); then
-            gap 網路 "虛擬網卡 $name 所在的容器網路沒讀到"
-        fi
+        known=${normal[$name]} have=${devices[$name]:-0}
+        if (( known > have )); then gap 網路 "虛擬網卡 ${name#x} 所在的容器網路沒讀到"; fi
     done
+    report_lost 網路
 }
 
 scan_processes() {
     local p comm exe base line word hit found=0
     local -a argv
     for p in "$R"/proc/[0-9]*; do
-        comm=$(cat "$p/comm" 2>/dev/null) || continue
+        grab 名稱 "$p" cat "$p/comm" || continue
+        comm=$REPLY
         found=1
-        exe=$(readlink "$p/exe" 2>/dev/null)
-        base=${exe% (deleted)}
+        grab 指令 "$p" arguments "$p" || continue
         argv=()
-        mapfile -d '' -t argv < <(cat "$p/cmdline" 2>/dev/null)
+        mapfile -t argv <<< "$REPLY"
+        exe=$(readlink "$p/exe" 2>/dev/null)
+        if [[ ! $exe && $REPLY ]]; then grab 程式位置 "$p" readlink "$p/exe" && exe=$REPLY; fi
+        base=${exe% (deleted)}
         line=${argv[0]:-}
         set -- "$comm" "${base##*/}" "${line##*/}"
-        [[ ${line##*/} =~ ^(ba|da|z)?sh$|^(python|node|perl)[0-9.]*$ && ${argv[1]:-} != -* ]] && set -- "$@" "${argv[1]##*/}"
+        [[ ${line##*/} =~ ^(ba|da|z)?sh$|^(python|node|perl)[0-9.]*$ && ${argv[1]:-} && ${argv[1]} != -* ]] && set -- "$@" "${argv[1]##*/}"
         hit=
         for word; do [[ ${word,,} =~ ^($NAMES)(\.exe|\.py|\.appimage)?$ ]] && hit=$word; done
-        [[ $hit ]] && emit RUN 程序 "$(owner "$p")" "$hit" "程式 $exe"
+        [[ $hit ]] && emit RUN 程序 "$(runner "$p")" "$hit" "程式 $exe"
     done
     (( found )) || gap 程序 '讀不到任何程序'
+    report_lost 程序
 }
 
 scan_services() {
     local units unit sub state
-    if ! units=$(systemctl list-units --all --type=service --plain --no-legend 2>/dev/null); then
+    if ! units=$(brief systemctl list-units --all --type=service --plain --no-legend 2>/dev/null); then
         gap 服務 'systemctl 沒有回應'
         return
     fi
     while read -r unit _ _ sub _; do
         [[ $unit =~ ^($NAMES)(@.*)?\.service$ && $sub == running ]] && emit RUN 服務 root "$unit" 執行中
     done <<< "$units"
-    units=$(systemctl list-unit-files --type=service --no-legend 2>/dev/null) || { gap 服務 '讀不到服務清單'; return; }
+    units=$(brief systemctl list-unit-files --type=service --no-legend 2>/dev/null) || { gap 服務 '讀不到服務清單'; return; }
     while read -r unit state _; do
         [[ $unit == openvpn.service ]] && continue
         [[ $unit =~ ^($NAMES)(@.*)?\.service$ && $state == enabled* ]] && emit INST 服務 root "$unit" 開機會啟動
@@ -178,7 +231,7 @@ scan_packages() {
         [[ $status == installed && $name =~ ^($PACKAGES)$ ]] && emit INST 套件 root "$name" -
     done <<< "$list"
     if command -v snap >/dev/null; then
-        list=$(timeout 30 snap list 2>/dev/null) || gap 套件 'snap 沒有回應'
+        list=$(brief snap list 2>/dev/null) || gap 套件 'snap 沒有回應'
         while read -r name _; do
             [[ $name =~ ^($PACKAGES)$ ]] && emit INST snap root "$name" -
         done <<< "$list"
@@ -186,34 +239,48 @@ scan_packages() {
     return 0
 }
 
+search() {
+    local what=$1 pattern=$2 file out rc=0
+    local -a paths=()
+    shift 2
+    for file; do [[ -e $file ]] && paths+=("$file"); done
+    (( ${#paths[@]} )) || return 0
+    out=$(grep -rlwE "$pattern" "${paths[@]}" 2> "$errors") || rc=$?
+    (( rc == 1 )) || judge 設定檔 "$what" "$rc" 2
+    while IFS= read -r file; do
+        [[ $file ]] && emit INST 連線設定 root "${file#"$R"}" -
+    done <<< "$out"
+}
+
 scan_configs() {
-    local file dir
+    local file dir out rc
     for dir in wireguard amnezia openvpn cloudflared sing-box xray v2ray frp nebula netbird ipsec.d/private swanctl/conf.d; do
         [[ -d $R/etc/$dir ]] || continue
+        rc=0
+        out=$(find "$R/etc/$dir" -maxdepth 2 \( -type f -o -type l \) ! -name update-resolv-conf ! -iname 'readme*' 2> "$errors") || rc=$?
+        judge 設定檔 "/etc/$dir" "$rc" 1
         while IFS= read -r file; do
-            emit INST 設定檔 root "${file#"$R"}" -
-        done < <(find "$R/etc/$dir" -maxdepth 2 \( -type f -o -type l \) ! -name update-resolv-conf ! -iname 'readme*' 2>/dev/null)
+            [[ $file ]] && emit INST 設定檔 root "${file#"$R"}" -
+        done <<< "$out"
     done
     for file in "$R"/var/lib/tailscale/tailscaled.state "$R"/var/lib/zerotier-one/identity.public; do
         [[ -e $file ]] && emit INST 設定檔 root "${file#"$R"}" -
     done
-    while IFS= read -r file; do
-        emit INST 連線設定 root "${file#"$R"}" -
-    done < <(
-        grep -rlE '^type=(vpn|wireguard)$' "$R"/{etc,run}/NetworkManager/system-connections 2>/dev/null
-        grep -rlE '^[[:space:]]*Kind=(wireguard|tun|tap)' "$R"/{etc,run}/systemd/network 2>/dev/null
-        grep -rlE 'mode:[[:space:]]*wireguard' "$R"/etc/netplan 2>/dev/null
-        grep -rlwE 'tailscaled?|openvpn|wg-quick|zerotier-one|cloudflared|frpc|ngrok|sing-box|xray' "$R"/etc/crontab "$R"/etc/cron.* "$R"/var/spool/cron 2>/dev/null
-    )
+    search 網路連線設定 '^type=(vpn|wireguard)$' "$R"/{etc,run}/NetworkManager/system-connections
+    search 網路介面設定 '^[[:space:]]*Kind=(wireguard|tun|tap)' "$R"/{etc,run}/systemd/network
+    search netplan 'mode:[[:space:]]*wireguard' "$R"/etc/netplan
+    search 排程 'tailscaled?|openvpn|wg-quick|zerotier-one|cloudflared|frpc|ngrok|sing-box|xray' "$R"/etc/crontab "$R"/etc/cron.* "$R"/var/spool/cron
 }
 
 list_containers() {
-    local sock=$1 user=$2 list state name image
-    if ! list=$(timeout 30 docker -H "unix://$sock" ps -a --no-trunc --format '{{.State}}	{{.Names}}	{{.Image}}' 2>/dev/null); then
+    local sock=$1 user=$2 uid=$3 list state name image count=0
+    if ! list=$(brief setpriv --reuid="$uid" --regid="$uid" --clear-groups env HOME=/ docker -H "unix://$sock" ps -a --no-trunc --format '{{.State}}	{{.Names}}	{{.Image}}' 2>/dev/null | head -c 1000000); then
         gap 容器 "$user 的 Docker 沒有回應"
         return
     fi
     while IFS=$'\t' read -r state name image; do
+        [[ $state ]] || continue
+        count=$((count+1))
         [[ ${name,,} =~ $IMAGES || ${image,,} =~ $IMAGES ]] || continue
         if [[ $state == running ]]; then
             emit RUN 容器 "$user" "$name" "$image"
@@ -221,58 +288,72 @@ list_containers() {
             emit INST 容器 "$user" "$name" "$image（$state）"
         fi
     done <<< "$list"
+    live[$user]=$count
 }
 
 scan_containers() {
-    local sock dir user count
+    local sock dir user uid count out rc
     local -A live=()
-    if [[ -e $R/run/docker.sock ]]; then
-        live[root]=1
-        list_containers "$R/run/docker.sock" root
-    fi
+    if [[ -e $R/run/docker.sock ]]; then list_containers "$R/run/docker.sock" root 0; fi
     for sock in "$R"/run/user/*/docker.sock; do
-        [[ -e $sock ]] || continue
-        user=$(owner "$sock")
-        live[$user]=1
-        list_containers "$sock" "$user"
+        [[ -e $sock || -L $sock ]] || continue
+        uid=${sock%/docker.sock} uid=${uid##*/}
+        user=$(account "$uid")
+        if [[ -L $sock || ! -S $sock || $(stat -c %u "$sock" 2>/dev/null) != "$uid" ]]; then
+            gap 容器 "$user 的 Docker 連線檔類型或擁有者不符"
+            continue
+        fi
+        list_containers "$sock" "$user" "$uid"
     done
     for dir in "$R"/var/lib/docker "$R"/var/lib/rootless-docker/* "$R"/home/*/.local/share/docker; do
         [[ -d $dir/containers ]] || continue
-        count=$(find "$dir/containers" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
-        (( count )) || continue
         case $dir in
             */var/lib/docker) user=root ;;
-            */rootless-docker/*) user=$(getent passwd "${dir##*/}" | cut -d: -f1); user=${user:-${dir##*/}} ;;
+            */rootless-docker/*) user=$(account "${dir##*/}") ;;
             *) user=$(owner "$dir") ;;
         esac
-        [[ ${live[$user]:-} ]] || gap 容器 "$user 的 Docker 沒在執行，$count 個容器沒檢查"
+        rc=0
+        out=$(find "$dir/containers" -mindepth 1 -maxdepth 1 -type d -printf x 2> "$errors") || rc=$?
+        judge 容器 "$user 的 Docker 資料" "$rc" 1
+        count=${#out}
+        (( count )) || continue
+        if [[ ! ${live[$user]:-} ]]; then
+            gap 容器 "$user 的 Docker 沒在執行，$count 個容器沒檢查"
+        elif [[ $count -gt ${live[$user]} ]]; then
+            gap 容器 "$user 的 Docker 有 $count 個容器，只讀到 ${live[$user]} 個"
+        fi
     done
     if command -v podman >/dev/null; then gap 容器 '有 podman，沒有檢查它的容器'; fi
     return 0
 }
 
 scan_files() {
-    local target type line count rc errors out user path status
+    local target type line rc out user path
     local -a roots=()
-    for path in home root opt srv usr/local var/tmp tmp; do
-        [[ -d $R/$path ]] && roots+=("$R/$path")
-    done
-    if ! out=$(findmnt -rno TARGET,FSTYPE 2>/dev/null); then gap 檔名 '讀不到掛載清單'; fi
+    local -A network=()
+    if ! out=$(brief findmnt -rno TARGET,FSTYPE 2>/dev/null); then gap 檔名 '讀不到掛載清單'; fi
     while read -r target type; do
+        [[ $target ]] || continue
+        printf -v target %b "$target"
         case $type in
             ext[234]|xfs|btrfs|zfs|f2fs|ntfs*|exfat|fuseblk) ;;
             nfs*|cifs|fuse.sshfs)
-                [[ $target == /home || $target == /home/* ]] && gap 檔名 "網路資料夾 $target 沒檢查"
+                network[$target]=1
+                case $target in /home|/home/*|/root|/opt|/srv|/usr/local) gap 檔名 "網路資料夾 $target 沒檢查" ;; esac
                 continue ;;
-            *) continue ;;
+            fuse.portal|fuse.gvfsd-fuse) continue ;;
+            *)
+                [[ $target == /home || $target == /home/* ]] && gap 檔名 "$target 是 $type，沒檢查"
+                continue ;;
         esac
         case $target in
-            /|/boot|/boot/*|/snap/*|/run/*|/var/lib/docker*|/var/lib/containerd*|/var/lib/rootless*|/home) continue ;;
+            /|/boot|/boot/*|/snap/*|/run/*|/var/lib/docker*|/var/lib/containerd*|/var/lib/rootless*|/home|/root|/opt|/srv|/usr/local|/var/tmp|/tmp) continue ;;
         esac
-        printf -v target %b "$target"
         roots+=("$R$target")
     done <<< "$out"
-    errors=$(mktemp -p .) || { gap 檔名 '無法建立暫存檔'; return; }
+    for path in home root opt srv usr/local var/tmp tmp; do
+        [[ -d $R/$path && ! ${network[/$path]:-} ]] && roots+=("$R/$path")
+    done
     for path in "${roots[@]}"; do
         rc=0
         out=$(timeout "${VPN_SCAN_TIMEOUT:-300}" find "$path" -xdev \
@@ -285,16 +366,12 @@ scan_files() {
         while IFS=$'\t' read -r user line; do
             [[ $line ]] && emit INST 檔名 "$user" "${line##*/}" "${line#"$R"}"
         done <<< "$out"
-        if (( rc == 124 )); then
-            gap 檔名 "${path#"$R"} 逾時，沒有找完"
-            continue
-        fi
-        count=$(grep -cv 'No such file or directory' "$errors") || count=0
-        if (( count )); then gap 檔名 "${path#"$R"} 有 $count 個位置讀不到"; fi
+        judge 檔名 "${path#"$R"}" "$rc" 1
     done
-    rm -f -- "$errors"
 }
 
+errors=$(mktemp -p .) || { echo '無法建立暫存檔' >&2; exit 1; }
+trap 'rm -f -- "$errors"' EXIT
 scan_network
 scan_tun
 scan_processes

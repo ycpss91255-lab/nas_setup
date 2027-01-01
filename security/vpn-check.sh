@@ -3,14 +3,14 @@ set -uo pipefail
 
 usage() {
     cat <<'TXT'
-檢查納管主機上有沒有 VPN。唯讀，不安裝任何東西，不在主機留下檔案。
+檢查納管主機上有沒有 VPN。唯讀，不安裝任何東西，結束後不在主機留下檔案。
 
 用法
   bash security/vpn-check.sh [--config 檔案] [--hosts 名稱,...] [--jobs 數量]
 
 選項
   --config 檔案      設定檔，預設 ~/.config/nas_setup/vpn-check.conf
-  --hosts 名稱,...   只檢查這幾台，名稱要在主機清單裡
+  --hosts 名稱,...   只檢查這幾台，名稱要在主機清單裡，不受 SKIP 影響
   --jobs 數量        同時檢查幾台，預設 10
   -h, --help         顯示說明
 
@@ -121,8 +121,12 @@ main() {
     read_config "$config"
     [[ ${MH_HOSTS[*]:-} ]] || die '設定檔沒有 HOSTS_FILE，或主機清單是空的'
     if [[ $only ]]; then
-        IFS=, read -ra hosts <<< "$only"
-        for host in "${hosts[@]}"; do [[ ${MH_TARGET[$host]+x} ]] || die "主機清單沒有 $host"; done
+        IFS=, read -ra chosen <<< "$only"
+        for host in "${chosen[@]}"; do
+            [[ ${MH_TARGET[$host]+x} ]] || die "主機清單沒有 $host"
+            [[ " ${hosts[*]} " == *" $host "* ]] || hosts+=("$host")
+        done
+        chosen=()
     else
         hosts=("${MH_HOSTS[@]}")
     fi
