@@ -26,7 +26,8 @@ bash desktop/install-desktop-fixes.sh --host <SSH_USER>@<HOST_IP>[,<SSH_USER>@<H
 ```
 
 - 能用 SSH key 登入就直接用，不行才問密碼(sudo 也用同一個密碼)。
-- 逐台檢查:SSH、是不是桌面機、sudo、每一項的狀態。接著顯示摘要，輸入 `y` 後才開始修改。確認之前不會改任何機器。
+- 檢查每台:SSH、是不是桌面機、sudo、每一項的狀態。接著顯示摘要，輸入 `y` 後才開始修改。確認之前不會改任何機器。
+- 多台時同時檢查、同時執行。`--hosts-file <檔案>` 讀取機器清單，`--jobs <數量>` 設定同時執行的上限(預設 10)。每台的輸出各自寫在紀錄檔，結尾列出只重跑沒完成的機器的指令。詳見[多台執行](../multi-host/README.md#安裝腳本的多台執行)。
 - 不是桌面機的那台會列為「跳過」,並寫出原因。
 - 冪等：已套用的項目不會重做;全部都套用過的機器不會有任何變動。
 
@@ -160,6 +161,8 @@ sudo bash desktop/remove-desktop-fixes.sh here      # 移除這一台
 bash desktop/remove-desktop-fixes.sh --host <SSH_USER>@<HOST_IP>   # 從你的電腦,先顯示要移除的項目
 sudo bash desktop/remove-desktop-fixes.sh here                     # 在目標機器上
 ```
+
+多台時的 `--hosts-file`、`--jobs` 同安裝。
 
 依套用的反向順序還原:
 

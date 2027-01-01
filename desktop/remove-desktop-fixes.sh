@@ -11,11 +11,13 @@ usage() {
 (malcontent 套件自己有提供帳號時不刪)、pam-auth-update --remove greeter-dynamic-users。
 說明見 desktop/README.md。
 
-在你自己的電腦上執行(先顯示每台要移除的項目,輸入 y 後才動):
+在你自己的電腦上執行(先顯示每台要移除的項目,輸入 y 後才動,多台時同時移除):
   bash remove-desktop-fixes.sh --host [SSH_USER@]IP[,[SSH_USER@]IP...]
 在目標機器上直接執行:
   sudo bash remove-desktop-fixes.sh here
 
+  --hosts-file FILE   機器清單,每行「名稱 [SSH 目標]」,可重複
+  --jobs N            多台時同時執行的上限,1 到 50,預設 10
   --yes, -y    跳過最後的確認
   -h, --help   顯示這份說明
 USAGE
