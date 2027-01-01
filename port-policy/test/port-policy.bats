@@ -499,3 +499,106 @@ N
     [[ "$output" == *20000-29999* ]]
     [[ "$output" == *"lab-ports show"* ]]
 }
+
+confdir() {
+    mkdir -p "$T/d"; cp "$T/conf" "$T/d/default.conf"
+    echo ENFORCE=no > "$T/d/class-field.conf"
+    export PP_HOST=box
+}
+
+@test "設定資料夾:場域類別預設不套用,單台可以打開,也可以單台關閉" {
+    confdir
+    echo CLASS=field > "$T/d/box.conf"
+    run pp add --config "$T/d"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不套用* ]]
+    ! table || false
+    ! calls | grep -q systemd-run || false
+    printf 'CLASS=field\nENFORCE=yes\nSYSTEM_TCP=22,9100,49100\n' > "$T/d/box.conf"
+    serve tcp:49100 tcp:8000
+    pp add --config "$T/d"; pp confirm; pp check
+    [ "$(probe tcp 192.0.2.1 49100)" = open ]
+    [ "$(probe tcp 192.0.2.1 8000)" = refused ]
+    echo ENFORCE=no > "$T/d/box.conf"
+    pp add --config "$T/d"
+    ! table || false
+    [ ! -e "$T/enabled" ]
+    [ "$(probe tcp 192.0.2.1 8000)" = open ]
+}
+
+@test "設定資料夾:沒有主機檔用共用設定,類別檔不存在或設定寫錯就停止" {
+    confdir
+    pp add --config "$T/d"; table; pp rollback
+    for l in CLASS=none CLASS=../x CLASS= ENFORCE=maybe; do
+        echo "$l" > "$T/d/box.conf"
+        run pp add --config "$T/d"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *錯誤* ]]
+    done
+    rm "$T/d/default.conf"; echo ENFORCE=no > "$T/d/box.conf"
+    run pp add --config "$T/d"
+    [ "$status" -ne 0 ]
+    ! table || false
+}
+
+@test "off 在本機關閉後,重開機與重跑 add 都不會加回,on 再確認才恢復" {
+    serve tcp:8000
+    pp add --config "$T/conf"; pp confirm
+    grep -qx "ConditionPathExists=!/etc/lab-ports.off" "$PP_ROOT/etc/systemd/system/lab-ports.service"
+    pp off
+    ! table || false
+    [ "$(probe tcp 192.0.2.1 8000)" = open ]
+    [ -e "$PP_ROOT/etc/lab-ports.off" ]
+    [ ! -e "$T/enabled" ]
+    run pp check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *本機關閉* ]]
+    run pp show 8000
+    [[ "$output" == *沒有限制* ]]
+    [ -z "$("$PP_ROOT/etc/update-motd.d/60-lab-ports")" ]
+    : > "$T/calls"
+    run pp add --config "$T/conf"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *本機關閉* ]]
+    ! table || false
+    ! calls | grep -q systemd-run || false
+    pp rollback
+    ! table || false
+    pp on
+    table
+    [ -e "$PP_ROOT/etc/lab-ports.off" ]
+    pp rollback
+    ! table || false
+    pp on; pp confirm; pp check
+    [ ! -e "$PP_ROOT/etc/lab-ports.off" ]
+    [ -e "$T/enabled" ]
+    [ "$(probe tcp 192.0.2.1 8000)" = refused ]
+}
+
+@test "off 可重跑,等待確認時也能關;remove 保留關閉的記錄" {
+    pp add --config "$T/conf"
+    pp off; pp off
+    ! table || false
+    [ ! -d "$PP_ROOT/run/lab-ports" ]
+    run pp add --config "$T/conf"
+    ! table || false
+    pp remove
+    [ -e "$PP_ROOT/etc/lab-ports.off" ]
+    run pp on
+    [ "$status" -eq 0 ]
+    [ ! -e "$PP_ROOT/etc/lab-ports.off" ]
+    ! table || false
+    pp add --config "$T/conf"
+    table
+}
+
+@test "off 刪不掉規則時要回報失敗,但已記錄關閉" {
+    real=$(command -v nft)
+    pp add --config "$T/conf"; pp confirm
+    stub nft "[ \"\$1\" != delete ] || exit 1; exec $real \"\$@\""
+    run pp off
+    [ "$status" -ne 0 ]
+    [ -e "$PP_ROOT/etc/lab-ports.off" ]
+    run pp check
+    [ "$status" -ne 0 ]
+}
