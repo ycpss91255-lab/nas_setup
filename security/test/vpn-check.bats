@@ -387,6 +387,12 @@ has() { [[ $output == *"$1"* ]]; }
 1|ssh,-o, RemoteForward=8080 localhost:80,secret-host
 1|ssh,-oremoteforward=8080 localhost:80,secret-host
 1|ssh,-w,0:0,secret-host
+1|ssh,-o,Tunnel=yes,secret-host
+1|ssh,-w,0:0,-o,ClearAllForwardings=yes,secret-host
+1|ssh,-R,1:localhost:2,-o,ClearAllForwardings=no,secret-host
+0|ssh,-R,1:localhost:2,-o,ClearAllForwardings=yes,secret-host
+0|ssh,-oclearallforwardings yes,secret-host,-R,1:localhost:2
+0|ssh,-o,Tunnel=no,secret-host
 0|ssh,secret-host,ls,-R,/tmp
 0|ssh,-L,80:localhost:80,secret-host
 0|ssh,-i,-R,secret-host
@@ -403,6 +409,14 @@ LINES
     check --hosts host-a
     [ "$status" = 1 ]
     [[ $output == *'反向 SSH'*'共用連線'* && $output == *'反向 SSH'*'參數太長'* ]]
+    [[ $output != *secret-host* ]]
+}
+
+@test "autossh 服務不寫出連到哪裡" {
+    tool systemctl 'case $1 in list-units) echo "autossh@secret-host.service loaded active running x";; *) echo "autossh@secret-host.service enabled enabled";; esac'
+    scan a
+    has $'RUN\t服務\troot\tautossh@.service'
+    has $'INST\t服務\troot\tautossh@.service'
     [[ $output != *secret-host* ]]
 }
 
