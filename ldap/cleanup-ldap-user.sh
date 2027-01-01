@@ -54,7 +54,7 @@ BASE_DN=""; USER_BASE=""
 ASSUME_YES=0
 ARG_HOSTS=()
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_INFO=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_INFO=(); T_RDIR=()
 SO=()
 REASON=""
 
@@ -150,7 +150,7 @@ survey_here() {
         local ent grc=0
         ent="$(getent passwd "$u")" || grc=$?
         case "$grc" in
-            0) uid="$(cut -d: -f3 <<< "$ent")" ;;
+            0) if [ "${ent%%:*}" = "$u" ]; then uid="$(cut -d: -f3 <<< "$ent")"; fi ;;
             2) systemctl is-active --quiet sssd || { echo "sssd 沒在執行,無法確認 ${u} 有沒有留下東西,不處理"; return 1; } ;;
             *) echo "查詢 ${u} 的帳號資料失敗(getent 結束碼 ${grc}),不處理"; return 1 ;;
         esac
@@ -253,10 +253,18 @@ clean_here() {
     fi
     if command -v sss_cache >/dev/null; then
         log "清除 sssd 快取中的 ${u}"
-        sss_cache -u "$u" 2>/dev/null || true
+        local rc=0
+        sss_cache -u "$u" 2>/dev/null || rc=$?
+        [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "sss_cache 失敗(結束碼 ${rc}),無法確認 ${u} 的快取已清除"
         # an online lookup lets sssd see the user is gone and drop the entry
-        ! getent passwd "$u" >/dev/null 2>&1 \
-            || die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
+        rc=0
+        ent="$(getent passwd "$u" 2>/dev/null)" || rc=$?
+        [ "$rc" -ne 0 ] || [ "${ent%%:*}" = "$u" ] || rc=2
+        case "$rc" in
+            0) die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次" ;;
+            2) systemctl is-active --quiet sssd || die "sssd 沒在執行,無法確認快取已清除" ;;
+            *) die "getent 結束碼 ${rc},無法確認快取已清除" ;;
+        esac
     fi
     log "$(hostname) 清除完成"
 }
@@ -351,6 +359,8 @@ cleanup() {
     trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
+    find "$WORK" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null || true
+    for s in "${!T_RDIR[@]}"; do drop_rdir "$s"; done
     for s in "$WORK"/cm-*; do [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true; done
     rm -rf "$WORK"
 }
@@ -365,7 +375,7 @@ check_ssh_version() {
 set_so() {
     SO=(-o "ControlPath=${WORK}/cm-$1")
     [ -z "${T_USER[$1]}" ] || SO+=(-o "User=${T_USER[$1]}")
-    SO+=(-o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new
+    SO+=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=accept-new
         -o "PreferredAuthentications=password,keyboard-interactive" -o NumberOfPasswordPrompts=1)
 }
 r_open() {
@@ -421,16 +431,23 @@ sudo_cmd() {
     else r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i"; fi
 }
 
+drop_rdir() {
+    r_ssh "$1" "rm -rf '${T_RDIR[$1]}'" || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}" || true
+    unset "T_RDIR[$1]"
+}
+
 # copy this script to a private temp dir on the host, run ARGS as root, remove
 run_self() {
     local i="$1"; shift
     local rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/ldap-user-rm.XXXXXX')" || return 1
-    r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
+    [[ "$rdir" =~ ^/tmp/ldap-user-rm\.[A-Za-z0-9]{6}$ ]] || { warn "遠端 mktemp 路徑不正確"; return 1; }
+    T_RDIR[$i]="$rdir"
+    r_scp "$i" "$rdir" "$SELF" || { drop_rdir "$i"; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")")"
     local x; for x in "$@"; do cmd+=" $(printf '%q' "$x")"; done
     sudo_cmd "$i" "$cmd" || rc=$?
-    r_ssh "$i" "rm -rf '$rdir'" || true
+    drop_rdir "$i"
     return "$rc"
 }
 
@@ -443,7 +460,8 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    out="$(run_self "$i" survey "$TARGET_USER" 2>&1)" || rc=$?
+    run_self "$i" survey "$TARGET_USER" > "$WORK/survey" 2>&1 || rc=$?
+    out="$(< "$WORK/survey")"
     if [ "$rc" -eq 0 ]; then
         T_INFO[i]="$out"
     else

@@ -89,7 +89,7 @@ PY
         source /repo/ldap/install-sssd-ldap.sh
         parse_opts --from-deploy --offline-days 0
         SELF=/x/install-sssd-ldap.sh; WORK=/w; T_ROOT=(1); T_HOST=(h)
-        r_ssh() { [ "$2" = "umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX" ] && { echo /tmp/r; return 0; }; echo "CMD: $2"; }
+        r_ssh() { [ "$2" = "umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX" ] && { echo /tmp/sssd-ldap.A1b2C3; return 0; }; echo "CMD: $2"; }
         r_scp() { :; }; drop_rdir() { :; }
         run_on 0'
     echo "$output"
@@ -102,7 +102,7 @@ PY
         source /repo/ldap/install-sssd-ldap.sh
         parse_opts --from-deploy
         SELF=/x/install-sssd-ldap.sh; WORK=/w; T_ROOT=(1); T_HOST=(h)
-        r_ssh() { [ "$2" = "umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX" ] && { echo /tmp/r; return 0; }; echo "CMD: $2"; }
+        r_ssh() { [ "$2" = "umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX" ] && { echo /tmp/sssd-ldap.A1b2C3; return 0; }; echo "CMD: $2"; }
         r_scp() { :; }; drop_rdir() { :; }
         run_on 0'
     echo "$output"
