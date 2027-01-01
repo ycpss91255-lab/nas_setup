@@ -18,6 +18,7 @@ usage() {
   --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
   --no-shared          這台不應該有共用資料夾
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
+  --folders LIST       這台應該掛的 NAS 資料夾名稱,逗號分隔;缺少任何一個都列為問題
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --ldap-ca            LDAP 要用 CA 驗證 NAS 憑證(ldap/install-ldap-ca.sh check)
@@ -43,7 +44,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; FOLDERS=""; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -61,6 +62,7 @@ parse() {
             --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
+            --folders)     FOLDERS="${2:?}"; shift 2 ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --ldap-ca)     LDAP_CA=1; shift ;;
@@ -399,12 +401,13 @@ check_ldap() {
 }
 
 check_folders() {
-    local m any=0
+    local m f any=0 have=","
     while read -r m; do
-        any=1
+        any=1; have+="${m##*/},"
         ls "$m" >/dev/null 2>&1 || true
         if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2}' /etc/fstab)
+    for f in ${FOLDERS//,/ }; do [[ "$have" == *",$f,"* ]] || ng "/etc/fstab 沒有 NAS 資料夾 $f"; done
     if [ "$NO_FOLDERS" -eq 1 ]; then
         [ "$any" -eq 0 ] && ok "這台不掛 NAS 資料夾" || ng "這台不應該掛 NAS 資料夾,但 /etc/fstab 還有"
     else
