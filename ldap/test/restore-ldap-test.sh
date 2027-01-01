@@ -364,6 +364,24 @@ for name in swap late; do
     check "$name:移除後與原本相同" same_as "$work/empty"
 done
 docker exec "$target" rm /usr/local/bin/ldapadd /usr/local/bin/ldapmodify /usr/local/bin/ldap-swap
+
+stage='匯入紀錄遺失'
+docker exec -i "$target" bash -c 'cat > /usr/local/bin/ldapadd; chmod 755 /usr/local/bin/ldapadd' <<'WRAP'
+#!/usr/bin/env bash
+file=${!#}
+if grep -qx 'dn: ou=wipe,dc=example,dc=com' "$file"; then rm -rf -- "$PWD"; exit 1; fi
+exec /usr/bin/ldapadd "$@"
+WRAP
+rm -rf "$work/race-tmp"
+mkdir "$work/race-tmp"
+{ cat "$ldif"; units first wipe; } > "$work/wipe.ldif"
+TMPDIR="$work/race-tmp" run_restore here --ldif "$work/wipe.ldif" "${target_args[@]}"
+check '紀錄遺失使 here 失敗' test "$status" = 1
+check '紀錄遺失時說明未取回' grep -q '紀錄未取回' "$work/output"
+check '紀錄遺失時保留預定清單' grep -rqx 'dn: ou=first,dc=example,dc=com' "$work/race-tmp"
+drop_unit first
+check '移除遺留項目後與原本相同' same_as "$work/empty"
+docker exec "$target" rm /usr/local/bin/ldapadd
 rm -rf "$work/race-tmp"
 
 stage='匯入途中送出 INT'
