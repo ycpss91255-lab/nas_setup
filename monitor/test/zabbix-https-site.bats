@@ -166,11 +166,11 @@ deploy() { PATH="$T/bin:$PATH" SSH=ssh bash "$M/deploy.sh" "$@"; }
     UP_RC=1 fake
     run deploy install --config "$T/site.conf"
     [ "$status" -eq 1 ]
-    [[ "$(cat "$T/calls")" == *"compose down"* ]]
+    [[ "$(cat "$T/calls")" == *"label=com.docker.compose.project=zabbix-https"*"rm -rf '/share/Container/monitor/zabbix-https'"* ]]
     STATE=installed UP_RC=1 fake
     run deploy install --config "$T/site.conf"
     [ "$status" -eq 1 ]
-    [[ "$(cat "$T/calls")" != *"compose down"* ]]
+    [[ "$(cat "$T/calls")" != *"rm -rf"* ]]
 }
 
 @test "zabbix-https deploy:安裝成功會上傳設定並檢查網址" {
@@ -180,6 +180,14 @@ deploy() { PATH="$T/bin:$PATH" SSH=ssh bash "$M/deploy.sh" "$@"; }
     [[ "$output" == *"完成:https://zabbix.example.test"* ]]
     grep -q '^SITE_MAC=02:42:c0:00:02:05$' "$T/uploaded"
     ! grep -q 'PRIVATE KEY' "$T/uploaded"
+}
+
+@test "zabbix-https deploy:CA_FILE 可以用相對路徑" {
+    make_ca; conf; fake
+    sed -i 's#^CA_FILE=.*#CA_FILE=ca/ca.pem#' "$T/site.conf"
+    cd "$T"
+    run deploy install --config "$T/site.conf"
+    [ "$status" -eq 0 ]
 }
 
 @test "zabbix-https deploy:設定值有特殊字元或缺欄位時停止" {
