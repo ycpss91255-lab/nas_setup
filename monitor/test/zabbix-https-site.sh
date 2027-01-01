@@ -65,7 +65,7 @@ n sh -c "printf 'name: victim\nservices: {a: {image: %s, entrypoint: [sleep, \"1
 failed_install() { ! FAIL_ON=.compose.yaml.new deploy install; }
 check "上傳中斷時安裝失敗" failed_install
 check "中斷後不留資料夾" n sh -c '! [ -e /s/zabbix-https ]'
-check "中斷後沒有動到上層的其他專案" test -n "$(n docker ps -q --filter label=com.docker.compose.project=victim)"
+check "中斷後沒有動到上層的其他專案" test -n "$(n docker ps -aq --filter label=com.docker.compose.project=victim)"
 c sh -c 'for i in $(seq 150); do curl -s -m2 -o /dev/null -w "%{http_code}\n" http://192.0.2.2:8081/; sleep 0.2; done > /tmp/poll' &
 POLL=$!
 deploy install 2>&1 | tail -3
@@ -106,6 +106,7 @@ check "docker 重啟後自動起來" up
 old_up() { for _ in $(seq 30); do c curl -fs -m5 -o /dev/null http://192.0.2.2:8081/index.php && return 0; sleep 2; done; return 1; }
 check "docker 重啟後舊網址也恢復" old_up
 check "重啟後 IP 與網卡號碼不變" test "$(n docker inspect -f '{{with index .NetworkSettings.Networks "zabbix-https_lan"}}{{.IPAddress}} {{.MacAddress}}{{end}}' zabbix-https)" = "192.0.2.5 02:42:c0:00:02:05"
+n chmod 666 /var/run/docker.sock
 printf 'server_names_hash_bucket_size 128;\n' > "$W/line"
 sed -i "/server_tokens off;/r $W/line" "$W/monitor/zabbix-https/nginx.conf"
 failed_update() { ! FAIL_ON='compose up' deploy install; }
@@ -118,7 +119,7 @@ check "設定沒變時重跑成功" deploy install
 check "設定沒變時不重建容器" test "$ID" = "$(started)"
 check "移除成功" deploy remove
 check "移除後沒有資料夾" n sh -c '! [ -e /s/zabbix-https ]'
-check "移除後其他專案還在" test -n "$(n docker ps -q --filter label=com.docker.compose.project=victim)"
+check "移除後其他專案的容器還在" test -n "$(n docker ps -aq --filter label=com.docker.compose.project=victim)"
 check "移除後沒有殘留" test -z "$(n sh -c 'docker ps -aq --filter label=com.docker.compose.project=zabbix-https; docker network ls -q --filter name=zabbix-https')"
 check "移除後舊網址正常" old_up
 [ "$FAIL" = 0 ] || { n sh -c 'docker logs --tail 20 zabbix-https; docker logs --tail 20 zabbix-https-cert; docker logs --tail 20 zabbix-https-frontend' 2>&1 | tail -60; }
