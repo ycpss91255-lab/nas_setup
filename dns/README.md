@@ -154,7 +154,7 @@ sh set-upstream.sh --upstream "198.51.100.53 203.0.113.53"
 | `max_concurrent 1000`(採用) | 立刻回 `REFUSED`,閘道收到 3000 個查詢，實驗室名稱正常 |
 | `loop` 外掛 | 容器自己結束、一直重新啟動，實驗室名稱也查不到，所以不用 |
 
-這些檢查可以重跑:`dns/test/run.sh`(需要 docker,會建立 `192.0.2.0/24` 的測試網路，結束後自動刪除)。
+這些檢查可以重跑:`bash test/in-docker.sh dns/test/run.sh`(需要 docker,會建立 `192.0.2.0/24` 的測試網路，結束後自動刪除)。
 
 還沒驗證:
 

@@ -66,7 +66,7 @@ sleep 3
 check "上游換成不通的位址後，公司網域仍可查" 192.0.2.81 "$(dig_short intra.corp.example)"
 check "上游換成不通的位址後，外部名稱回 SERVFAIL" SERVFAIL "$(dc exec -T client dig +tries=1 +time=15 @192.0.2.2 example.com | sed -n 's/.*status: \([A-Z]*\),.*/\1/p')"
 check "上游換成不通的位址後，實驗室名稱仍可查" 192.0.2.21 "$(dig_short node-01.lab.internal)"
-check "不是用 root 執行" 65532 "$(docker inspect -f '{{.State.Pid}}' nas-setup-dns-test | xargs -I{} awk '/^Uid:/ {print $2}' /proc/{}/status)"
+check "不是用 root 執行" 65532 "$(docker top nas-setup-dns-test -eo pid,uid | awk 'NR > 1 {print $2}')"
 
 start "$ANSWERING" 000
 check "lab.hosts 讀不到時,外部名稱仍可查" 192.0.2.80 "$(dig_short example.com)"

@@ -189,9 +189,9 @@ cd /share/Container/log-forwarder
 在 docker 裡跑，不動 NAS:
 
 ```sh
-bash log-forwarder/test/run.sh
-bash log-forwarder/test/parallel-test.sh
-bash log-forwarder/test/deploy-test.sh
+bash test/in-docker.sh log-forwarder/test/run.sh
+bash test/in-docker.sh log-forwarder/test/parallel-test.sh
+bash test/in-docker.sh log-forwarder/test/deploy-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、時間是本機時間、沒有 BOM、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。

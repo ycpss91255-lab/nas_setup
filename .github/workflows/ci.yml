@@ -72,12 +72,12 @@ jobs:
           flag jump jump/test/run.sh jump gateway
           flag gateway gateway/test/run.sh gateway
           flag tools tools/test/run.sh tools
-          flag dns dns/test/run.sh dns
-          flag radius radius/test/run.sh radius
+          flag dns dns/test/run.sh dns test/in-docker.sh test/in-docker
+          flag radius radius/test/run.sh radius test/in-docker.sh test/in-docker
           flag radius-macos radius/client/test/macos.bats radius/client
-          flag radius-windows radius/client/test/windows.Tests.ps1 radius/client
-          flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
-          flag monitor monitor/test/zabbix-alert.sh monitor tools
+          flag radius-windows radius/client/test/windows.Tests.ps1 radius/client test/in-docker.sh test/in-docker
+          flag log-forwarder log-forwarder/test/run.sh log-forwarder tools test/in-docker.sh test/in-docker
+          flag monitor monitor/test/zabbix-alert.sh monitor tools test/in-docker.sh test/in-docker
           flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py
 
   harness:
@@ -175,7 +175,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/classic-store
-      - run: bash radius/test/run.sh
+      - run: bash test/in-docker.sh radius/test/run.sh
 
   radius-macos:
     needs: changes
@@ -212,11 +212,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: bash radius/client/build-kit.sh --ssid LabWiFi --ca radius/client/test/fixtures/test-ca.pem --out "$RUNNER_TEMP/kit"
+      - run: bash test/in-docker.sh radius/client/build-kit.sh --ssid LabWiFi --ca radius/client/test/fixtures/test-ca.pem --out kit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: radius-windows-kit
-          path: ${{ runner.temp }}/kit/Windows
+          path: kit/Windows
           if-no-files-found: error
           retention-days: 1
 
@@ -273,9 +273,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/classic-store
-      - run: bash log-forwarder/test/run.sh
-      - run: bash log-forwarder/test/parallel-test.sh
-      - run: bash log-forwarder/test/deploy-test.sh
+      - run: bash test/in-docker.sh log-forwarder/test/run.sh
+      - run: bash test/in-docker.sh log-forwarder/test/parallel-test.sh
+      - run: bash test/in-docker.sh log-forwarder/test/deploy-test.sh
 
   monitor:
     needs: changes
@@ -287,7 +287,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/classic-store
-      - run: bash monitor/test/zabbix-alert.sh
+      - run: bash test/in-docker.sh monitor/test/zabbix-alert.sh
 
   dns:
     needs: changes
@@ -298,7 +298,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: bash dns/test/run.sh
+      - run: bash test/in-docker.sh dns/test/run.sh
 
   welcome-mail:
     needs: changes
