@@ -21,7 +21,8 @@ Docker socket 權限不符 root:docker 660 時，install-docker-access.sh 會停
   --nas-user NAME          NAS 管理員帳號，預設用 NAS_USER
   --nas-pw-file FILE       NAS 密碼檔（repo 外，600 或 400）
   --sudo-pw-file FILE      主機管理帳號的 sudo 密碼檔（同上）
-  --guide-dir DIR          移除 hosts.list 和 access.tsv 中的紀錄
+  --guide-config FILE      publish-guides.sh 的設定檔，移除 SSH_HOSTS、SSH_TEMPLATE 中的紀錄後重建並發佈
+                           預設用 PUBLISH_GUIDES_CONF 或 repo 上一層的 conf/publish-guides.conf（存在時）
   -h, --help               顯示說明
 
 結束碼 0 可執行或全部完成，1 失敗，2 有未涵蓋或沒有清到的項目，3 主機檢查擋下。
@@ -35,7 +36,7 @@ ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
 CONFIG="$CONFDIR/onboard.conf"
 AH_CONF="${ADD_HOST_CONF:-$CONFDIR/add-host.conf}"
-NAME="" ADMIN="" IP_ARG="" NAS_USER="" NAS_PW="" SUDO_PW="" GUIDE=""
+NAME="" ADMIN="" IP_ARG="" NAS_USER="" NAS_PW="" SUDO_PW="" GUIDE_CONF=""
 APPLY=0 OFFLINE=0 DONE_HOST=0
 WORK="" REMOTE="" TEMP=""
 HOST_SSH=()
@@ -187,7 +188,7 @@ while (($#)); do
         -h|--help) usage; exit 0 ;;
         --apply) APPLY=1 ;;
         --offline) OFFLINE=1 ;;
-        --user|--ip|--config|--add-host-config|--nas-user|--nas-pw-file|--sudo-pw-file|--guide-dir)
+        --user|--ip|--config|--add-host-config|--nas-user|--nas-pw-file|--sudo-pw-file|--guide-config)
             [[ -n ${2:-} && $2 != --* ]] || die "$1 要給值"
             case "$1" in
                 --user) ADMIN=$2 ;;
@@ -197,7 +198,7 @@ while (($#)); do
                 --nas-user) NAS_USER=$2 ;;
                 --nas-pw-file) NAS_PW=$2 ;;
                 --sudo-pw-file) SUDO_PW=$2 ;;
-                --guide-dir) GUIDE=$2 ;;
+                --guide-config) GUIDE_CONF=$2 ;;
             esac
             shift ;;
         -*) die "不認得的參數 $1" ;;
@@ -225,12 +226,36 @@ read_config C "$CONFIG"
 check_name
 NAS_USER=${NAS_USER:-${A[NAS_USER]:-}}
 [[ ${A[NAS_SSH]:-} != *@* ]] || die "NAS_SSH 請使用主機名稱或 SSH 別名，nas-nfs-access.sh 的 --nas 不接受 @"
-if [[ -n $GUIDE && -n ${A[HOSTS_LIST]:-} ]]; then
-    hosts_list=${A[HOSTS_LIST]}
-    if [[ $hosts_list == \~/* ]]; then hosts_list="$HOME/${hosts_list:2}"; fi
-    network_path="$(readlink -f -- "$hosts_list")" || die "無法解析 HOSTS_LIST"
-    guide_path="$(readlink -f -- "$GUIDE/hosts.list")" || die "無法解析 --guide-dir 的 hosts.list"
-    [[ $network_path != "$guide_path" ]] || die "--guide-dir 的 hosts.list 不可與 HOSTS_LIST 是同一個檔案"
+if [[ -z $GUIDE_CONF ]]; then
+    GUIDE_CONF="${PUBLISH_GUIDES_CONF:-$CONFDIR/publish-guides.conf}"
+    [[ -f $GUIDE_CONF ]] || GUIDE_CONF=""
+fi
+GUIDE_HOSTS="" GUIDE_TEMPLATE=""
+PUBLISHER="$ROOT/onboard/publish-guides.sh"
+if [[ -n $GUIDE_CONF ]]; then
+    [[ -f $GUIDE_CONF && -r $GUIDE_CONF ]] || die "讀不到連線說明設定檔 $GUIDE_CONF"
+    GUIDE_CONF="$(readlink -f -- "$GUIDE_CONF")" || die "無法解析 $GUIDE_CONF"
+    guide_base="$(dirname -- "$GUIDE_CONF")"
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}
+        [[ $line =~ ^(SSH_HOSTS|SSH_TEMPLATE)=(.*)$ ]] || continue
+        value=${BASH_REMATCH[2]}
+        case $value in
+            \~/*) value="$HOME/${value:2}" ;;
+            /*) ;;
+            *) value="$guide_base/$value" ;;
+        esac
+        if [[ ${BASH_REMATCH[1]} == SSH_HOSTS ]]; then GUIDE_HOSTS=$value; else GUIDE_TEMPLATE=$value; fi
+    done < "$GUIDE_CONF"
+    [[ -n $GUIDE_HOSTS ]] || die "$GUIDE_CONF 缺少 SSH_HOSTS"
+    [[ -n $GUIDE_TEMPLATE ]] || die "$GUIDE_CONF 缺少 SSH_TEMPLATE"
+    if [[ -n ${A[HOSTS_LIST]:-} ]]; then
+        hosts_list=${A[HOSTS_LIST]}
+        if [[ $hosts_list == \~/* ]]; then hosts_list="$HOME/${hosts_list:2}"; fi
+        network_path="$(readlink -f -- "$hosts_list")" || die "無法解析 HOSTS_LIST"
+        guide_path="$(readlink -f -- "$GUIDE_HOSTS")" || die "無法解析 SSH_HOSTS"
+        [[ $network_path != "$guide_path" ]] || die "SSH_HOSTS 不可與 HOSTS_LIST 是同一個檔案"
+    fi
 fi
 [[ ${A[NAS_SSH]:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "NAS_SSH 不正確"
 [[ ${A[HOSTS_PREFIX]:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "HOSTS_PREFIX 不正確"
@@ -260,6 +285,29 @@ if [[ -e $STATE || -L $STATE ]]; then
     [[ -f $STATE && ! -L $STATE && -O $STATE && $(stat -c %a "$STATE") == 600 ]] || die "狀態檔必須屬於目前帳號且權限為 600"
     read -r saved completed < "$STATE" || die "無法讀取狀態檔"
 fi
+guide_files=()
+guide_status=未涵蓋
+pub_status=""
+if [[ -n $GUIDE_CONF ]]; then
+    guide_status=已經沒有
+    for f in "$GUIDE_HOSTS" "$GUIDE_TEMPLATE"; do
+        [[ -f $f && ! -L $f && -r $f ]] || die "無法讀取一般檔案 $f"
+        if [[ $f == "$GUIDE_HOSTS" ]]; then
+            match="$(awk -v name="$NAME" '("x" $1)==("x" name) {found=1} END{print found+0}' "$f")" || die "讀取 $f 失敗"
+        else
+            match="$(awk -v name="$NAME" '/^\|/ {split($0, c, "|"); row=c[2]; gsub(/^[[:space:]`]+|[[:space:]`]+$/, "", row); if (row==name) found=1} END{print found+0}' "$f")" || die "讀取 $f 失敗"
+        fi
+        if [[ $match == 1 ]]; then
+            guide_files+=("$f")
+            guide_status=要做
+        fi
+    done
+    if [[ $guide_status == 要做 || -n $saved ]]; then
+        pub_status=未涵蓋
+        if [[ -f $PUBLISHER ]]; then pub_status=要做; fi
+    fi
+fi
+
 network=(bash "$ROOT/network/add-host.sh" remove "$NAME" --config "$AH_CONF")
 plan="$("${network[@]}" --dry-run </dev/null)" || { echo "$plan"; die "add-host 預檢失敗"; }
 network_status=要做
@@ -276,6 +324,27 @@ plan_ip="$(plan_field IP "$plan")"
 plan_mac="$(plan_field MAC "$plan")"
 resolved="$(getent hosts "$ALIAS" 2>/dev/null | awk 'NR==1{print $1}' || true)"
 IP=${plan_ip:-${resolved:-${IP_ARG:-$saved}}}
+if [[ -z $IP && $network_status == 已經沒有 ]]; then
+    [[ ${A[DNS_HOSTS]:-} =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DNS_HOSTS 不正確"
+    gone_dns="$(rssh "cat ${A[DNS_HOSTS]}")" || die "讀不到 NAS DNS"
+    awk -v name="$NAME" -v alias="$ALIAS" -v fqdn="$NAME.${A[DOMAIN]:-}" '
+        {sub(/#.*/, ""); for(i=2;i<=NF;i++) if($i==name || $i==alias || $i==fqdn) exit 1}
+    ' <<< "$gone_dns" || die "查不到 IP，但 NAS DNS 還有 $NAME 的紀錄，請加 --ip IP"
+    gone_dhcp_conf=${A[DHCPD_CONF]:-}
+    if [[ -z $gone_dhcp_conf ]]; then
+        [[ ${A[DHCP_IF]:-} =~ ^[A-Za-z0-9._-]+$ ]] || die "DHCP_IF 不正確"
+        gone_dhcp_conf="/etc/dhcp/dhcpd_${A[DHCP_IF]}.conf"
+    fi
+    [[ $gone_dhcp_conf =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DHCPD_CONF 不正確"
+    gone_dhcp="$(rssh "cat $gone_dhcp_conf")" || die "讀不到 NAS DHCP 設定 $gone_dhcp_conf"
+    awk -v name="$NAME" '
+        {line=$0; gsub(/[{};"]/, " ", line); n=split(line, w, " ")
+         for(i=1;i<n;i++) if((w[i]=="host" || w[i]=="#dev_name" || w[i]=="dev_name") && w[i+1]==name) exit 1}
+    ' <<< "$gone_dhcp" || die "查不到 IP，但 NAS DHCP 還有 $NAME 的保留，請加 --ip IP"
+    [[ $guide_status != 要做 ]] || die "查不到 IP，但 SSH 連線說明清單還有 $NAME，請加 --ip IP"
+    echo "已移除 $NAME：DHCP、DNS、SSH 設定、主機清單都沒有這台，也沒有未完成的狀態檔"
+    cleanup 0
+fi
 [[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
 [[ -z $saved || $saved == "$IP" ]] || die "狀態檔 $STATE 的 IP $saved 與目前的 $IP 不同，請確認舊紀錄已不適用後刪除該檔再重跑"
 [[ -z $resolved || $resolved == "$IP" ]] || die "getent 的 IP $resolved 與 add-host 的 $IP 不同"
@@ -420,28 +489,20 @@ probe_host() {
     esac
 }
 
-guide_files=()
-guide_status=未涵蓋
-if [[ -n $GUIDE ]]; then
-    guide_status=已經沒有
-    for f in "$GUIDE/hosts.list" "$GUIDE/access.tsv"; do
-        [[ -f $f && ! -L $f && -r $f ]] || die "無法讀取一般檔案 $f"
-        match="$(awk -v name="$NAME" '("x" $1)==("x" name) {found=1} END{print found+0}' "$f")" || die "讀取 $f 失敗"
-        if [[ $match == 1 ]]; then
-            guide_files+=("$f")
-            guide_status=要做
-        fi
-    done
-fi
-
 report() {
     echo "$host_status　主機端"
     echo "$z_status　Zabbix 與 nodes.yml"
     echo "$nfs_status　NFS 允許名單 ${shares:-}"
     echo "$network_status　DHCP、DNS、SSH 設定與主機清單"
     echo "$guide_status　SSH 連線說明清單 ${guide_files[*]}"
-    if ((${#guide_files[@]})); then echo "未涵蓋　SSH 連線說明重建與發佈"; fi
-    echo "保留　mdns、noise、time-sync 等沒有還原功能的設定（保留不刪）"
+    if [[ -n $pub_status ]]; then echo "$pub_status　SSH 連線說明重建與發佈（publish-guides.sh）"; fi
+}
+
+keep_list() {
+    echo "保留不還原（沒有移除功能，需要時依 onboard/README.md 手動處理）"
+    echo "  mdns　avahi-daemon、libnss-mdns 套件與 allow-interfaces 設定"
+    echo "  noise　主機降噪停用或遮罩的服務"
+    echo "  time-sync　只向 NAS 校時的 chrony 或 systemd-timesyncd 設定"
 }
 
 blocked=0
@@ -460,6 +521,7 @@ fi
 report
 echo "保留不刪：/home 下的家目錄、/var/lib/rootless-docker、NAS 上的使用者資料、人用的本機帳號（含管理帳號與備援帳號）"
 echo "GPU exporter 會刪除自己建立的 nas-gpu-exporter 系統帳號，桌面修正會刪除補建的 malcontent 系統帳號"
+keep_list
 ((blocked == 0)) || exit 3
 ((APPLY)) || exit 0
 
@@ -551,13 +613,20 @@ for f in "${guide_files[@]}"; do
     backup="$f.bak-remove-host-$(date +%Y%m%d-%H%M%S-%N)"
     (umask 077; set -C; cat -- "$f" > "$backup") || die "備份 $f 失敗"
     TEMP="$(mktemp "$f.XXXXXX")"
-    python3 - "$NAME" "$backup" "$TEMP" <<'PY' || die "更新 $f 失敗"
+    kind=hosts
+    if [[ $f == "$GUIDE_TEMPLATE" ]]; then kind=template; fi
+    python3 - "$NAME" "$backup" "$TEMP" "$kind" <<'PY' || die "更新 $f 失敗"
 import sys
 
-name, source, dest = sys.argv[1:]
+name, source, dest, kind = sys.argv[1:]
+name = name.encode()
 with open(source, 'rb') as src, open(dest, 'wb') as dst:
     for line in src:
-        if line.split(None, 1)[:1] != [name.encode()]:
+        if kind == 'hosts':
+            drop = line.split(None, 1)[:1] == [name]
+        else:
+            drop = line.startswith(b'|') and line.split(b'|')[1].strip(b' \t`') == name
+        if not drop:
             dst.write(line)
 PY
     chmod --reference="$f" "$TEMP"
@@ -566,6 +635,11 @@ PY
     echo "已備份 $backup"
     guide_status=完成
 done
+if [[ $pub_status == 要做 ]]; then
+    bash "$PUBLISHER" --config "$GUIDE_CONF" </dev/null ||
+        die "SSH 連線說明重建或發佈失敗，清單已更新；已簽章的腳本需要重新簽章時也會停在這裡，請依上面的訊息處理"
+    pub_status=完成
+fi
 
 known="$HOME/.ssh/known_hosts"
 if [[ -f $known && $host_status != 完成* ]]; then
@@ -634,14 +708,12 @@ if [[ $host_status == 完成* ]]; then
 fi
 echo "移除結果 $NAME（$IP）"
 report
-if ((${#guide_files[@]})); then
-    cat <<'TXT'
-請替換尖括號內的參數後手動重建與發佈
-  bash onboard/ssh-guide.sh build --template <範本> --map <對照檔> --access <目錄>/access.tsv --out <輸出目錄> --pdf-cmd '<轉檔指令>'
-  bash onboard/ssh-guide.sh publish --out <輸出目錄> --map <對照檔> --nas <NAS> --dest <目的地> --gid-host <查詢主機> --admin-group <管理群組>
-TXT
+if [[ $pub_status == 未涵蓋 ]]; then
+    echo "缺少 publish-guides.sh，請在有這支腳本的版本手動重建與發佈"
+    echo "  bash onboard/publish-guides.sh --config $GUIDE_CONF"
 fi
-if [[ $host_status == 沒有清到* || $z_status == 未涵蓋 || $guide_status != 已經沒有 ]]; then
+keep_list
+if [[ $host_status == 沒有清到* || $z_status == 未涵蓋 || $guide_status == 未涵蓋 || $pub_status == 未涵蓋 ]]; then
     cleanup 2
 fi
 cleanup 0
