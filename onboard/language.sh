@@ -324,7 +324,7 @@ dirs_remove() {
 }
 
 check() {
-    local f home list bad=0 n=0 unread=""
+    local f home list from bad=0 n=0 unread=""
     has_english || { echo "沒有產生 en_US.UTF-8"; bad=1; }
     while IFS= read -r f; do
         [ "$(settings "$f")" = "$WANT" ] || { echo "$f 不是只有 $WANT"; bad=1; }
@@ -333,7 +333,9 @@ check() {
     manager_ok || { echo "systemd 的語言環境變數不是英文"; bad=1; }
     while IFS= read -r home; do
         list="$(chinese_dirs "$home")" || { echo "讀不到 $home/.config/user-dirs.dirs,沒有檢查目錄"; unread=",有使用者的目錄沒有檢查"; continue; }
-        [ -z "$list" ] || n=$((n+1))
+        while IFS=$'\t' read -r _ from _; do
+            if [ -n "$from" ] && [ -d "$home/$from" ]; then n=$((n+1)); break; fi
+        done <<< "$list"
     done < <(user_homes)
     [ "$bad" -eq 0 ] || { echo "主機語言檢查有問題,執行 language.sh check 看細節"; return 1; }
     if [ "$n" -eq 0 ]; then echo "系統語言是 en_US.UTF-8,沒有中文系統目錄$unread"
