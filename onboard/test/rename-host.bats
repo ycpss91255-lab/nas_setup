@@ -237,6 +237,10 @@ JSON
                     echo "$mounts"
                 fi ;;
             *State.Running*)
+                if [ -f "$T/inspect-fail" ]; then
+                    echo inspect-fail >> "$T/events"
+                    exit 1
+                fi
                 state=false
                 if [ -f "$T/busy" ]; then
                     state=true
@@ -339,6 +343,29 @@ no_changes() {
     [ ! -e "$BACKUP" ]
     if grep -Ex 'exporter|network|tty|hostname|mdns|update|start|mv' "$T/events"; then false; fi
     if calls | grep -E '^(sudo |git .* (commit|push) )'; then false; fi
+}
+
+@test "改名：等到 zabbix-setup 停止才首次寫入保留 IP" {
+    touch "$T/busy"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [[ "$(sed '/^exporter$/q' "$T/events" | tr '\n' ' ')" == *"true "*"sleep "*"false "*"exporter " ]]
+}
+
+@test "改名：等待 zabbix-setup 逾時就停止且不寫入保留 IP" {
+    touch "$T/busy" "$T/stuck"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *逾時* ]]
+    if grep -Ex 'exporter|network' "$T/events"; then false; fi
+}
+
+@test "改名：查詢 zabbix-setup 執行狀態失敗就停止且不寫入保留 IP" {
+    touch "$T/inspect-fail"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -Fxq inspect-fail "$T/events"
+    if grep -Ex 'exporter|network' "$T/events"; then false; fi
 }
 
 @test "改名：首次修改 DNS 時 NODE_EXPORTER_HOST 已是保留 IP，完成後是新 FQDN" {
