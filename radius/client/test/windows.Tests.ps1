@@ -225,11 +225,23 @@ Describe '一鍵設定的結束碼' {
     It '用 -File 執行時接受 --lang <Lang>，可以和原本的參數一起用' -ForEach @(
         @{ Lang = 'zh'; Expected = '這個腳本只能在 Windows 執行' }
         @{ Lang = 'en'; Expected = 'This script runs only on Windows' }
-    ) -Skip:$IsWindows {
-        foreach ($extra in @(), @('-Remove'), @('-NoConnect', '-Security', 'Auto')) {
-            $text = & pwsh -NoProfile -File $Ps1 @extra --lang $Lang 2>&1 | Out-String
-            $LASTEXITCODE | Should -Not -Be 0
-            $text | Should -Match $Expected
+    ) {
+        $guard = "[Environment]::OSVersion.Platform -ne 'Win32NT'"
+        $src = Get-Content -Raw $Ps1
+        $src.Contains("if ($guard) { throw") | Should -BeTrue -ErrorAction Stop
+        $copy = Join-Path $TestDrive 'guarded.ps1'
+        Set-Content -LiteralPath $copy -Value $src.Replace($guard, '$true') -Encoding utf8BOM
+        $shell = if ($IsWindows) { 'powershell' } else { 'pwsh' }
+        $previous = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            foreach ($extra in @(), @('-Remove'), @('-NoConnect', '-Security', 'Auto')) {
+                $text = & $shell -NoProfile -ExecutionPolicy Bypass -File $copy @extra --lang $Lang 2>&1 | Out-String
+                $LASTEXITCODE | Should -Be 1
+                $text | Should -Match $Expected
+            }
+        } finally {
+            [Console]::OutputEncoding = $previous
         }
     }
 }
