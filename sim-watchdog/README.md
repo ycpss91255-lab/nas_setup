@@ -29,17 +29,15 @@ NAS 監控對外連線。持續斷線滿 75 秒且能連到 Zyxel NR5103E 時，
 ## 需求
 
 - 工作站可透過 SSH 登入 NAS 管理員帳號，該帳號可使用 sudo。
-- 安裝前先在 NAS 的 vault 建立路由器管理員密碼檔，檔案只放密碼，限制為 root 可讀。設定檔只填路徑。
+- 首次安裝請備妥 NAS 與路由器的管理員密碼。安裝程式可在 NAS 建立路由器密碼檔。
 - NAS 需有 Bash 3.2、ping、curl、base64、sha256sum，並能連到路由器管理介面。
 - [NAS Syslog](../syslog/) 需啟用 TCP 接收並設定錯誤等級的寄信通知。
 
 ## 設定檔
 
-在 repo 根目錄複製範例，再依環境修改。NAS 會以 root 載入設定檔，請確認內容可信。
+若工作站上沒有 `sim-watchdog/sim-watchdog.conf`，`install` 會依序詢問安裝目錄、路由器網址、管理員帳號、ping 目標與 Syslog 主機。目錄、帳號與 ping 目標可按 Enter 採用範例預設值，其餘欄位沿用 `sim-watchdog.conf.example`。全部答完才建立權限為 600 的設定檔。
 
-```bash
-cp sim-watchdog/sim-watchdog.conf.example sim-watchdog/sim-watchdog.conf
-```
+已有設定檔會直接沿用，不詢問也不覆寫。沒有終端機時請先複製範例並修改。NAS 會以 root 載入設定檔，請確認內容可信。
 
 | 欄位 | 說明 |
 |---|---|
@@ -65,13 +63,17 @@ cp sim-watchdog/sim-watchdog.conf.example sim-watchdog/sim-watchdog.conf
 
 ## 安裝、檢查與移除
 
-將 `SSH名稱` 換成工作站設定的 SSH 名稱。三個動作都可用 `--conf FILE` 指定設定檔。安裝與移除會提示輸入 NAS 管理員密碼，也可加上 `--password-file FILE`，指定工作站上權限為 600 或 400 的密碼檔。
-
-安裝或更新監控腳本與排程。
+在 repo 根目錄執行一個指令即可首次安裝或更新。將 `SSH名稱` 換成工作站設定的 SSH 名稱。三個動作都可用 `--conf FILE` 指定設定檔。
 
 ```bash
 bash sim-watchdog/deploy.sh install --nas SSH名稱
 ```
+
+設定完成後，先輸入 NAS 管理員密碼。驗證通過且 NAS 缺少路由器密碼檔時，才會要求輸入路由器密碼。兩者都不回顯。已有的路由器密碼檔一律沿用，不覆寫。
+
+安裝與移除可用 `--password-file FILE` 提供 NAS 密碼。只有安裝可用 `--router-password-file FILE` 提供路由器密碼。兩者都只讀工作站檔案的第一行，權限須為 600 或 400。
+
+提供新密碼、NAS 尚無已安裝的設定檔，或 `ROUTER_URL`、`ROUTER_USER`、`ROUTER_PASSWORD_FILE` 有變動時，安裝前只試一次路由器登入。成功後登出，新密碼才會存成 root 擁有、權限為 600 的檔案。失敗就停止，不改排程或安裝檔案。重跑或只改其他欄位會略過登入。安裝中斷時，用同一個指令重跑即可。
 
 等排程至少執行一次後檢查。此指令不使用 sudo，會比對排程、腳本與設定檔的 SHA-256，檢查最近 180 秒內是否執行過，並印出狀態。
 
