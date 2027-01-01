@@ -316,6 +316,46 @@ read_nm() {
     remote 'cat /etc/config/nm_dhcpd.conf && printf .'
 }
 
+read_leases() {
+    local file=/var/state/dhcp/dhcpd_$DHCP_IF.leases
+    if [ "$1" = enable ]; then
+        remote "cat $file"
+    else
+        remote "[ ! -e $file ] || cat $file"
+    fi
+}
+
+check_leases() {
+    local missing
+    missing=$({ printf '%s\n' "$hosts"; read_leases optional; } | awk -v now="$lease_time" '
+        restarted && /^host=/ {reserved[$2]=1; next}
+        {
+            gsub(/"([^"\\]|\\.)*"/,"")
+            sub(/#.*/,"")
+            gsub(/}/,";};")
+            n=split($0,parts,/[;{]/)
+            for(i=1;i<=n;i++) {
+                $0=parts[i]
+                if($1=="lease") {ip=$2; mac=""; active=valid=0}
+                if(ip=="") continue
+                if($1=="ends") valid=($2=="never" || ($3 " " $4)>now)
+                if($1=="binding" && $2=="state") active=($3=="active")
+                if($1=="hardware" && $2=="ethernet") mac=tolower($3)
+                if($1=="}") {
+                    if(restarted) after[ip]=active
+                    else {before[ip]=(active && valid); device[ip]=mac}
+                    ip=""
+                }
+            }
+        }
+        END {
+            for(ip in before) if(before[ip] && !after[ip] && !(device[ip] in reserved)) lost++
+            print lost+0
+        }' "$backup.leases" restarted=1 -) || fail "無法比對租約，備份在 $backup.leases"
+    [ "$missing" = 0 ] || fail "$missing 筆租約在重啟後不見，備份在 $backup.leases"
+    echo "ok 重啟後沒有遺失有效租約"
+}
+
 verify() {
     local raw current state bad=0
     raw=$(read_nm) || return 1
@@ -522,6 +562,7 @@ finish() {
     if [ "$pending" = yes ]; then
         echo "NG 套用或驗證失敗，正在還原" >&2
         if restore; then echo "已還原"; else echo "NG 還原未確認，請依備份 $backup 檢查 NAS" >&2; fi
+        echo "租約備份在 $backup.leases"
         rc=1
     fi
     if [ -n "$sid" ]; then
@@ -576,6 +617,7 @@ else
         exit 0
     fi
 fi
+if [ "$mode" != remove ]; then echo "這次寫入會重啟 DHCP"; fi
 if [ "$mode" = plan ]; then
     blocked=0
     if [[ "$operation" = PUT && "$replace" != yes ]]; then blocked=1; fi
@@ -600,6 +642,12 @@ mkdir -p "$dir" || fail "無法建立備份目錄"
 backup=$(mktemp "$dir/$DHCP_IF.XXXXXXXX") || fail "無法建立備份"
 printf '%s' "${raw%.}" > "$backup" || fail "無法備份"
 echo "原設定已備份至 $backup"
+if ! (set -C; read_leases "$status" > "$backup.leases"); then
+    fail "無法讀取或備份 $DHCP_IF 的租約檔，未寫入設定"
+fi
+chmod 600 "$backup.leases" || fail "無法設定租約備份權限"
+echo "租約已備份至 $backup.leases"
+if [ "$mode" = here ]; then lease_time=$(date -u '+%Y/%m/%d %H:%M:%S') || fail "無法取得 UTC 時間"; fi
 pending=yes
 case "$operation" in
     PUT|POST) update_settings "$old" "$want" "$operation" ;;
@@ -608,3 +656,4 @@ case "$operation" in
 esac || fail "NAS 回報失敗或回應不明"
 wait_verify "$want" || exit 1
 pending=no
+if [ "$mode" = here ]; then check_leases; fi

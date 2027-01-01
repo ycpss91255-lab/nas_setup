@@ -95,6 +95,10 @@ node-02 02:00:00:00:00:02 192.0.2.11
 
 寫入前會在執行腳本的主機將原始 `nm_dhcpd.conf` 備份至 `~/.local/state/nas-dhcp/`，權限 `600`。寫入失敗或讀回不符時，腳本依當下讀回的保留清單與原清單計算反向差異，透過 API 還原原設定與啟用狀態，首次建立失敗則撤銷該次建立。`PUT` 會啟用介面，若原本停用，即使還原的 `PUT` 回報失敗，仍會送出停用請求。最後以讀回結果判定。若還原無法確認，請依印出的備份路徑在網頁核對，避免兩台同時發放位址。
 
+寫入會重啟 DHCP，租約檔可能被清空。`here` 和 `remove` 寫入前會在設定備份旁保存同名加 `.leases` 的租約備份，權限 `600`。原本已啟用但讀不到租約檔時會停止。`remove` 只備份。`here` 驗證設定後若發現有效租約遺失（已改為保留的 MAC 除外），會列出筆數與備份位置，回傳 `1`，保留新設定以免再次重啟。
+
+**手動放回租約（需要系統管理員，尚未實測）**。在 NAS 網頁停用該介面的 DHCP → 將執行腳本主機上的 `.leases` 備份放回 NAS 的 `/var/state/dhcp/dhcpd_<介面>.leases`，維持原檔擁有者與權限 → 重新啟用 DHCP 並核對租約。
+
 | 操作 | 支援範圍與依據 |
 |---|---|
 | 腳本建立、修改與停用 | 2027-01-01 唯讀查閱 netmgr 的 `api.conf` 確認欄位和動作。經 NAS 本機的 `authLogin.cgi` 登入，使用 `POST /netmgr/api.fcgi/api/dhcpd/combo`，依 `issue_no` 查詢 `asd`。`dhcpd.action=PUT` 沿用 [閘道切換工具](../gateway/cutover.py) 的寫法。逐筆 DELETE/POST 沿用 add-host 的格式；同一 MAC 改 IP 未在實機驗證。從零建立 `dhcpd.action=POST`、以 `enable_dhcpd.action=POST/DELETE` 啟用和停用，都**未在實機驗證**。 |
@@ -145,7 +149,7 @@ node-02 02:00:00:00:00:02 192.0.2.11
 
    也用未知裝置(例如筆電)確認可拿到動態位址池內的 IP。
 5. **其他節點不用操作**。路由器租約為 24 小時;T1(約 12 小時)向路由器單播續租無回應，T2(約 20 小時)廣播重新綁定，由 NAS ACK。**已確認(隔離 Docker 實測)**此流程不會中斷 IP。依切換時剩餘租期，約 8–20 小時內會轉到 NAS;要立即切換就依步驟 4 重新連線。
-6. **隔天逐台確認**:`nmcli -f DHCP4 dev show <介面> | grep server_identifier`，並查看 NAS 租約檔。`/etc/config/dhcp/dhcpd_<介面>.leases` 是**推測檔名**。
+6. **隔天逐台確認**。執行 `nmcli -f DHCP4 dev show <介面> | grep server_identifier`，並查看 NAS 租約檔 `/var/state/dhcp/dhcpd_<介面>.leases`。
 
 切換檢查表:
 
