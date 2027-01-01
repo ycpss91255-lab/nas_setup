@@ -104,7 +104,7 @@ parse() {
         add|del|passwd) [ ${#USERS[@]} -eq 1 ] || die "${ACTION} 要給一個 --user" ;;
         group-create)
             [ ${#GROUPS_ARG[@]} -eq 1 ] || die "group-create 要給一個 --group"
-            valid_group "$group_arg" || die "群組名稱不合法" ;;
+            (LC_ALL=C; valid_group "$group_arg") || die "群組名稱不合法" ;;
         group-add|group-del)
             [ ${#GROUPS_ARG[@]} -eq 1 ] || die "${ACTION} 要給一個 --group"
             [ ${#USERS[@]} -gt 0 ] || die "${ACTION} 要給 --user" ;;
@@ -333,7 +333,7 @@ do_group_create() {
 
     confirm "將建立空群組 $GROUP（GID $gid、SID $sid）"
     cas "cn=curid,ou=idpoolconf,$BASE" gidNumber "$gid" "$((gid + 1))" "$cas_error"
-    cas "$dom_dn" sambaNextUserRid "$rid" "$((rid + 1))" "$cas_error"
+    cas "$dom_dn" sambaNextUserRid "$rid" "$((rid + 1))" "(可能同時有人取號，也可能是權限或連線問題)，GID $gid 已取用，沒有建立群組，請重跑"
     dn="cn=$GROUP,$GROUPS_OU"
     ld ldapadd >/dev/null <<EOF || die "建立群組失敗，GID $gid 與 RID $rid 已取用"
 dn: $dn
