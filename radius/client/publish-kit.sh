@@ -110,6 +110,25 @@ tmp="$(mktemp -d ./.publish.XXXXXX)"
 trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
 (cd "$tmp" && sha256sum -c 管理員用/SHA256SUMS >/dev/null)
+sig="^# SIG [#] Begin signature block"
+line=0
+changed=0
+for f in "$@"; do
+    line=$((line + 1))
+    case "$f" in *.ps1) ;; *) continue ;; esac
+    [ -f "$f" ] || continue
+    grep -q "$sig" "$f" || { [ "$?" -eq 1 ] && continue; exit 1; }
+    grep -q "$sig" "$tmp/$f" && continue
+    if ! sed "/$sig/,\$d" "$f" | sed "\$d" | cmp -s - "$tmp/$f"; then
+        echo "錯誤:$f 已簽章，內容有更新，請先重新簽章再發佈" >&2
+        changed=1
+        continue
+    fi
+    cp -f "$f" "$tmp/$f"
+    hash="$(sha256sum "$tmp/$f")"
+    sed -i "${line}s/^[0-9a-f]*/${hash%% *}/" "$tmp/管理員用/SHA256SUMS"
+done
+[ "$changed" -eq 0 ] || exit 1
 for f in "$@"; do
     chmod a+r "$tmp/$f" 2>/dev/null || true
     if [ -e "$f" ] && cmp -s "$f" "$tmp/$f"; then continue; fi
