@@ -132,6 +132,7 @@
      `setup` 只把名稱寫進 Zabbix,`provision` 只呼叫 `web` 的 API,都不用加。容器之間的名稱(`db`、`server`、`web`)不受影響。全部用 IP 就不用加。
 6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts (<有 GPU 的台數> with gpu), ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
    - 因為 `zabbix-setup` 是停止狀態，應用程式清單的狀態會顯示「其他」,不是錯誤。
+7. **安裝 HTTPS 入口**:照 [`../zabbix-https/README.md`](../zabbix-https/README.md#安裝) 做，再用 LDAP 帳號登入確認。沒裝之前，其他電腦打不開網頁。
 
 `zabbix-setup` 第一次執行時:
 
@@ -323,7 +324,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 **已經在跑的 Zabbix 加上憑證告警**
 
 1. 把實驗室 LDAP CA 的 `ca.pem` 放到 `/share/Container/monitor/zabbix/ldap-ca.pem`(權限 0644)，確認 web、agent、alert 都讀得到同一張公開憑證。不要上傳私鑰。
-2. 更新 `zabbix-alert.py`、`alertscripts/zabbix-syslog.sh`(權限 755)，在 `alert.env` 加上 `CERT_HOST` 等設定。在 Container Station 編輯應用程式，只更新 [compose.yaml](compose.yaml) 的 `agent`、`alert` 兩段，保留現場的 `setup` 設定。若整份替換，務必在套用前填回 `LDAP_HOST`、`LDAP_BASE_DN`、`LDAP_BIND_USER`。
+2. 更新 `zabbix-alert.py`、`alertscripts/zabbix-syslog.sh`(權限 755)，在 `alert.env` 加上 `CERT_HOST` 等設定。在 Container Station 編輯應用程式，只更新 [compose.yaml](compose.yaml) 的 `agent`、`alert` 兩段，保留現場的 `setup` 設定。若整份替換，務必在套用前填回 `LDAP_HOST`、`LDAP_BASE_DN`、`LDAP_BIND_USER`,並先裝好 [HTTPS 入口](../zabbix-https/README.md#安裝)(8081 只聽 NAS 本機，沒裝就打不開網頁)。
 3. 在 Container Station 啟動 `zabbix-alert` 容器，預設跑 `all`(含 `cert` 和 `syslog`)。原本的 `Lab syslog: DNS, agent, uplink` 會改名、加入憑證主機。只跑 `cert` 不會更新 action。到「監測 → 最新資料」看 `Lab certificates`，確認到期時間和 NAS 上的一樣、驗證結果是 `valid`。
 4. 以後換 CA 時，更新 `ldap-ca.pem` 後強制重建 web、agent，再用新容器跑 `cert`，確認 `zabbix-alert` 跑完並更新 `{$CA_NOT_AFTER}`。QNAP 的 docker 不在 PATH，SSH 到 NAS 後切到 Container Station 的應用程式資料夾，把 `<docker 路徑>` 換成 Container Station 的 docker 執行檔完整路徑，專案名稱以現場為準。執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml up -d --no-deps --force-recreate web agent`，等網頁可登入後執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps alert python -u /opt/zabbix/zabbix-alert.py cert`。若要從介面重跑，先重建掛入新檔案的容器，再啟動 `zabbix-alert`。
 
@@ -380,10 +381,11 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ## 移除
 
-1. Container Station → 應用程式 `zabbix` → 停止 → 刪除。
-2. File Station 刪除 `Container/monitor/zabbix`(含 `secrets`)。
-3. 不要資料的話刪除 `monitor-data/zabbix`。資料庫檔案的擁有者是容器裡的 postgres(uid 70),File Station 刪不掉時用 SSH `sudo rm -rf`。
-4. 映像檔:Container Station → 映像檔，刪除 `zabbix/zabbix-*`、`postgres`、`python`(沒有其他應用程式在用時)。
+1. 先[移除 HTTPS 入口](../zabbix-https/README.md#移除),否則內部網路刪不掉。
+2. Container Station → 應用程式 `zabbix` → 停止 → 刪除。
+3. File Station 刪除 `Container/monitor/zabbix`(含 `secrets`)。
+4. 不要資料的話刪除 `monitor-data/zabbix`。資料庫檔案的擁有者是容器裡的 postgres(uid 70),File Station 刪不掉時用 SSH `sudo rm -rf`。
+5. 映像檔:Container Station → 映像檔，刪除 `zabbix/zabbix-*`、`postgres`、`python`(沒有其他應用程式在用時)。
 
 ## 檔案說明
 

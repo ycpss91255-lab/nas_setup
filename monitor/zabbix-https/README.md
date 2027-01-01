@@ -62,7 +62,9 @@ NAS 的管理網頁占用所有 IP 的 443。替 NAS 加第二個 IP、把容器
    bash network/add-host.sh add <短名稱> <上一步的 MAC> --ip <IP> --config <設定檔>
    ```
 
-5. 安裝:
+5. `LDAP_HOST` 用實驗室名稱，而且 `zabbix` 的 `web` 有另外加 `dns` 時，這裡 `compose.yaml` 的 `frontend` 也要加一樣的 `dns`,不然 LDAP 帳號登不進去。
+
+6. 安裝:
 
    ```bash
    bash monitor/zabbix-https/deploy.sh install --config monitor/zabbix-https/site.conf
@@ -72,7 +74,7 @@ NAS 的管理網頁占用所有 IP 的 443。替 NAS 加第二個 IP、把容器
 - 第一次安裝失敗會自動移除這次新增的東西。
 - 重跑是安全的：設定沒變就不重建容器;上次更新到一半失敗時，重跑會重新套用。
 
-檢查新網址:
+檢查新網址，再用 LDAP 帳號登入一次(`check` 只檢查憑證和登入頁):
 
 ```bash
 bash monitor/zabbix-https/deploy.sh check --config monitor/zabbix-https/site.conf
