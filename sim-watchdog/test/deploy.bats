@@ -190,14 +190,17 @@ deploy_action() {
         -e "s|^ROUTER_PASSWORD_FILE=.*|ROUTER_PASSWORD_FILE=$S/vault/password|" \
         -e "s|^OUTAGE_DIR=.*|OUTAGE_DIR=$outage|" \
         "$BATS_TEST_DIRNAME/../sim-watchdog.conf.example" > "$S/sim-watchdog.conf.example"
-    printf '%s\n' '/bad/../dir' '' 'https://bad/' https://192.0.02.1 'https://router:443' 'a;id' '' \
-        '$(id)' '' localhost 127.2.3.4 ::1 0.0.0.0 192.0.2.2 "$(<"$S/pw")" 'router secret' > "$S/answers"
+    printf '%s\n' '/bad/../dir' '' 'https://bad/' https://192.0.02.1 'https://router:443' 'a;id' operator \
+        '$(id)' '192.0.2.8 192.0.2.9' localhost 127.2.3.4 ::1 0.0.0.0 192.0.2.7 "$(<"$S/pw")" 'router secret' > "$S/answers"
     run script -E never -qec 'bash "$S/deploy.sh" install --nas nas --conf "$S/conf"' /dev/null < "$S/answers"
     [ "$status" -eq 0 ]
     [[ $output == *"$S/conf"*'check --nas nas'* ]]
     [[ $output != *'router secret'* ]]
     [ "$(stat -c %a "$S/conf")" = 600 ]
-    sed 's|^ROUTER_URL=.*|ROUTER_URL=https://router:443|' "$S/sim-watchdog.conf.example" | cmp - "$S/conf"
+    sed -e 's|^ROUTER_URL=.*|ROUTER_URL=https://router:443|' \
+        -e 's|^ROUTER_USER=.*|ROUTER_USER=operator|' \
+        -e 's|^PING_TARGETS=.*|PING_TARGETS="192.0.2.8 192.0.2.9"|' \
+        -e 's|^SYSLOG_HOST=.*|SYSLOG_HOST=192.0.2.7|' "$S/sim-watchdog.conf.example" | cmp - "$S/conf"
     cmp "$S/conf" "$target/sim-watchdog.conf"
     [ "$(cat "$S/vault/password")" = 'router secret' ]
     [ "$(stat -c %a "$S/vault")" = 700 ]
