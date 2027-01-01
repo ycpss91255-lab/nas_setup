@@ -84,10 +84,10 @@ old, new = (json.load(open(p)) for p in sys.argv[1:])
 assert new["builder"].pop("gc")
 assert old == new
 PY
-    cmp "$T/before" "$CONF".bak-*
+    [ "$(ls /etc/docker)" = daemon.json ]
 }
 
-@test "docker-gc:重跑時不改 daemon.json，也不多留備份" {
+@test "docker-gc:重跑時不改 daemon.json，也不多留檔案" {
     echo '{"runtimes":{}}' > "$CONF"
     bash "$S" here
     sum="$(md5sum "$CONF")"; n="$(ls /etc/docker | wc -l)"
@@ -117,6 +117,32 @@ PY
     [ "$(cat "$CONF")" = '{"runtimes":{}}' ]
     [ "$(ls /etc/docker)" = daemon.json ]
     [ ! -e "$TIMER" ]
+}
+
+@test "docker-gc:寫入後 check 不過時還原 daemon.json，不留備份檔" {
+    echo '{"runtimes":{}}' > "$CONF"; chmod 600 "$CONF"
+    stub systemctl '[ "$1" != is-enabled ]'
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q '已還原' <<< "$output"
+    [ "$(cat "$CONF")" = '{"runtimes":{}}' ]
+    [ "$(stat -c %a "$CONF")" = 600 ]
+    [ "$(ls /etc/docker)" = daemon.json ]
+    rm "$CONF"
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    [ -z "$(ls /etc/docker)" ]
+}
+
+@test "docker-gc:中途被終止時還原 daemon.json" {
+    echo '{"runtimes":{}}' > "$CONF"
+    stub systemctl '[ "$1" != enable ] || kill -TERM "$PPID"'
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$CONF")" = '{"runtimes":{}}' ]
+    [ "$(ls /etc/docker)" = daemon.json ]
 }
 
 @test "docker-gc:run 只清系統 Docker，不連使用者的 rootless Docker" {
@@ -190,6 +216,7 @@ PY
     [ "$status" -eq 0 ]
     [ ! -e "$BIN" ]; [ ! -e "$SERVICE" ]; [ ! -e "$TIMER" ]
     [ "$(python3 -c 'import json; print(json.load(open("/etc/docker/daemon.json")))')" = "{'runtimes': {'nvidia': {'path': 'x'}}}" ]
+    [ "$(ls /etc/docker)" = daemon.json ]
     calls | grep -qx 'systemctl disable --now lab-docker-gc.timer'
     rm "$CONF"; bash "$S" here
     bash "$S" remove
