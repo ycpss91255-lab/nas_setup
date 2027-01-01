@@ -119,6 +119,8 @@ dig +short @192.0.2.2 -p 1053 nas.lab.example.com
 bash dns/deploy.sh remove --nas nas@192.0.2.2 --instance test-1 --port 1053
 ```
 
+測試實例的 `Corefile` 不可自帶埠號，也不可啟用會另外監聽的外掛（`health`、`ready`、`prometheus`、`pprof`），部署時會拒絕。
+
 移除後保留 `/share/Container/dns-test-1`。重用同名實例時，若要更新站點檔，在預覽與部署時加上 `--replace`。
 
 ## 部署(NAS 網頁)

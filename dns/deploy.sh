@@ -141,6 +141,15 @@ generate() {
 
 dns_config() {
     local dir="$1" info zone origin upstream ip
+    if [ -n "$INSTANCE" ] && ! awk '
+        {sub(/#.*/,""); sub(/\r$/,"")}
+        !NF {next}
+        !depth && /:/ {exit 1}
+        $1 ~ /^(health|ready|prometheus|pprof)$/ {exit 1}
+        {if($NF=="{") depth++; if($1=="}") depth--}
+    ' "$dir/Corefile"; then
+        nas_error "測試實例的 Corefile 不可自帶埠號，也不可啟用 health、ready、prometheus、pprof" 2
+    fi
     info="$(awk -v external="$EXTERNAL_NAME" '
         function internal(s, suffix) {
             sub(/\.$/,"",s)
