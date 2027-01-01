@@ -310,7 +310,7 @@ fi
 
     It '不認得的參數 <Bad> 停止' -ForEach @(
         @{ Bad = @('--lang') }, @{ Bad = @('--lang', 'fr') }, @{ Bad = @('setup', '--lang') }, @{ Bad = @('setup', 'extra') }
-        @{ Bad = @('--lang', 'en', 'remove') }
+        @{ Bad = @('--lang', 'en', 'remove') }, @{ Bad = @('remove', '') }
     ) {
         { & $source @Bad -Help *>&1 | Out-Null } | Should -Throw '*--lang en|zh*'
     }
