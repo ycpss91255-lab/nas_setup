@@ -73,6 +73,9 @@ case "${!#}" in
     "sudo -S "*)
         echo "here ${!#}" >> "$T/log/steps"
         cat > "$T/stdin"
+        if [[ ${!#} == "sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --check-only --name node-05 --admin ops" ]]; then
+            exec bash "$ONBOARD_ROOT/onboard/remove-host.sh" here --check-only --name node-05 --admin ops
+        fi
         exit "${HOST_RC:-0}" ;;
     "rm -rf -- /tmp/remove-host.ABC123") exit 0 ;;
     *) exit 99 ;;
@@ -85,7 +88,9 @@ id=${0##*/}
 echo "$id $*" >> "$T/log/steps"
 if [[ $* == *--dry-run* ]]; then
     [[ -z ${REJECT:-} ]] || exit 1
-    if [[ -e $T/no-network ]]; then
+    if [[ -f $T/second-plan ]] && grep -q '^here sudo' "$T/log/steps"; then
+        cat "$T/second-plan"
+    elif [[ -e $T/no-network ]]; then
         echo "沒有 $2 的設定，沒有變更"
     else
         echo "IP:${PLAN_IP:-192.0.2.5}  MAC:02:00:00:00:00:05"
@@ -172,6 +177,7 @@ apply_remove() { "${tty[@]}" -- "${cmd[@]}" --apply "${pw[@]}" "$@"; }
     auth="--user other --password-file $T/nas --yes"
     [ "$(steps)" = "add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run
 here sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --name node-05 --admin ops
+add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run
 add-node.sh remove --host node-05 --config $ADD_HOST_CONF $auth
 nas-nfs-access.sh remove --config $ADD_HOST_CONF --ip 192.0.2.5 --share homes,work $auth
 add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
@@ -189,6 +195,26 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $(steps) == *"--user other"* ]]
     file="$(awk '/^add-node.sh/{print $(NF-1)}' "$T/log/steps")"
     [[ -n $file && ! -e $file ]]
+}
+
+@test "主機端成功後 IP 或 MAC 改變就要求重新預覽，NAS 不動" {
+    for plan in 'IP:192.0.2.6  MAC:02:00:00:00:00:05' 'IP:192.0.2.5  MAC:02:00:00:00:00:06' 'IP:192.0.2.5  MAC:無' ''; do
+        : > "$T/log/steps"
+        echo "$plan" > "$T/second-plan"
+        run apply_remove
+        [ "$status" -eq 1 ]
+        [[ $output == *重新預覽* && $(steps) == *--dry-run*"here sudo"*--dry-run ]]
+        [[ $(steps) != *add-node.sh* && $(steps) != *nas-nfs-access.sh* && $(steps) != *--yes* ]]
+        rm "$XDG_STATE_HOME/remove-host/node-05"
+    done
+}
+
+@test "預覽沒有 IP 與 MAC，第二次出現就停止" {
+    touch "$T/no-network"
+    echo 'IP:192.0.2.5  MAC:02:00:00:00:00:05' > "$T/second-plan"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *重新預覽* && $(steps) != *--yes* ]]
 }
 
 @test "主機端失敗或被擋下都不修改 NAS" {
@@ -285,10 +311,10 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
         unset FAIL
         : > "$T/getent"
         : > "$T/log/steps"
-        run "${tty[@]}" -- "${cmd[@]}" --apply --nas-pw-file "$T/nas"
+        run apply_remove
         [ "$status" -eq 2 ]
         [[ $output == *上次已處理* && $output != *"sudo 密碼"* ]]
-        [[ $(steps) != *"here sudo"* && $(steps) == *"--ip 192.0.2.5"*add-host.sh*--yes* ]]
+        [[ $(steps) == *"here --check-only"*"--ip 192.0.2.5"*add-host.sh*--yes* ]]
     done
 }
 
@@ -589,9 +615,21 @@ done_state() {
     check_both 0
 }
 
-@test "預覽與 here 攔下 session scope 的 tmux、nohup 與其他使用者服務" {
+@test "預覽與 here 放行 linger 下的 dbus、pipewire 與 job.service" {
     linger
-    for unit in 'session-2.scope - tmux' 'session-3.scope - nohup' 'user@1000001.service job.service worker' 'user@1000002.service docker.service dockerd'; do
+    printf '1000000 visitor user@1000000.service %s\n' 'dbus.service dbus-daemon' 'pipewire.service pipewire' 'job.service worker' >> "$T/processes"
+    check_both 0
+}
+
+@test "預覽與 here 攔下 app scope 並提示結束帳號程序" {
+    linger
+    echo '1000000 visitor user@1000000.service app-editor.scope editor' >> "$T/processes"
+    check_both 3 "loginctl terminate-user visitor"
+}
+
+@test "預覽與 here 攔下 session scope 的 tmux、nohup 與 UID 不符的服務" {
+    linger
+    for unit in 'session-2.scope - tmux' 'session-3.scope - nohup' 'user@1000002.service docker.service dockerd'; do
         echo "1000001 worker $unit" >> "$T/processes"
         check_both 3 worker
         [[ $output != *visitor* && ! -s $T/log/modules ]]
@@ -617,6 +655,35 @@ done_state() {
     run "${here[@]}"
     [ "$status" -eq 3 ]
     [[ $output == *training* ]]
+}
+
+@test "目標 DNS 仍在但 DHCP 已配給別台時停止" {
+    printf 'host 192.0.2.5 {\n fixed-address 192.0.2.5;\n #dev_name "node-06";\n}\n' > "$T/dhcpd"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *DHCP*192.0.2.5* && $(calls) != *ops@* && $(steps) != *--yes* ]]
+}
+
+@test "目標 DHCP 仍在但同 IP 的 DNS 行有別台名稱時停止" {
+    echo 'host node-05 { fixed-address 192.0.2.5; }' > "$T/dhcpd"
+    echo '192.0.2.5 node-05.lab.test ip.lab.node-05 node-06.lab.test' > "$T/dns"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *DNS*屬於別的名稱* && $(calls) != *ops@* && $(steps) != *--yes* ]]
+}
+
+@test "DNS 與 DHCP 都屬於目標時放行 dev_name 或 host 名稱" {
+    for source in dev_name host; do
+        if [[ $source == dev_name ]]; then
+            printf 'host 192.0.2.5 {\n #dev_name "node-05";\n fixed-address 192.0.2.5;\n}\n' > "$T/dhcpd"
+        else
+            touch "$T/no-network"
+            echo 'host node-05 { fixed-address 192.0.2.5; }' > "$T/dhcpd"
+        fi
+        run "${cmd[@]}"
+        [ "$status" -eq 0 ]
+        [[ $(calls) == *"cat /etc/lab.hosts"*"cat /etc/dhcp/dhcpd_eth0.conf"*ops@* ]]
+    done
 }
 
 @test "add-host 沒有 IP 時也查核 getent 對應的 NAS DNS 名稱" {
@@ -669,6 +736,29 @@ done_state() {
     [ "$status" -eq 1 ]
     [[ $output == *only*名單會變空* && $(calls) != *ops@* ]]
     [[ $(steps) != *add-node* && $(steps) != *--yes* && ! -e $XDG_STATE_HOME ]]
+}
+
+@test "done 續跑攔下有 socket 的 moby 工作容器，NAS 不動" {
+    done_state
+    make_socket
+    echo 'root containerd-shim -namespace moby -id job' > "$T/ps"
+    echo training >> "$T/docker"
+    run apply_remove
+    [ "$status" -eq 3 ]
+    [[ $output == *training* && $(calls) == *"docker ps"* ]]
+    [[ $(steps) != *--yes* && ! -s $T/log/modules && -f $XDG_STATE_HOME/remove-host/node-05 ]]
+    cmp "$T/sudo" "$T/stdin"
+}
+
+@test "done 續跑再問 sudo 密碼，唯讀檢查通過後直接清 NAS" {
+    done_state
+    make_socket
+    run "${tty[@]}" 'sudo 密碼' 'sudo-test\n' -- "${cmd[@]}" --apply --nas-pw-file "$T/nas"
+    [ "$status" -eq 2 ]
+    grep -qx onboard/remove-host.sh "$T/tar"
+    cmp "$T/sudo" "$T/stdin"
+    [[ $(calls) == *"docker ps"* && ! -s $T/log/modules ]]
+    [[ $(steps) == *"here --check-only"*add-node.sh*nas-nfs-access.sh*add-host.sh*--yes* ]]
 }
 
 @test "done 續跑遇到登入者回 3，NAS 不動" {
