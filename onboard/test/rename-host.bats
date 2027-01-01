@@ -1976,6 +1976,7 @@ stop_old_in_extension() {
 @test "C12 repo 檔名搬移後，repo 與 LOCAL_FILES 的引用一致，點分名稱照完整名稱替換" {
     echo x > "$G/node-1.conf"
     printf 'see node-1.conf\nhost node-2.node-1.lab\n' > "$G/node-1"
+    echo x > "$G/node-2.node-1"
     echo 'see node-1.conf' > "$HOME/readme"
     run apply_name
     echo "$output"
