@@ -309,3 +309,38 @@ rollback() {
     [[ "$output" == *DHCP* && "$output" == *確認* ]]
     unchanged
 }
+
+@test "停用後再執行 here 會帶完整欄位重新啟用" {
+    create
+    invoke remove
+    [ "$status" = 0 ]
+    : > writes
+    invoke here
+    [ "$status" = 0 ]
+    python3 - <<'PY'
+import json
+from pathlib import Path
+rows = [json.loads(line) for line in Path("writes").read_text().splitlines()]
+assert len(rows) == 1 and rows[0]["dhcpd"] == {} and rows[0]["reserved_ip"] == []
+switch = rows[0]["enable_dhcpd"]
+assert switch["action"] == "POST" and switch["dhcp_leaseTime"] == 86400
+assert switch["dhcp_ipRange_s"] == "192.0.2.200" and switch["dhcp_DNS"] == "192.0.2.3,192.0.2.4"
+PY
+    grep -q 'dhcp_status = enable' "$nm"
+}
+
+@test "無法探測其他 DHCP 時，check 和沒有變更的 here 仍通過，要寫入才停止" {
+    create
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    snapshot
+    for mode in check plan here; do
+        invoke "$mode"
+        [ "$status" = 0 ]
+        unchanged
+    done
+    sed -i 's/^LEASE_SEC=.*/LEASE_SEC=7200/' conf
+    invoke here --replace
+    [ "$status" = 1 ]
+    [[ "$output" == *ALLOW_OTHER_DHCP* ]]
+    unchanged
+}

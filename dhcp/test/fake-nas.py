@@ -32,6 +32,9 @@ def update(payload, fault):
     if switch:
         assert switch["dhcp_interface"] == "eth0" and not row
         status = {"DELETE": "disable", "POST": "enable"}[switch["action"]]
+        if status == "enable":
+            assert {"dhcp_" + name for name in fields} | {"dhcp_DNS"} <= set(switch)
+            assert switch["dhcp_ipRange_s"] and switch["dhcp_ipRange_e"] and switch["dhcp_leaseTime"]
         text = nm.read_text()
         for old in ("enable", "disable"):
             text = text.replace(f"ifname = eth0\ndhcp_status = {old}", f"ifname = eth0\ndhcp_status = {status}")
@@ -61,7 +64,7 @@ def update(payload, fault):
     mask = values["dhcp_mask"]
     network = ipaddress.IPv4Network(f"{start}/{mask}", strict=False)
     lease = values["max_lease_time"]
-    lines = [f"subnet {network.network_address} netmask {mask} {{",
+    lines = [f"subnet {network.network_address} netmask {mask}{{",
              f"range {start} {end};", f"option routers {values['option_routers']};",
              f"option domain-name-servers {', '.join(dns)};",
              f'option domain-name "{values["domain_name"]}";',
