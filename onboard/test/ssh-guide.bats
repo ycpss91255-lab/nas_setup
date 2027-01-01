@@ -727,3 +727,78 @@ KEYS
     [ "$status" -eq 1 ]
     [ ! -e "$T/ssh" ]
 }
+
+many_ssh() {
+    { printf '#!/bin/bash\n'
+      cat <<'SH'
+while [[ $1 == -* ]]; do case $1 in -o|-l) shift 2 ;; *) shift ;; esac; done
+dest=$1; shift
+echo "$dest" >> "$T/dests"
+[[ $dest != dest-down ]] || exit 255
+meet=$dest
+if [[ -d $T/meet ]]; then
+    : > "$T/meet/$meet"
+    for _ in $(seq 100); do [[ $(find "$T/meet" -type f | wc -l) -ge 2 ]] && { : > "$T/overlap"; break; }; sleep 0.1; done
+fi
+if [[ $* == *sudo* ]]; then
+    IFS= read -r p
+    echo "$dest" >> "$T/tried"
+    if [[ $p != good ]]; then echo MH-ASKED >&2; exit 1; fi
+    if [[ $* == *MH-ASKED* ]]; then echo MH-ASKED >&2; exit 0; fi
+fi
+if [[ $* == *ssh_host_* ]]; then echo 'ssh-ed25519 QUJD'; exit 0; fi
+[[ $dest != dest-1 ]] || sleep 0.5
+printf '# ssh-guide\nldap_default_authtok = secret-bind\nsimple_allow_groups = grp-%s\n' "${dest#dest-}"
+SH
+    } > "$T/bin/ssh"
+    chmod +x "$T/bin/ssh"
+    export XDG_STATE_HOME="$T/state"
+    printf 'host-1 dest-1\nhost-x dest-down\nhost-2 dest-2\n' > "$T/hosts"
+}
+
+@test "collect 多台同時收集，輸出照清單順序，一台連不上其他照做，列出重跑指令" {
+    many_ssh; mkdir "$T/meet"
+    run collect --jobs 3
+    cat "$T/err"
+    [ "$status" -eq 3 ]
+    [ "$output" = $'host-1\tgrp-1\nhost-2\tgrp-2' ]
+    [ -e "$T/overlap" ]
+    grep -Fq '略過 host-x:連線失敗' "$T/err"
+    list=$(grep -A1 只重跑這些主機 "$T/err" | tail -1 | awk '{print $NF}')
+    [ "$(cat "$list")" = 'host-x dest-down' ]
+    ! grep -rq secret-bind "$T/state" || false
+}
+
+@test "hostkeys 多台輸出照清單順序" {
+    many_ssh
+    printf 'host-1 dest-1\nhost-2 dest-2\n' > "$T/hosts"
+    run guide hostkeys --hosts "$T/hosts" --domain example.org
+    [ "$status" -eq 0 ]
+    [ "$(grep -v '開始\|完成' <<< "$output")" = $'host-1.example.org ssh-ed25519 QUJD\nhost-2.example.org ssh-ed25519 QUJD' ]
+}
+
+@test "collect 多台密碼錯誤只試一台，結束碼 3" {
+    many_ssh
+    echo bad > "$T/password"
+    run collect --password-file "$T/password"
+    cat "$T/err"
+    [ "$status" -eq 3 ]
+    [ -z "$output" ]
+    [ "$(cat "$T/tried")" = dest-1 ]
+    grep -Fq '略過 host-2:前面有主機密碼錯誤' "$T/err"
+    echo good > "$T/password"
+    run collect --password-file "$T/password"
+    [ "$output" = $'host-1\tgrp-1\nhost-2\tgrp-2' ]
+}
+
+@test "collect 拒絕重複的主機與不合法的 --jobs" {
+    many_ssh
+    printf 'host-1 dest-1\nhost-1 dest-2\n' > "$T/hosts"
+    run collect
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/dests" ]
+    printf 'host-1 dest-1\nhost-2 dest-2\n' > "$T/hosts"
+    run collect --jobs 0
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/dests" ]
+}
