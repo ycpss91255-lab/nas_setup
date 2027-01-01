@@ -354,10 +354,10 @@ fi
 check_state || exit 1
 if [ -n "$INSTANCE" ]; then
     own=0
-    if [ "$RUNNING" = true ] && [ "$LABEL" = "$REMOTE_DIR/compose.yaml" ] && [ "$PENDING" = no ]; then
+    if [ "$RUNNING" = true ] && [ "$LABEL" = "$REMOTE_DIR/compose.yaml" ]; then
         started="$(remote "'$DOCKER' inspect -f '{{.State.StartedAt}}' $PROJECT")" || started=""
-        changed="$(remote "cd '$REMOTE_DIR' && [ ! -L fluent-bit.yaml ] && grep -Fxq '      listen: 127.0.0.1' fluent-bit.yaml && grep -Fxq '      port: $PORT' fluent-bit.yaml && date -u -r fluent-bit.yaml +%Y-%m-%dT%H:%M:%S")" || changed=""
-        if [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8} ]] && [ -n "$changed" ] && [[ ! "$changed" > "${started:0:19}" ]]; then own=1; fi
+        changed="$(remote "cd '$REMOTE_DIR' && [ ! -L fluent-bit.yaml ] && grep -Fx -A 1 '      listen: 127.0.0.1' fluent-bit.yaml | grep -Fxq '      port: $PORT' && date -u -r fluent-bit.yaml +%Y-%m-%dT%H:%M:%S")" || changed=""
+        if [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8} ]] && [ -n "$changed" ] && [[ "$changed" < "${started:0:19}" ]]; then own=1; fi
     fi
     remote "netstat -lnu" | awk -v port="$PORT" -v own="$own" '
         /^udp/ && $4 ~ (":" port "$") {
@@ -443,7 +443,7 @@ fi
 [ "$UP_TO_DATE" = 0 ] || exit 0
 
 prep_dir || { echo "無法建立或收緊 $REMOTE_DIR(目錄要是 SSH 帳號擁有的)" >&2; exit 1; }
-COMPOSE="LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml"
+COMPOSE="COMPOSE_PROJECT_NAME='$PROJECT' LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml"
 ROLLBACK=0
 restore_files() {
     remote "[ ! -L '$REMOTE_DIR' ] && cd '$REMOTE_DIR' && [ -O . ] &&
