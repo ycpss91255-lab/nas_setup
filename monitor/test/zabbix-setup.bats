@@ -1,12 +1,16 @@
 #!/usr/bin/env bats
 
 setup() {
-    D="$BATS_TEST_TMPDIR"
+    D=$(mktemp -d)
     mkdir -p "$D/secrets"
     printf 'Quite-Long-Pw-98765' > "$D/secrets/admin_password"
     printf 'bind' > "$D/secrets/ldap_bind_password"
     export ACCESS_FILE="$D/access" NODES_FILE="$D/nodes.yml" SECRETS_DIR="$D/secrets"
     export LDAP_HOST=192.0.2.10 LDAP_BASE_DN=dc=example,dc=com LDAP_BIND_USER=reader
+}
+
+teardown() {
+    rm -rf -- "$D"
 }
 
 run_setup() {
@@ -32,6 +36,15 @@ write_team() {
 - targets: ['192.0.2.22:9100']
   labels: {host: big-1, gpu: nvidia, access: team}
 YML
+}
+
+@test "LDAP 群組同時以登入名與 uid 比對 memberUid" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q "directory,=find('userdirectory.create')
+assert directory['user_ref_attr']=='uid'
+assert directory['group_filter']=='(&(memberUid=%{user})(memberUid=%{ref}))'"
 }
 
 @test "LDAP_PORT 改成 10636 仍用 LDAPS,不開 StartTLS" {
