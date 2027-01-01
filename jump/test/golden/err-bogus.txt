@@ -1,0 +1,5 @@
+rc=1
+-- stdout
+-- stderr
+錯誤:<T>/test.conf:不認得的鍵 BOGUS
+-- files

@@ -2,10 +2,14 @@
 
 跳板機同時接實驗室網路、公司網路與一條上行(例如手機熱點)。`split-routing.sh` 讓實驗室與跳板機自己的一般上網都走上行,只有公司網段與公司網域解析出的位址走公司側網卡;上行斷線、規則沒載入、網卡換名時,一般流量也不會經過公司(fail-closed)。
 
+每個功能是一個模組(`egress.sh`、`guard.sh` 等),一鍵設定 `setup.sh` 依序呼叫各模組。`split-routing.sh` 保留原本的參數與行為,內部轉呼叫 `setup.sh` 與模組。
+
 ## 目錄
 
 - [設計](#設計)
+- [模組](#模組)
 - [設定檔](#設定檔)
+- [一鍵設定 setup.sh](#一鍵設定-setupsh)
 - [使用](#使用)
 - [公司端 SSH 切換](#公司端-ssh-切換)
   - [從公司連進實驗室](#從公司連進實驗室)
@@ -40,6 +44,28 @@
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
 - 不要 enable `nftables.service`:它的 `/etc/nftables.conf` 通常第一行是 `flush ruleset`。
 
+## 模組
+
+模組都在 `jump/`,共用的設定讀取、依 `LAB_MAC` 找網卡、備份與安裝檔案放在 `jump/lib/common.sh`(只被載入,不單獨執行)。每個模組可以單獨執行,也可以被 `setup.sh` 載入後呼叫;單獨執行時讀同一份設定檔(`--config`),沒有自動還原計時器,也不接受 `--dry-run`、`--takeover`、`--full`(要預覽用 `render` 或 `setup.sh here --dry-run`)。
+
+| 模組 | here | check | remove |
+|---|---|---|---|
+| `egress.sh` | 安裝並載入 `lab_egress`、`lab_failsafe` 規則與服務 | `lab_egress` 已載入 | 停用並移除 `lab_egress`、`lab_failsafe`、服務與規則檔(`lab-split.service` 留著;整體 `remove --full` 才會一起刪) |
+| `guard.sh` | 安裝並載入 `lab_guard` 與服務 | `lab_guard` 已載入 | 停用並移除 `lab_guard`(公司側與上行入站不再被擋) |
+| `split.sh` | 安裝 `lab-split.service`、dispatcher 與整個模組目錄,載入 `lab_split`;另有 `load`(服務與 dispatcher 用) | 找得到實驗室網卡;`lab_split` 用到實驗室網卡與上行;實驗室轉送的一般流量經上行 | 停用 `lab-split.service`,移除 `lab_split` 與 dispatcher |
+| `corp-route.sh` | 安裝公司側 netplan 與來源路由 dispatcher,套用 netplan | 公司網段、有 mark 的流量經公司側;來源規則、fwmark 規則存在 | 移除 netplan 檔與 dispatcher,改回備份的 netplan,清掉規則與路由表 |
+| `uplink.sh` | 上行連線改成預設路由與預設 DNS;另有 `uplink-check` | 上行網段沒有重疊;一般流量經上行;上行是預設 DNS | 上行連線改回備份的原設定 |
+| `corp-dns.sh` | 安裝公司網域的 dnsmasq 設定 | 公司側不是預設 DNS | 移除 dnsmasq 設定 |
+| `admin-sshd.sh` | 安裝管理帳號 sshd drop-in,通過 `sshd -t` 才重新載入 | `sshd -T` 結果符合 drop-in | 移除 drop-in 並重新載入 sshd |
+| `gateway.sh` | 切到 SIM 閘道(`jump-gateway.sh apply`) | `jump-gateway.sh check` | 切回手機熱點(`jump-gateway.sh rollback`) |
+| `corp-ssh.sh`(既有) | `install` | `status` | 尚未提供 |
+| `mdns-lab.sh` | `here` | `check` | `remove` |
+
+- 有 `render` 的模組可以 `--out 目錄` 只產生自己的檔案;各模組 render 合起來和 `split-routing.sh render` 逐檔相同。
+- 單獨的 `remove` 是給單一模組用的。整體還原請用 `setup.sh remove` 或 `split-routing.sh remove`:它和以前一樣不移除 `lab_guard` 與 sshd drop-in。
+- 單獨執行 `uplink.sh remove` 會清掉 `/var/lib/lab-split/backup` 連結,要先跑 `corp-route.sh remove` 才還原得到備份的 netplan。
+- 防火牆維持三個獨立的 table 與模組:`lab_egress`(公司側只出公司)、`lab_guard`(入站防護)、`lab_split`(實驗室轉送分流)。
+
 ## 設定檔
 
 格式是每行 `KEY=值`,值不能有引號、`$`、`;`、反斜線。複製範例後填入實際的值,`jump/split-routing.conf` 不進 repo:
@@ -52,6 +78,7 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 |---|---|---|
 | `CORP_IF`、`CORP_CON` | 公司側網卡、它的 NM 連線名稱 | `eth0`、必填 |
 | `CORP_GW` | 公司側閘道(公司 DHCP 換閘道時要跟著改) | 必填 |
+| `CORP_DHCP` | `yes` 時公司側 netplan 加上 `dhcp4: true` 與 `optional: true`,給公司側網卡沒有其他 netplan 設定 DHCP 的主機用 | `no` |
 | `CORP_NETS` | 走公司側的網段,逗號分隔 | 必填 |
 | `OLD_LAB_NETS` | 明確拒絕的網段(例如舊實驗室網段,可在 `CORP_NETS` 內) | `none` |
 | `CORP_DOMAIN` | 公司網域,逗號分隔,含子網域 | 必填 |
@@ -75,6 +102,26 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
 
 分流設定檔中控制公司端登入的舊選項已經移除：設定檔裡還有 `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS`、`GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` 時會直接停止，刪掉這幾行再執行。以前開過公司端登入的跳板機，另外確認 `/etc/ssh/sshd_config.d/` 沒有其他檔案還留著公司來源的 `Match` 區塊(例如換過 `ADMIN_USER`,舊的 `50-<帳號>.conf` 不會被覆寫)。
+
+## 一鍵設定 setup.sh
+
+```bash
+sudo bash jump/setup.sh here --config jump/split-routing.conf --dry-run
+sudo bash jump/setup.sh here --config jump/split-routing.conf
+sudo bash jump/setup.sh check --config jump/split-routing.conf
+sudo bash jump/setup.sh confirm
+```
+
+- `here` 的核心步驟和 `split-routing.sh here` 完全相同(見[使用](#使用)):先排 `ROLLBACK_MIN` 分鐘後的自動還原,依序 egress → guard → corp-route → uplink → split → corp-dns → admin-sshd,任一檢查失敗立刻還原。
+- 核心步驟完成後才做:
+  - `corp-ssh.sh install`:`ADMIN_USER` 是 `none` 時跳過。公司來源用 `--corp-nets any` 或逗號分隔的網段;沒給時沿用 `/etc/lab-corp-ssh.conf` 的設定,兩者都沒有就跳過並提示;格式不對時在任何修改之前就停止。安裝不改變記錄的 `allow`/`deny`;但核心步驟會重載 `lab_guard` 與 sshd 設定,原本是 `allow` 時公司端連入會暫時關閉,完成後要再執行 `lab-corp-ssh allow`。`--dry-run` 時 sshd drop-in 還沒安裝,只列出會執行的指令。
+  - `mdns-lab.sh here`:`jump/` 裡沒有 `mdns-lab.sh` 時跳過並提示。
+  - 這兩步失敗時結束碼非零,但不還原網路設定;自動還原計時器也只還原核心步驟,不會動到 corp-ssh 與 mDNS。
+- **已切到 SIM 閘道時拒絕執行。** `/var/lib/lab-split/jump-gw-state` 存在(`jump-gateway.sh apply` 之後,含已 `confirm`)時,`setup.sh here`、`split-routing.sh here` 與每個模組單獨的 `here` 都會停止(含 `--dry-run`)。先執行 `jump-gateway.sh rollback` 再重跑。這個連結已失效時 `rollback` 不會刪它,確認已不在 SIM 閘道後手動刪除。`check`、`load`、`confirm`、`remove` 不受影響。
+- `check` 印出核心檢查,有 `mdns-lab.sh` 時接著跑它的 `check`。
+- `remove` 先執行 `mdns-lab.sh remove`(有的話,失敗只警告、結束碼非零,仍繼續),再做和 `split-routing.sh remove` 相同的還原。corp-ssh 不會被移除。
+- `split-routing.sh` 的 `here`、`check`、`remove` 只做核心步驟,不會帶出 corp-ssh 與 mDNS。
+- `setup.sh` 要從 repo 的 `jump/` 執行:安裝到 `/usr/local/lib/lab-split/` 的副本沒有 `corp-ssh.sh`、`mdns-lab.sh`,只給服務、dispatcher 與自動還原用。
 
 ## 使用
 
@@ -141,7 +188,7 @@ jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25,2
 ~/bin/lab-corp-ssh allow
 ```
 
-- `allow` 期間不要重跑 `split-routing.sh here`、`split-routing.sh confirm`、`admin-account.sh` 或 `admin-rename.sh`。請先執行 `deny`。
+- `allow` 期間不要重跑 `split-routing.sh here`、`setup.sh here`、`split-routing.sh confirm`、`admin-account.sh` 或 `admin-rename.sh`。請先執行 `deny`。
 - `deny` 移除 SSH 與 ping 的放行規則及防偽造規則，從備份還原 sshd 設定，拒絕所有帳號從公司端新登入。既有 SSH 連線（含 ControlMaster）會保留。
 
 ```bash
@@ -191,6 +238,7 @@ Host lab-target
 - 加 `--takeover` 接手:
   - 舊檔移到 `/var/lib/lab-split/legacy-<時間>/<原路徑>`,並去掉執行權限，然後照常套用。
   - 舊版留下的套用前狀態(`/var/lib/lab-split/backup/state.env`,值可能有單引號)會轉成這支腳本的格式另存一份。之後 `remove` 會還原到舊版套用前的狀態。
+  - 舊版的公司側 netplan 如果是公司側網卡唯一設定 DHCP 的檔案，接手前要在設定檔加 `CORP_DHCP=yes`,否則公司側會拿不到位址。
 
 ```bash
 sudo bash jump/split-routing.sh here --config jump/split-routing.conf --takeover --dry-run
@@ -226,7 +274,8 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full  
 
 | 檔案 | 用途 |
 |---|---|
-| `/usr/local/lib/lab-split/split-routing.sh` | 這支腳本(服務與 dispatcher 用) |
+| `/usr/local/lib/lab-split/split-routing.sh` | 這支腳本(服務與自動還原用) |
+| `/usr/local/lib/lab-split/setup.sh`、`lib/common.sh`、各模組 | `split-routing.sh` 載入的模組,`here` 整個目錄一起安裝 |
 | `/etc/lab-split/split-routing.conf` | 設定檔(權限 600) |
 | `/etc/nftables.d/lab-egress.nft`、`lab-guard.nft` | 底層規則、入站防護 |
 | `/etc/nftables.d/lab-egress-failsafe.nft`、`/etc/systemd/system/lab-egress-failsafe.service` | `lab_egress` 載入失敗時的備援 |
@@ -273,7 +322,7 @@ sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
 
 ## 已知限制
 
-- 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`。之後重構跳板機一鍵安裝時一併處理。
+- 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`(或 `setup.sh here`)。
 - 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 只跑 24.04。
 - 全實驗室的一般上網都經過跳板機與上行,任一個壞掉一般上網就斷;公司網段與實驗室內部不受影響。
 - `corp_dyn` 沒有逾時,跳板機重開機或重載 `lab_egress` 時清空;在 DNS 快取到期前,不在 `CORP_NETS` 內的公司位址會暫時連不到。
@@ -296,6 +345,10 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - `split-routing.bats`:設定檢查、`render` 內容與 `nft -c`、依 MAC 找網卡與 `lab.conf`、重疊檢查、dnsmasq 公司網域寫入 `corp_dyn` 與其他名稱 REFUSED、`here`/`check`/`remove`/`confirm`(nmcli、netplan、systemctl、systemd-run、resolvectl 用替身)。
 - `forward.bats`:容器內用 netns 模擬實驗室、上行、公司三側,公司側與上行都回應同一個「外部」位址,用公司側的計數器判斷有沒有漏出去。
 - `mdns-lab.bats`:`mdns-lab.sh` 的安裝順序(先停止並遮蔽、設定好才啟用)、冪等、換掉舊的 `allow-interfaces`、安裝或重啟失敗後重跑、`restart-pending`、runtime 遮蔽、名稱已被別台使用時不做任何變更、`check` 的 NG 情況(含讀不到 multicast 群組)、`remove`(apt、dpkg-query、systemctl 用替身，網卡用 dummy)。
+- `characterize.bats`:特徵測試。用固定設定跑 `render`、`here`、`check`、`confirm`、`remove`、dry-run、失敗還原、接手舊版、`load`,把輸出、結束碼、呼叫的指令順序與 `$SR_ROOT` 下的檔案和 `test/golden/` 逐字比對。golden 全部由拆模組前的 `split-routing.sh` 產生,沒有手動修改;另含套用途中指令失敗、預設路由不符、`lab_split` 載入失敗的還原。`/usr/local/lib/lab-split/` 底下的模組檔不和 golden 比對,改成逐檔和 repo 比對,並驗證安裝的副本能自己執行 `load` 與 `remove`。
+- `modules.bats`:shellcheck、各模組 render 合起來和 `split-routing.sh render` 相同、各模組單獨的 `here`/`check`/`remove`。
+- `setup.bats`:`setup.sh` 的 dry-run、呼叫 corp-ssh 與 mdns-lab 的時機、`remove` 順序。
+- `sim-guard.bats`:已切到 SIM 閘道時 `here` 拒絕執行,`check`、`load`、`confirm`、`remove` 照常。
 - `hygiene.bats`:用 `test/hygiene.sh` 檢查 `jump/` 沒有註解行、只用 RFC5737 位址(mDNS 群組位址 `224.0.0.251` 例外),再跑 shellcheck。`.gitignore` 裡的 `jump/` 路徑(站點設定檔)不掃，找到問題時只印檔名，不印位址。
 - 測試設定故意用和預設不同的網卡名稱、mark、table,任何寫死的值都會被抓到。
 - 測試把 `SR_ROOT` 設成暫存目錄,腳本安裝的檔案都放在 `$SR_ROOT` 底下(正式執行時不要設)。setup 完成才設旗標,teardown 沒有旗標就不做事,而且只刪 setup 建立的暫存目錄;nft table、網卡、netns 也只在旗標存在時清理。`guard.bats` 驗證 setup 走 skip 時 teardown 不會動到真實檔案。
@@ -314,7 +367,19 @@ SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/R
 | confirm | 取消自動還原計時器，管理端在 strict 成功後執行。舊版已確認且計時器已停止時，重跑會先執行 `check` 的路由與 DNS 驗證（不比對雜湊），通過才補寫 `confirmed` 標記。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
 | rollback | 清除確認標記並離線還原本機設定。熱點無法上線時確認 SIM 已插回手機 |
 
-`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
+`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，固定 `CORP_ADDR` 時不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`(`here` 會直接拒絕執行,見[一鍵設定 setup.sh](#一鍵設定-setupsh))。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
+
+`CORP_ADDR=auto`(公司側 DHCP)時,`apply` 與 `rollback` 都不改公司 YAML、來源路由表與 `91-lab-corp-src` dispatcher,公司端連入跳板機的回程在 SIM 模式下照常;`apply` 與 `check` 會確認來源規則與路由存在。
+
+用 split-routing 接手的跳板機,用 `gateway.sh` 切換:它會先比對 `split-routing.conf` 與 `jump-gateway.conf` 的共同設定(`CORP_NETPLAN` 要指向 `/etc/netplan/60-lab-split.yaml`,`CORP_ADDR` 兩邊相同;`CORP_ADDR=none` 時 `CORP_NETPLAN` 要是 `none`),一致才呼叫已安裝的 `jump-gateway.sh`。`setup.sh here` 還沒 `confirm` 時 `here` 會拒絕。`strict` 要在 `confirm` 之前執行。管理端工具固定用 `/etc/lab-split/` 的 `jump-gateway.sh`,設定改成 `auto` 前要先把那裡的 `jump_gateway.py` 換成同一版。
+
+```bash
+sudo bash /usr/local/lib/lab-split/gateway.sh here   --config /etc/lab-split/split-routing.conf
+sudo bash /usr/local/lib/lab-split/gateway.sh check  --config /etc/lab-split/split-routing.conf
+sudo bash /usr/local/lib/lab-split/jump-gateway.sh strict
+sudo bash /usr/local/lib/lab-split/gateway.sh confirm --config /etc/lab-split/split-routing.conf
+sudo bash /usr/local/lib/lab-split/gateway.sh remove --config /etc/lab-split/split-routing.conf
+```
 
 跳板機的 `rollback` 還原實驗室連線欄位、熱點自動連線與啟用狀態、指定的公司 YAML、`/etc/default/lab-split`、監控與 sysctl，並移除切換時新增的全域 DNS 設定。它不會從快照還原 sshd、上述三張 nft 表或其他 netplan 檔案。
 

@@ -1,0 +1,16 @@
+rc=1
+-- stdout
+-- stderr
+/repo/jump/split-routing.sh: line 147: 2: parameter null or not set
+-- calls
+cp <T>/log/calls <T>/o.calls
+-- tree
+d 755 ./etc
+d 755 ./etc/NetworkManager
+d 755 ./etc/NetworkManager/dispatcher.d
+d 755 ./etc/NetworkManager/dnsmasq-shared.d
+d 755 ./etc/netplan
+d 755 ./etc/nftables.d
+d 755 ./etc/systemd
+d 755 ./etc/systemd/system
+d 755 ./run

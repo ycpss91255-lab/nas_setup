@@ -357,6 +357,78 @@ class Jump(unittest.TestCase):
                 self.assertTrue(j.STATE.exists())
                 self.assertEqual(path.read_text(), original)
 
+    def auto_cfg(self, root, path):
+        cfg = j.config(j.Path(j.__file__).with_name("jump-gateway.conf.example"))
+        cfg.update(LAB_IF="lab", CORP_NETPLAN=str(path), CORP_ADDR="auto")
+        return cfg
+
+    def test_auto_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = j.Path(tmp) / "gw.conf"
+            text = j.Path(j.__file__).with_name("jump-gateway.conf.example").read_text()
+            text = j.re.sub(r"(?m)^CORP_ADDR=.*$", "CORP_ADDR=auto", text)
+            conf.write_text(text)
+            self.assertEqual(j.config(conf)["CORP_ADDR"], "auto")
+            conf.write_text(text.replace("CORP_ADDR=auto", "CORP_ADDR=bogus"))
+            with self.assertRaises(ValueError):
+                j.config(conf)
+
+    def test_auto_policy_requires_current_source_rule(self):
+        cfg = dict(self.cfg, CORP_NETPLAN="example.yaml", CORP_ADDR="auto", CORP_IF="eth0")
+        route = "default via 203.0.113.1 dev eth0 table 217 "
+        good = "215: from 203.0.113.9 lookup 217"
+        address = "2: eth0 inet 203.0.113.9/24 brd 203.0.113.255 scope global eth0"
+        def answer(rules, routes, addresses):
+            return lambda *args, **kwargs: {"rule": rules, "route": routes}.get(args[1], addresses)
+        with patch.object(j, "run", side_effect=answer(good, route, address)):
+            j.policy(cfg, False)
+        for case in (("", route, address), ("215: from all lookup 217", route, address), (good, "", address),
+                     (good, route, address.replace("203.0.113.9/24", "203.0.113.8/24")), (good, route, "")):
+            with self.subTest(case=case), patch.object(j, "run", side_effect=answer(*case)):
+                with self.assertRaises(ValueError):
+                    j.policy(cfg, False)
+
+    def test_auto_keeps_corporate_return_path(self):
+        with tempfile.TemporaryDirectory(dir=j.Path.cwd()) as tmp:
+            root = j.Path(tmp)
+            path = root / "company.yaml"
+            cfg = self.auto_cfg(root, path)
+            cfg["CORP_IF"] = "eth0"
+            original = """network:
+  ethernets:
+    eth0:
+      routes:
+        - {to: default, table: 217}
+        - {to: default, table: 216}
+      routing-policy:
+        - {mark: 1, table: 216}
+"""
+            path.write_text(original)
+            calls = []
+            def command(*args, **kwargs):
+                calls.append(args)
+                if args[:2] == ("ip", "rule"):
+                    return "215: from 203.0.113.9 lookup 217"
+                if args[:2] == ("ip", "route"):
+                    return "default via 203.0.113.1 dev eth0 table 217 "
+                if args[0] == "ip":
+                    return "2: eth0 inet 203.0.113.9/24 scope global eth0"
+                return ""
+            with patch.multiple(j, RESOLVED=root/"resolved", STATE=root/"state", NETPLAN=root, SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit"), patch.object(j, "run", side_effect=command):
+                j.snapshot(cfg)
+                calls.clear()
+                j.netplan(cfg)
+                j.netplan(cfg, True)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual({args[0] for args in calls}, {"ip"})
+                self.assertFalse(any(word in args for args in calls for word in ("add", "del", "replace", "flush")))
+
+    def test_auto_rollback_ignores_missing_source_rule(self):
+        cfg = dict(self.cfg, CORP_NETPLAN="example.yaml", CORP_ADDR="auto")
+        with patch.object(j, "run", return_value="") as command:
+            j.netplan(cfg, True)
+            command.assert_not_called()
+
     def test_normalize(self):
         self.assertEqual(j.normalize("counter packets 3 bytes 40"), j.normalize("counter packets 8 bytes 20"))
         self.assertNotEqual(j.normalize("accept"), j.normalize("drop"))

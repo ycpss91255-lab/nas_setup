@@ -1,0 +1,5 @@
+rc=1
+-- stdout
+-- stderr
+錯誤:UPLINK_IF 不能和 CORP_IF 相同
+-- files

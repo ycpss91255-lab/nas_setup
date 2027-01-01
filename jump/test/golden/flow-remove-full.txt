@@ -1,0 +1,115 @@
+rc=0
+-- stdout
+==> 已還原(含 lab_egress)
+-- stderr
+-- calls
+systemctl stop lab-split.service
+systemctl disable lab-split.service
+nft delete table inet lab_split
+systemctl stop lab-egress.service
+systemctl disable lab-egress.service
+nft delete table inet lab_egress
+nft delete table inet lab_failsafe
+rm -f <T>/root/etc/systemd/system/lab-egress.service <T>/root/etc/nftables.d/lab-egress.nft <T>/root/etc/systemd/system/lab-split.service <T>/root/etc/systemd/system/lab-egress-failsafe.service <T>/root/etc/nftables.d/lab-egress-failsafe.nft
+systemctl daemon-reload
+rm -f <T>/root/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf <T>/root/etc/NetworkManager/dispatcher.d/90-lab-split <T>/root/etc/NetworkManager/dispatcher.d/91-lab-corp-src <T>/root/run/lab-split.nft <T>/root/etc/netplan/60-lab-split.yaml
+netplan generate
+nmcli connection reload
+nmcli -g connection.type connection show up-con
+nmcli connection modify up-con ipv4.never-default yes ipv4.route-metric -1 ipv4.ignore-auto-dns no ipv4.dns  ipv4.dns-search  ipv4.dns-priority 0
+rm -f <T>/root/var/lib/lab-split/backup
+nmcli connection up corp-con
+nmcli connection up up-con
+ip rule del pref 217
+ip route flush table 217
+nmcli connection up lab-con
+logger -t lab-split 已完整還原,lab_egress 已移除(備份 <T>/root/var/lib/lab-split/backup)
+systemctl stop lab-split-rollback.timer
+cp <T>/log/calls <T>/o.calls
+-- tree
+d 755 ./etc
+d 755 ./etc/NetworkManager
+d 755 ./etc/NetworkManager/dispatcher.d
+d 755 ./etc/NetworkManager/dnsmasq-shared.d
+f 644 ./etc/NetworkManager/dnsmasq-shared.d/lab.conf
+  | no-dhcp-interface=labx0
+  | no-dhcp-interface=enx020000000001
+d 755 ./etc/lab-split
+f 600 ./etc/lab-split/split-routing.conf
+  | CORP_IF=corp0
+  | CORP_CON=corp-con
+  | CORP_GW=203.0.113.1
+  | CORP_NETS=198.51.100.0/25
+  | OLD_LAB_NETS=198.51.100.64/26
+  | CORP_DOMAIN=example.net
+  | CORP_DNS=127.0.0.2#5353
+  | LAB_MAC=02:00:00:00:00:01
+  | LAB_CON=lab-con
+  | LAB_NET=192.0.2.0/24
+  | UPLINK_IF=up0
+  | UPLINK_CON=up-con
+  | UPLINK_METRIC=50
+  | UPLINK_DNS=203.0.113.53
+  | UPLINK_AVOID_NETS=203.0.113.0/28
+  | MARK=0x20000000
+  | TABLE=217
+  | ROLLBACK_MIN=10
+  | SETTLE_SEC=0
+  | LAB_IF_WAIT=0
+d 755 ./etc/netplan
+d 755 ./etc/nftables.d
+f 644 ./etc/nftables.d/lab-guard.nft
+  | table inet lab_guard
+  | delete table inet lab_guard
+  | table inet lab_guard {
+  | 	chain input {
+  | 		type filter hook input priority -10; policy accept;
+  | 		iifname "corp0" ct state established,related accept
+  | 		iifname "corp0" udp sport 67 udp dport 68 accept
+  | 		iifname "corp0" counter drop
+  | 		iifname "up0" ct state established,related accept
+  | 		iifname "up0" udp sport 67 udp dport 68 accept
+  | 		iifname "up0" counter drop
+  | 		iifname != "lo" udp dport 67 counter drop
+  | 	}
+  | }
+d 755 ./etc/systemd
+d 755 ./etc/systemd/system
+f 644 ./etc/systemd/system/lab-guard.service
+  | [Unit]
+  | Description=跳板機入站防護(lab_guard)
+  | DefaultDependencies=no
+  | After=local-fs.target
+  | Before=network-pre.target NetworkManager.service
+  | Wants=network-pre.target
+  | 
+  | [Service]
+  | Type=oneshot
+  | RemainAfterExit=yes
+  | ExecStart=/usr/sbin/nft -f <T>/root/etc/nftables.d/lab-guard.nft
+  | ExecStop=/usr/sbin/nft delete table inet lab_guard
+  | 
+  | [Install]
+  | WantedBy=multi-user.target
+d 755 ./run
+d 755 ./usr
+d 755 ./usr/local
+d 755 ./usr/local/lib
+d 755 ./usr/local/lib/lab-split
+d 755 ./var
+d 755 ./var/lib
+d 755 ./var/lib/lab-split
+d 700 ./var/lib/lab-split/backup-<TIME>
+f 644 ./var/lib/lab-split/backup-<TIME>/ip-route.txt
+f 644 ./var/lib/lab-split/backup-<TIME>/ip-rule.txt
+d 755 ./var/lib/lab-split/backup-<TIME>/netplan
+f 644 ./var/lib/lab-split/backup-<TIME>/ruleset.nft
+f 644 ./var/lib/lab-split/backup-<TIME>/state.env
+  | UPLINK_TYPE=
+  | UPLINK_NEVER_DEFAULT=yes
+  | UPLINK_METRIC_OLD=-1
+  | UPLINK_IGNORE_DNS_OLD=
+  | UPLINK_DNS_OLD=
+  | UPLINK_SEARCH_OLD=
+  | UPLINK_PS_OLD=0
+  | UPLINK_PRIO_OLD=0

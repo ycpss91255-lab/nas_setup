@@ -64,7 +64,8 @@ def config(path):
     require(0 < int(cfg["GW_METRIC"]) < 50 and int(cfg["SETTLE_SEC"]) >= 0 and int(cfg["ROLLBACK_MIN"]) > 0, "計時或路由錯誤")
     if cfg["CORP_NETPLAN"] != "none":
         require(re.fullmatch(r"/etc/netplan/[\w.-]+\.yaml", cfg["CORP_NETPLAN"]), "netplan 路徑錯誤")
-        ipaddress.IPv4Address(cfg["CORP_ADDR"])
+        if cfg["CORP_ADDR"] != "auto":
+            ipaddress.IPv4Address(cfg["CORP_ADDR"])
         for k in ("CORP_SRC_RULE_PRIORITY", "CORP_SRC_TABLE"):
             require(cfg[k].isdigit() and int(cfg[k]) > 0, k)
     cfg["path"] = str(path.resolve())
@@ -108,6 +109,10 @@ def reapply(dev, con):
 def netplan(cfg, restore=False):
     if cfg["CORP_NETPLAN"] == "none":
         return
+    if cfg["CORP_ADDR"] == "auto":
+        if not restore:
+            policy(cfg, False)
+        return
     path = Path(cfg["CORP_NETPLAN"])
     original = (STATE.resolve() / "original.yaml").read_bytes()
     doc = yaml.safe_load(original)
@@ -140,9 +145,14 @@ def policy(cfg, restore):
     routes = run("ip", "route", "show", "table", "all")
     table = cfg["CORP_SRC_TABLE"]
     entries = [line for line in routes.splitlines() if f" table {table} " in line + " "]
-    if restore:
+    if restore or cfg["CORP_ADDR"] == "auto":
+        addr = cfg["CORP_ADDR"]
+        if addr == "auto":
+            found = re.search(r" inet ([\d.]+)/", run("ip", "-4", "-o", "addr", "show", "dev", cfg["CORP_IF"], "scope", "global"))
+            require(found, "公司側沒有 IPv4")
+            addr = found[1]
         require(len(rules) == 1 and len(rules[0]) >= 5 and rules[0][1] == "from"
-                and rules[0][2] in (cfg["CORP_ADDR"], cfg["CORP_ADDR"] + "/32")
+                and rules[0][2] in (addr, addr + "/32")
                 and rules[0][3:5] == ["lookup", table], "公司來源規則還原不符")
         require(any(line.startswith("default ") and f" dev {cfg['CORP_IF']} " in line + " "
                     for line in entries), "公司來源路由還原不符")
@@ -205,7 +215,7 @@ def snapshot(cfg):
     state = dict(defaults=defaults(), dns=global_dns(), fields=fields, auto=settings(up, "connection.autoconnect"),
                  active=active(up), redirects=[run("sysctl", "-n", key) for key in redirects(cfg)],
                  hashes=protected(cfg))
-    if cfg["CORP_NETPLAN"] != "none":
+    if cfg["CORP_NETPLAN"] != "none" and cfg["CORP_ADDR"] != "auto":
         shutil.copy2(cfg["CORP_NETPLAN"], directory / "original.yaml")
         strip_policy(yaml.safe_load((directory / "original.yaml").read_bytes()), cfg)
     state["had_uplink"] = UPLINK.exists()

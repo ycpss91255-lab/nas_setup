@@ -1,0 +1,5 @@
+rc=1
+-- stdout
+-- stderr
+錯誤:CORP_NETS 不合規則:198.51.100.0/33
+-- files
