@@ -270,6 +270,22 @@ has() { [[ $output == *"$1"* ]]; }
     [[ $output != *END* ]]
 }
 
+@test "檢查途中結束的容器網路不算沒讀到，殭屍程序不拖慢" {
+    process a 70 short /opt/short [5]
+    tool nsenter '[[ $1 != */70/* ]] || { n=$(cat "$T/tries" 2>/dev/null); echo "$((n+1))" > "$T/tries"; [ "${n:-0}" = 0 ] || rm -rf "$T/a/proc/70"; exit 1; }; ns=$(readlink "${1#--net=}"); shift; NS=$ns exec "$@"'
+    scan a
+    [ "${#lines[@]}" = 1 ]
+    for n in $(seq 100 160); do
+        mkdir -p "a/proc/$n"
+        echo z > "a/proc/$n/comm"
+        : > "a/proc/$n/cmdline"
+        printf 'State:\tZ (zombie)\nUid:\t0\t0\t0\t0\n' > "a/proc/$n/status"
+    done
+    SECONDS=0
+    scan a
+    [ "$SECONDS" -lt 6 ]
+}
+
 @test "WireGuard 網卡用系統預設名稱也要列出，系統預設網卡不列" {
     printf '2: sit0: <UP> mtu 1 \\    link/none \\    wireguard \n3: tunl0@NONE: <NOARP> mtu 1 \\    link/ipip 0 \\    ipip any\n' > 'a/net/net:[1].link'
     scan a
