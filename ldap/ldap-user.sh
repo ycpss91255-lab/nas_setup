@@ -319,7 +319,7 @@ do_group_create() {
     rid="$(vals sambaNextUserRid <<< "$dom")"
     [[ "$sid" =~ ^S-[0-9]+(-[0-9]+)+$ && "$rid" =~ ^(0|[1-9][0-9]*)$ ]] || die "讀不到 sambaDomain 的 SID 與 sambaNextUserRid"
     sid="$sid-$rid"
-    used="$(q -b "$BASE" "(|(cn=$GROUP)(uid=$GROUP)(gidNumber=$gid)(sambaSID=$sid))" dn)"
+    used="$(q -b "$BASE" "(|(cn=$GROUP)(uid=$GROUP)(&(gidNumber=$gid)(!(objectClass=sambaUnixIdPool)))(sambaSID=$sid))" dn)"
     [ -z "$used" ] || die "名稱 $GROUP、GID $gid 或 SID $sid 已被使用"
 
     confirm "將建立空群組 $GROUP（GID $gid、SID $sid）"
