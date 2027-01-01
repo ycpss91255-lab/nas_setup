@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import tempfile
@@ -63,6 +64,54 @@ class Watch(unittest.TestCase):
         with patch.dict(os.environ, clear=True), patch.object(watch, "poll", side_effect=StopIteration):
             with self.assertRaises(StopIteration):
                 watch.main()
+
+    def test_main_retries_oserror(self):
+        with patch.object(watch, "poll", side_effect=[OSError("full"), StopIteration]), \
+                patch("time.sleep") as sleep, patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            with self.assertRaises(StopIteration):
+                watch.main()
+        sleep.assert_called_once_with(1)
+        self.assertEqual(stderr.getvalue(), "full\n")
+
+    def assert_retry_after_save_failure(self):
+        original = watch.STATE.read_bytes()
+        with patch.object(watch, "save", side_effect=OSError("full")):
+            for _ in range(3):
+                with self.assertRaises(OSError):
+                    watch.poll()
+                self.send.assert_not_called()
+                self.assertEqual(watch.STATE.read_bytes(), original)
+        watch.poll()
+        watch.poll()
+        self.send.assert_called_once()
+
+    def test_retry_log_alert(self):
+        self.append(line("12:00", REPEAT), line("12:01", FAIL))
+        self.assert_retry_after_save_failure()
+
+    def test_retry_expired_alert(self):
+        self.event("12:00", REPEAT.replace("42", "43"))
+        self.event("12:01", KEY)
+        self.clock.return_value = timestamp("12:04")
+        self.assert_retry_after_save_failure()
+
+    def test_retry_corrupt_reset(self):
+        watch.STATE.write_text("{")
+        self.assert_retry_after_save_failure()
+        self.assertEqual(self.messages(), ["Login watch state was corrupt and has been reset."])
+
+    def test_expired_batch_saved_once_before_udp_failure(self):
+        for host in ("first", "second"):
+            self.event("12:00", REPEAT.replace("42", "43"), host=host)
+            self.event("12:01", KEY, host=host)
+        self.clock.return_value = timestamp("12:04")
+        self.send.side_effect = [OSError("udp"), None]
+        with patch.object(watch, "save", wraps=watch.save) as save:
+            watch.poll()
+            watch.poll()
+            save.assert_called_once()
+        self.assertFalse(watch.load()["pending"])
+        self.assertEqual(self.send.call_count, 2)
 
     def test_closed_without_password(self):
         self.assertNotIn("connections", watch.load())
@@ -430,7 +479,17 @@ lease {IP} {{
                     line("12:00", REPEAT.replace("42", "43"), host="second"),
                     line("12:01", KEY, host="second"), line("12:00", KEY, host="first"),
                     line("12:04", f"message repeated 3 times: [ {FAIL} ]", host="third"))
-        watch.poll()
+
+        def check_saved(*args):
+            state = watch.load()
+            self.assertEqual(state["offset"], self.log.stat().st_size)
+            self.assertFalse(state["pending"])
+            self.assertEqual(len(state["alerts"][IP]), 3)
+
+        self.send.side_effect = check_saved
+        with patch.object(watch, "save", wraps=watch.save) as save:
+            watch.poll()
+            save.assert_called_once()
         self.assertEqual(len(self.messages()), 3)
         for message, host in zip(self.messages(), ("first", "second", "third")):
             self.assertIn(f"-> {host} as test", message)
