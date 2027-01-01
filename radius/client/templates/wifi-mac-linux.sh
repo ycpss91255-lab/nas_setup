@@ -32,7 +32,7 @@ permanent_mac() {
     mac="$(ethtool -P "$1" 2>/dev/null | awk '/^Permanent address:/ {print $3}')" || mac=""
     if [[ "$mac" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ && "$mac" != 00:00:00:00:00:00 ]]; then
         printf '%s' "$mac"
-    elif [ "$(cat "$sys/$1/addr_assign_type" 2>/dev/null || echo 0)" = 0 ]; then
+    elif [ "$(cat "$sys/$1/addr_assign_type" 2>/dev/null)" = 0 ]; then
         printf '%s' "$2"
     else
         printf unknown
@@ -122,7 +122,7 @@ advice() {
     elif [ -z "$picked" ]; then
         say "More than one Wi-Fi adapter. Choose the one you will use for Wi-Fi and tell the administrator its name." "有多張無線網卡，請選要用來連 Wi-Fi 的那一張，把它的名稱告訴管理者"
     elif [ "$address" = unknown ]; then
-        say "Permanent address not found. Do not register the address above. Turn off random hardware addresses for this adapter, then run this script again." "查不到永久位址，不要登記上面的位址。請先關掉這張網卡的隨機硬體位址，再重跑這個腳本"
+        say "Permanent address not found. Do not register the address above. Turn off random hardware addresses for this adapter or install ethtool, then run this script again." "查不到永久位址，不要登記上面的位址。請先關掉這張網卡的隨機硬體位址或安裝 ethtool，再重跑這個腳本"
     else
         say "Register this address: $address" "請登記這個位址：$address"
     fi

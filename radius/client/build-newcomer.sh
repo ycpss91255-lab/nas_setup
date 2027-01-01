@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$HOST" ] && [ -n "$CA" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
 [[ "$HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "NAS 名稱格式不對"
-openssl x509 -in "$CA" -noout 2>/dev/null || die "$CA 不是憑證"
+[[ "$(openssl x509 -in "$CA" -noout -text 2>/dev/null)" == *CA:TRUE* ]] || die "$CA 不是 CA 憑證"
 p="$(realpath -m "$OUT")"
 while [ "$p" != / ]; do
     [ ! -e "$p/.git" ] || die "成品不要放在 git repo 裡:$OUT"
@@ -41,5 +41,6 @@ sed -e "s/YOUR_NAS_HOST/$HOST/g" -e "s/YOUR_NAS_CA_SHA1/$SHA1/g" -e "s/YOUR_NAS_
 bash "$HERE/pdf/to-pdf.sh" "$WORK" || die "轉 PDF 失敗(要能執行 docker)"
 install -d -m 755 "$OUT" "$OUT/nas"
 install -m 644 "$WORK/README.md" "$WORK/README.pdf" "$OUT/"
-install -m 644 "$CA" "$OUT/nas/nas-ca.crt"
+openssl x509 -in "$CA" -out "$WORK/nas-ca.crt"
+install -m 644 "$WORK/nas-ca.crt" "$OUT/nas/nas-ca.crt"
 echo "已產生到 $OUT"

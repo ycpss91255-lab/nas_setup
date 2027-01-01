@@ -33,11 +33,11 @@ SEP=$'\037'
 
 bus_of() {
     ioreg -r -c IONetworkInterface -d 1 -l 2>/dev/null | awk -v dev="\"$1\"" '
-        function done_one() { if (name == dev && built != "") { print built; found = 1; exit } }
+        function done_one() { if (!found && name == dev && built != "") { print built; found = 1 } }
         /\+-o / { done_one(); name = built = "" }
         /"BSD Name" = / { name = $NF }
         /"IOBuiltin" = / { built = ($NF == "Yes" ? "Built-in" : "External") }
-        END { if (!found && name == dev && built != "") print built }
+        END { done_one() }
     '
 } </dev/null
 
