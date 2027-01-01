@@ -1992,3 +1992,20 @@ stop_old_in_extension() {
     run rename_host check
     [ "$status" -eq 0 ]
 }
+
+@test "C13 check 拒絕新 FQDN 與別名分成兩行" {
+    apply_name
+    python3 - "$N/dns" <<'PY'
+import sys
+p = sys.argv[1]
+lines = []
+for line in open(p).read().splitlines():
+    f = line.split()
+    if "node-2.lab.example" in f and "ip.lab.node-2" in f:
+        lines += [f[0] + " node-2.lab.example", f[0] + " ip.lab.node-2"]
+    else:
+        lines.append(line)
+open(p, "w").write("\n".join(lines) + "\n")
+PY
+    check_failure "NAS DNS"
+}

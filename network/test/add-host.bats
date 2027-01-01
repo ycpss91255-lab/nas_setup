@@ -2097,3 +2097,12 @@ await_unconfirmed_delete() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"反查 192.0.2.45 得到「box-01.lab.example.」"* ]]
 }
+
+@test "add-host:rename 工作站把新別名解析到其他 IP 時改名要報錯" {
+    rename_fixture
+    touch "$T/getent-wrong"
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *ip.lab.node-03* ]]
+}
