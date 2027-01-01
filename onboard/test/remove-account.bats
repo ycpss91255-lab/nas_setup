@@ -83,7 +83,7 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     id daemon
 }
 
-@test "remove-account:帳號已經不在時不做事,結束碼 0" {
+@test "remove-account:帳號已經不在時只更新稽核規則,結束碼 0" {
     run r --user ghost-user --ldap-user ldapuser
     echo "$output"
     [ "$status" -eq 0 ]
