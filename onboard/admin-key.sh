@@ -173,7 +173,7 @@ rotate() {
     if ! login_ok "$OLD_KEY" "$ofp"; then
         if login_ok "$NEW_KEY" "$nfp"; then
             log "舊 key 已經登入不了、新 key 可以登入,看起來已經換好"
-            if [[ "${CHANGING:-}" == *" ${NAME:-} "* ]]; then die "剛才檢查時還要換,可能有人同時在換,停下"; fi
+            if [[ "${CHANGING:-}" == *" ${NAME:-} "* ]]; then die "和剛才檢查的結果不同,可能有人同時在換,停下"; fi
             if [ "$DRY" -eq 0 ]; then remote "$NEW_KEY" "$nfp" "$R_DEL" "$obody" "$nbody" || die "確認移除舊 key 失敗"; fi
             list_fps "$NEW_KEY" "$nfp"
             return 0
@@ -210,6 +210,7 @@ rotate() {
     remote "$NEW_KEY" "$nfp" "$R_DEL" "$obody" "$nbody" || die "移除舊 key 失敗"
     login_ok "$NEW_KEY" "$nfp" || die "移除舊 key 之後新 key 登入不了,請用 authorized_keys.bak-$(date +%Y%m%d) 還原"
     if login_ok "$OLD_KEY" "$ofp"; then die "移除之後舊 key 還能登入(可能在其他 AuthorizedKeysFile)"; fi
+    [ "$MULTI$LOST" != 11 ] || die "新 key 可以登入,但連線中斷,無法確認舊 key 已失效;請用 check 確認"
     log "完成:新 key 可以登入、舊 key 已經登入不了"
     list_fps "$NEW_KEY" "$nfp" | sed 's/^/    /'
 }

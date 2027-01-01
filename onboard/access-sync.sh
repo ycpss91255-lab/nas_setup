@@ -410,7 +410,7 @@ apply_host() {
     compare "$h"; report
     if [ "$SET_ALLOW" -eq 0 ] && [ "$SET_SUDO" -eq 0 ]; then
         echo "  sssd 與 sudoers 不用改"
-        if [[ "${CHANGING:-}" == *" $h "* ]]; then echo "  剛才檢查時還要改,可能有人同時在改,停下"; return 1; fi
+        if [[ "${CHANGING:-}" == *" $h "* ]]; then echo "  和剛才檢查的結果不同,可能有人同時在改,停下"; return 1; fi
         [ ${#MANUAL[@]} -eq 0 ] || return 2
         return 0
     fi
