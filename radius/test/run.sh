@@ -208,7 +208,7 @@ wifi quoted-wrong >/dev/null || true
 sleep 2
 docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
 for _ in 1 2 3 4 5; do wifi quoted-wrong >/dev/null || true; done
-check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: Wi-Fi login failures: account quoted on device 02-00-00-00-00-01 failed 6 times in 10 min (AP ')"
+check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: Wi-Fi login failures: account quoted failed 6 times in 10 min (AP ')"
 proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"
 check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"
