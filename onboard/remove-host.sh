@@ -52,7 +52,7 @@ cleanup() {
     fi
     if [[ -n $TEMP ]]; then rm -f -- "$TEMP" || rc=1; fi
     if [[ -n $WORK ]]; then rm -rf -- "$WORK" || rc=1; fi
-    if ((rc == 1 || (rc == 3 && !HERE))); then echo "修好後再跑一次同一個指令會接著做" >&2; fi
+    if ((!HERE && (rc == 1 || rc == 3))); then echo "修好後再跑一次同一個指令會接著做" >&2; fi
     exit "$rc"
 }
 trap 'cleanup "$?" unexpected' EXIT
@@ -411,6 +411,10 @@ plan_ip="$(plan_field IP "$plan")"
 plan_mac="$(plan_field MAC "$plan")"
 resolved="$(getent hosts "$ALIAS" 2>/dev/null | awk 'NR==1{print $1}' || true)"
 IP=${plan_ip:-${resolved:-${IP_ARG:-$saved}}}
+readd_hint() {
+    [[ ! -f $HOME/.ssh/known_hosts ]] || echo "主機重裝後若要用同名重新上線，請先執行 ssh-keygen -R $ALIAS"
+}
+
 clean_known() {
     local known="$HOME/.ssh/known_hosts" rc=0
     [[ -f $known ]] || return 0
@@ -497,6 +501,7 @@ if [[ -z $IP && $network_status == 已經沒有 && $st_exists == 0 ]]; then
     echo "查不到 IP，未核對 NFS 允許名單與 Zabbix"
     if [[ $guide_status == 未涵蓋 ]]; then echo "未涵蓋　SSH 連線說明清單（沒有設定檔，無法核對）"; fi
     if [[ ! -f $ROOT/monitor/zabbix/add-node.sh ]]; then echo "未涵蓋　Zabbix 與 nodes.yml（缺少 add-node.sh，無法核對）"; fi
+    if ((gone_rc)); then readd_hint; fi
     cleanup "$gone_rc"
 fi
 [[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
@@ -815,10 +820,8 @@ if [[ $host_status == 沒有清到* || $z_status == 未涵蓋 || $guide_status =
     final_rc=2
 fi
 if ((final_rc)); then
-    if [[ -f $HOME/.ssh/known_hosts ]]; then
-        echo "還有沒完成的項目，保留 $HOME/.ssh/known_hosts 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
-        echo "主機重裝後若要用同名重新上線，請先執行 ssh-keygen -R $ALIAS"
-    fi
+    [[ ! -f $HOME/.ssh/known_hosts ]] || echo "還有沒完成的項目，保留 $HOME/.ssh/known_hosts 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
+    readd_hint
 else
     clean_known "$ALIAS" "$IP"
 fi
