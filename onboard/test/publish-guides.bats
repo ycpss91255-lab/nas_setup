@@ -133,21 +133,32 @@ add_signature() {
     run guides --dry-run
     [ "$status" -ne 0 ]
     [[ $output == *"需重新簽章:$T/local/$script"*"需重新簽章:nas:$T/remote/$script"* ]]
-    [[ $output == *"未變更:nas:$T/remote/Windows/wifi-ca.crt"*未變更:a/README.pdf*先重新簽章* ]]
+    [[ $output == *"未變更:nas:$T/remote/Windows/wifi-ca.crt"*未變更:a/README.pdf*先正式執行一次產生成品*先重新簽章*"$T/out"* ]]
 }
 
-@test "Wi-Fi 腳本需重新簽章時正式發佈不動 Wi-Fi 和 SSH" {
+@test "遠端腳本需重新簽章時兩邊都不發佈，補簽後保留簽章並更新 Wi-Fi 和 SSH" {
     guides
     script=Windows/scripts/wifi-setup-windows.ps1
-    echo old >> "$T/local/$script"
-    add_signature "$T/local/$script"
+    echo old >> "$T/remote/$script"
+    add_signature "$T/remote/$script"
     echo old >> "$T/local/Windows/wifi-windows.cmd"
     sed -i 's/AAAA/CCCC/' "$T/known_hosts"
     before=$(snapshot)
     run guides
     [ "$status" -ne 0 ]
-    [[ $output == *先重新簽章* ]]
+    [[ $output == *"需重新簽章:nas:$T/remote/$script"*先重新簽章*"$T/out"* ]]
+    ! grep -E '^(將更新|未變更):|先正式執行' <<< "$output" || false
     [ "$(snapshot)" = "$before" ]
+
+    add_signature "$T/out/$script"
+    cp "$T/out/$script" "$T/signed"
+    cp "$T/signed" "$T/local/$script"
+    cp "$T/signed" "$T/remote/$script"
+    guides
+    cmp "$T/signed" "$T/local/$script"
+    cmp "$T/signed" "$T/remote/$script"
+    cmp "$T/out/Windows/wifi-windows.cmd" "$T/local/Windows/wifi-windows.cmd"
+    cmp "$T/known_hosts" "$T/nas/a/known_hosts"
 }
 
 @test "各代號只發佈自己的主機公鑰，公鑰變更時預演只列出該代號更新" {
