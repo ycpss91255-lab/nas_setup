@@ -394,6 +394,8 @@ has() { [[ $output == *"$1"* ]]; }
 0|ssh,-oclearallforwardings yes,secret-host,-R,1:localhost:2
 0|ssh,-o,Tunnel=no,secret-host
 0|ssh,-oTunnel=no,-oTunnel=yes,secret-host
+1|ssh,-oTunnel="yes",secret-host
+0|ssh,-oClearAllForwardings="yes",-R,1:localhost:2,secret-host
 1|ssh,-oClearAllForwardings=no,-oClearAllForwardings=yes,-R,1:localhost:2,secret-host
 0|ssh,-W,localhost:22,-R,1:localhost:2,secret-host
 1|ssh,-W,localhost:22,-oClearAllForwardings=no,-R,1:localhost:2,secret-host
