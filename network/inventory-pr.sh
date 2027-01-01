@@ -115,7 +115,7 @@ extract "$MAIN" "$WORK/old" || missing "私有 repo 的主分支缺少 ${FILES[*
 
 if [ "$ACTION" = check ]; then
     [ -n "${C[NAS_SSH]}" ] && [ -n "${C[DNS_HOSTS]}" ] || die "設定檔缺少 NAS_SSH 或 DNS_HOSTS"
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "${C[NAS_SSH]}" "cat ${C[DNS_HOSTS]}" </dev/null > "$WORK/live" || { echo "錯誤:讀不到 NAS 的 DNS 清單" >&2; exit 3; }
+    timeout 60 ssh -o BatchMode=yes -o ConnectTimeout=10 "${C[NAS_SSH]}" "cat ${C[DNS_HOSTS]}" </dev/null > "$WORK/live" || { echo "錯誤:讀不到 NAS 的 DNS 清單" >&2; exit 3; }
     python3 -B "$HERE/inventory.py" check "$WORK/live" "$WORK/old" || { echo "NAS 使用中的 DNS 和正本不同" >&2; exit 1; }
     log "NAS 使用中的 DNS 和正本一致"
     exit 0
@@ -127,9 +127,15 @@ mv "$WORK/edit" "$WORK/new"
 same=0
 if diff -rq "$WORK/old" "$WORK/new" >/dev/null; then same=1; fi
 
+ALL=("${ARGS[@]}"); step=1
+case "$ACTION" in add) step=3 ;; rename) step=2 ;; esac
+
 cd "$REPO"
 timeout 60 gh pr list --state open --limit 200 --json headRefName,url \
-    --jq '.[]|select(.headRefName|startswith("inventory/"))|[.headRefName,.url]|@tsv' > "$WORK/prs" || missing "查不到私有 repo 的 PR 清單"
+    --jq '.[]|select(.headRefName|startswith("inventory/"))|[.headRefName,.url]|@tsv' > "$WORK/prs" || {
+    [ "$same" = 0 ] || missing "主分支已經正確，不用補內容。只是查不到有沒有相反的 PR"
+    missing "查不到私有 repo 的 PR 清單"
+}
 unchanged() {
     rm -rf "$WORK/pr" "$WORK/pr.new"
     extract "$1" "$WORK/pr" || return 2
@@ -137,20 +143,30 @@ unchanged() {
     apply "$WORK/pr.new" 2>/dev/null || return 2
     diff -rq "$WORK/pr" "$WORK/pr.new" >/dev/null
 }
+included() {
+    if [ "$ACTION" = add ]; then
+        unchanged "$1" && ! unchanged "$2"
+        return
+    fi
+    rm -rf "$WORK/pr" "$WORK/pr.new"
+    extract "$1" "$WORK/pr" && extract "$2" "$WORK/pr.new" &&
+        apply "$WORK/pr.new" 2>/dev/null && diff -rq "$WORK/pr" "$WORK/pr.new" >/dev/null
+}
 while IFS=$'\t' read -r b url; do
     base="$(git merge-base "$MAIN" "origin/$b")" || continue
-    now=0; unchanged "origin/$b" || now=$?
-    before=0; unchanged "$base" || before=$?
-    if [ "$same" = 1 ] && [ "$now" -ne 0 ] && [ "$before" -eq 0 ]; then
-        missing "開著的 PR 和這次相反，合併後正本會錯，請先處理它:$url"
-    fi
-    if [ "$same" = 0 ] && [ "$now" -eq 0 ] && [ "$before" -ne 0 ]; then log "更新正本的 PR 已經開著:$url"; exit 0; fi
+    opposite=0
+    for ((i=0; i<${#ALL[@]}; i+=step)); do
+        ARGS=("${ALL[@]:i:step}")
+        if unchanged "$MAIN" && unchanged "$base" && ! unchanged "origin/$b"; then opposite=1; fi
+    done
+    ARGS=("${ALL[@]}")
+    [ "$opposite" = 0 ] || missing "開著的 PR 和這次相反，合併後正本會錯，請先處理它:$url"
+    if [ "$same" = 0 ] && included "origin/$b" "$base"; then log "更新正本的 PR 已經開著:$url"; exit 0; fi
 done < "$WORK/prs"
 if [ "$same" = 1 ]; then log "正本不用改"; exit 0; fi
 [ -z "$(git status --porcelain)" ] || missing "私有 repo 有未提交的改動，沒有動它"
 
-what=(); step=1; note=""
-[ "$ACTION" != add ] || step=3
+what=(); note=""
 for ((i=0; i<${#ARGS[@]}; i+=step)); do what+=("${ARGS[i]}"); done
 case "$ACTION" in
     add)    title="feat(network): 新增 ${what[*]}"; note="設備表的「設備」欄和登入權限表(${FILES[2]})要另外補。" ;;
@@ -164,7 +180,13 @@ cp -r "$WORK/new/." "$WORK/tree/"
 git -C "$WORK/tree" commit -qam "$title" || missing "提交失敗"
 timeout 60 git -C "$WORK/tree" push -q origin "HEAD:refs/heads/$branch" || missing "推送失敗"
 if ! url="$(cd "$WORK/tree" && timeout 60 gh pr create --head "$branch" --base "${MAIN#origin/}" --title "$title" --body-file "$WORK/body")"; then
-    timeout 60 git push -q origin --delete "$branch" || echo "警告:遠端分支 $branch 沒有刪掉" >&2
-    missing "開 PR 失敗"
+    url="$(timeout 60 gh pr list --state open --head "$branch" --json url --jq '.[].url')" || {
+        echo "警告:不確定 PR 有沒有開成，保留遠端分支 $branch" >&2
+        missing "開 PR 沒有回應"
+    }
+    if [ -z "$url" ]; then
+        timeout 60 git push -q origin --delete "$branch" || echo "警告:遠端分支 $branch 沒有刪掉" >&2
+        missing "開 PR 失敗"
+    fi
 fi
 log "已開 PR 更新正本:$url"

@@ -108,7 +108,8 @@ def rename(root, old, new, pairs):
     for i in range(start, end):
         head, sep, rest = lines[i][1:].partition("|")
         if old in names(head):
-            head = re.sub(r"(?<![\w-])%s(?![\w-])" % re.escape(old), new, head, count=1)
+            head = re.sub(r"[(（][^)）]*[)）]|(?<![\w-])%s(?![\w-])" % re.escape(old),
+                          lambda m: new if m.group() == old else m.group(), head)
             lines[i] = "|" + head + sep + rest
     save(root, TABLE, "\n".join(lines))
     save(root, ACCESS, "\n".join(new + a[len(old):] if f == old else a for a, f in zip(access, first)))
