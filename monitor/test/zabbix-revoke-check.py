@@ -145,8 +145,9 @@ def sync():
 
 
 def directory():
-    row, = api("userdirectory.get", {"filter": {"name": "LDAP"},
-                                     "output": ["userdirectoryid", "search_filter", "user_ref_attr", "group_filter"]}, admin)
+    rows = api("userdirectory.get", {"output": ["userdirectoryid", "name", "search_filter", "user_ref_attr",
+                                                "group_filter"]}, admin)
+    row, = [r for r in rows if r["name"] == "LDAP"]
     return row
 
 
