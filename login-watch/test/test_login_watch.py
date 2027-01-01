@@ -359,7 +359,7 @@ lease {IP} {{
         state = watch.load()
         self.assertFalse(state["pending"])
         group = state["groups"][json.dumps([IP, "node", "test", "ssh"])]
-        self.assertEqual(group["times"], [line("12:00", KEY).split()[1]])
+        self.assertEqual(group["times"], [line("12:02", CLOSE).split()[1]])
         self.assertEqual(group["methods"], ["key"])
 
     def test_key_endings(self):
@@ -399,6 +399,42 @@ lease {IP} {{
         for message in self.messages():
             self.assertIn("(ssh key and password)", message)
 
+    def test_accepted_clears_earlier_key_on_another_connection(self):
+        self.event("12:00", KEY)
+        self.event("12:01", OK.replace("42", "43"))
+        self.event("12:02", REPEAT.replace("42", "44"))
+        self.clock.return_value = timestamp("12:03")
+        watch.poll()
+        self.send.assert_not_called()
+
+    def test_expire_key_before_backlogged_passwords(self):
+        self.append(line("12:00", KEY), line("12:15", REPEAT.replace("42", "43")))
+        self.clock.return_value = timestamp("12:15")
+        watch.poll()
+        self.send.assert_not_called()
+        self.event("12:16", FAIL)
+        self.send.assert_called_once()
+        self.assertIn("(ssh password) since 12:15.", self.messages()[0])
+
+    def test_key_timeout_at_password_window_boundary(self):
+        self.event("12:00", REPEAT.replace("42", "43"))
+        self.event("12:07", KEY)
+        self.clock.return_value = timestamp("12:10")
+        watch.poll()
+        self.send.assert_called_once()
+        self.assertIn("(ssh key and password) since 12:00.", self.messages()[0])
+        self.assertTrue(self.send.call_args.args[0].startswith(b"<27>Dec 31 12:10:10 "))
+
+    def test_ssh_line_confirms_keys_in_order_before_its_own_alert(self):
+        self.append(line("12:00", REPEAT.replace("42", "43"), host="first"),
+                    line("12:00", REPEAT.replace("42", "43"), host="second"),
+                    line("12:01", KEY, host="second"), line("12:00", KEY, host="first"),
+                    line("12:04", f"message repeated 3 times: [ {FAIL} ]", host="third"))
+        watch.poll()
+        self.assertEqual(len(self.messages()), 3)
+        for message, host in zip(self.messages(), ("first", "second", "third")):
+            self.assertIn(f"-> {host} as test", message)
+
     def test_key_timeout_without_input(self):
         self.event("18:00", KEY, now="12:00")
         self.event("12:01", REPEAT.replace("42", "43"))
@@ -408,8 +444,8 @@ lease {IP} {{
         self.clock.return_value += 1
         watch.poll()
         self.assertFalse(watch.load()["pending"])
-        self.assertIn("(ssh key and password) since 12:00.", self.messages()[0])
-        self.assertTrue(self.send.call_args.args[0].startswith(b"<27>Dec 31 12:00:10 "))
+        self.assertIn("(ssh key and password) since 12:01.", self.messages()[0])
+        self.assertTrue(self.send.call_args.args[0].startswith(b"<27>Dec 31 12:03:10 "))
 
     def test_key_window_limit_and_reset(self):
         with patch.dict(os.environ, ALERT_MAX="1"):
@@ -460,7 +496,7 @@ lease {IP} {{
         self.event("12:05", FAIL)
         self.send.assert_not_called()
         self.event("12:06", FAIL)
-        self.assertIn("(ssh key and password) since 12:00.", self.messages()[0])
+        self.assertIn("(ssh key and password) since 12:03.", self.messages()[0])
 
     def test_accepted_after_key_recovers_password_alert(self):
         self.event("12:00", REPEAT.replace("2 times", "3 times"))
