@@ -114,12 +114,13 @@ parse() {
 
 load_config() {
     [ -r "$CONFIG" ] || die "讀不到設定檔:${CONFIG:-<沒給 --config>}"
-    local line n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z][A-Z_]*)=([A-Za-z0-9._@:/,~ +%-]*)$'
+    local line v n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z][A-Z_]*)=([A-Za-z0-9._@:/,~ +%-]*)$'
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n+1))
         [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
         [[ "$line" =~ $re ]] || die "設定檔第 ${n} 行格式不對(只能是 KEY=值,值不能有引號、\$、;):$line"
-        C["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+        v="${BASH_REMATCH[2]}"
+        C["${BASH_REMATCH[1]}"]="${v%"${v##*[![:space:]]}"}"
     done < "$CONFIG"
     local k
     for k in NAS LDAP_DOMAIN SUBNET ADMIN_USER ADMIN_PUBKEY; do [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"; done
