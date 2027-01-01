@@ -845,11 +845,21 @@ def check(rows):
     return int(bad)
 
 
+def system_is_chinese():
+    env = os.environ.get
+    lang = env("LC_ALL") or env("LC_MESSAGES") or env("LANG") or ""
+    if lang not in ("", "C", "POSIX") and not lang.startswith("C."):
+        lang = (env("LANGUAGE") or lang).split(":")[0]
+    return lang.lower().startswith("zh")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="lab-device")
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("list", "validate", "install", "apply", "sync", "check", "remove-all"):
-        cmd = commands.add_parser(action)
+        cmd = commands.add_parser(action, allow_abbrev=action != "list")
+        if action == "list":
+            cmd.add_argument("--lang", choices=("en", "zh"))
         if action in ("validate", "install"):
             cmd.add_argument("--table", required=True, type=Path)
             cmd.add_argument("--config", required=True, type=Path)
@@ -860,13 +870,15 @@ def main(argv):
             cmd.add_argument("node", type=Path)
     args = parser.parse_args(argv)
     action = args.action
+    zh = action != "list" or (args.lang == "zh" if args.lang else system_is_chinese())
     try:
         if action == "list":
+            usable, denied = ("可讀寫", "無讀寫權限") if zh else ("read and write", "cannot read and write")
             aliases = sorted(DEV.glob("lab-*"))
             if not aliases:
-                print("目前沒有設備")
+                print("目前沒有設備" if zh else "No devices")
             for alias in aliases:
-                print(alias, "→", alias.resolve(), "可讀寫" if os.access(alias, os.R_OK | os.W_OK) else "無讀寫權限")
+                print(alias, "→", alias.resolve(), usable if os.access(alias, os.R_OK | os.W_OK) else denied)
             return 0
         if action != "validate" and os.geteuid():
             raise PermissionError("需要 root 權限")
@@ -898,7 +910,7 @@ def main(argv):
                 remove_all(rows, config, args.kill)
         return 0
     except (*ERRORS, InstallInterrupted) as exc:
-        print(f"執行失敗：{exc}", file=sys.stderr)
+        print(f"執行失敗：{exc}" if zh else f"Failed: {exc}", file=sys.stderr)
         return 1
 
 

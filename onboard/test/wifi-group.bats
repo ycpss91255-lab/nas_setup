@@ -30,7 +30,7 @@ teardown() {
 }
 a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
 v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,monitor "$@"; }
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,rootless,syslog,hostaudit,monitor "$@"; }
 
 @test "wifi:compose 有 WIFI_GROUP" {
     [ -n "$W" ]
