@@ -23,6 +23,10 @@ class Failure(Exception):
     pass
 
 
+class SSHFailure(Failure):
+    pass
+
+
 def check(ok, message):
     if not ok:
         raise Failure(message)
@@ -61,9 +65,10 @@ def remote(cfg, cmd, mail=False, data=None):
         timeout = max(0.1, min(timeout, cfg["_deadline"] - time.monotonic()))
     result = subprocess.run(["ssh", "-n" if data is None else "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                              cfg["NAS_SSH"], cmd], input=data, stdout=subprocess.PIPE,
-                            stderr=None if data is None else subprocess.DEVNULL, timeout=timeout)
+                            timeout=timeout)
     if data is not None:
-        check(result.returncode == 0, "經 SSH 呼叫 NAS API 失敗")
+        if result.returncode:
+            raise SSHFailure("經 SSH 呼叫 NAS API 失敗")
         return result.stdout
     if mail:
         check(result.returncode == 0, "NAS 測試信寄送失敗")
@@ -198,8 +203,16 @@ class NAS:
         if isinstance(reply, dict):
             reply = reply.get("issue_no", reply.get("data", reply))
         if re.fullmatch("[0-9]+", str(reply)):
+            lost = 0
             for _ in range(30):
-                raw = self.request(f"{api}asd?sid={self.sid}&issue_no={reply}")
+                try:
+                    raw = self.request(f"{api}asd?sid={self.sid}&issue_no={reply}")
+                    lost = 0
+                except (SSHFailure, subprocess.TimeoutExpired):
+                    lost += 1
+                    if lost > 3:
+                        raise
+                    raw = ""
                 if raw in ("timeout", '"timeout"'):
                     return
                 if raw not in ("", "0", '"0"'):

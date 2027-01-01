@@ -408,7 +408,7 @@ api() {
             body="${body//\\/\\\\}"
             printf 'data-binary = "%s"\n' "${body//\"/\\\"}"
         fi
-    } | ssh -T -o BatchMode=yes -o ConnectTimeout=10 "${C[NAS_SSH]}" "curl -q -sk --noproxy '*' --max-time $t -K -" 2>/dev/null
+    } | timeout "$((t + 15))" ssh -T -o BatchMode=yes -o ConnectTimeout=10 "${C[NAS_SSH]}" "curl -q -sk --noproxy '*' --max-time $t -K -"
 }
 
 tty_read() {
@@ -475,7 +475,7 @@ dhcp_apply() {
     OLDPID="$(dhcpd_pid)"
     local body
     body="$("${PY[@]}" combo-body "$act" "${C[DHCP_IF]}" "$NAME" "$mac" "$ip")"
-    resp="$(api 60 "/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" "$body" application/json || true)"
+    resp="$(api 60 "/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" "$body" application/json)" || resp=""
     if [[ "$resp" == *"Bad Request"* || "$resp" == *"<h1>"* ]]; then
         die "NAS 拒絕這次 DHCP 請求(HTTP $(printf '%s' "$resp" | grep -o '[0-9][0-9][0-9]' | head -n1 || true)),沒有寫入"
     fi
@@ -486,7 +486,7 @@ dhcp_apply() {
         *) warn "NAS 的回應看不懂，改用讀回設定檔確認"; return 0 ;;
     esac
     for ((i=0; i<30; i++)); do
-        r="$(api 10 "/netmgr/api.fcgi/api/asd?sid=${SID}&issue_no=${issue}" || true)"
+        r="$(api 10 "/netmgr/api.fcgi/api/asd?sid=${SID}&issue_no=${issue}")" || { sleep 1; continue; }
         rc=0; out="$(printf '%s' "$r" | "${PY[@]}" asd-result)" || rc=$?
         case "$rc" in
             0) return 0 ;;
