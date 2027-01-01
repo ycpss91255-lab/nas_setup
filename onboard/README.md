@@ -536,13 +536,15 @@ bash onboard/host-update.sh preview
 
 核心和 NVIDIA 驅動要一起更新，否則新核心可能缺少對應的模組，重開後 GPU 會不能用。更新時暫時解除 hold，讓 APT 一起處理相依套件，完成後再加回，保留平時的版本限制。同組主機都納入分階段更新，避免因機器識別碼不同拿到不同版本。
 
-`apply` 會更新套件清單，重跑預覽並詢問確認。模擬失敗、目標核心缺 NVIDIA 模組，或將移除 `linux-image-*`、`linux-modules-*`、`linux-headers-*` 以外的套件時會停止。「更新前不可重開機」表示現有核心缺模組，可先做通過預覽的更新。
+`apply` 會更新套件清單，重跑預覽並詢問確認。加 `--yes` 可略過確認。模擬失敗、目標核心缺 NVIDIA 模組，或將移除 `linux-image-*`、`linux-modules-*`、`linux-headers-*` 以外的套件時會停止。「更新前不可重開機」表示現有核心缺模組，可先做通過預覽的更新。
 
 ```bash
 sudo bash onboard/host-update.sh apply
 ```
 
-腳本不會自動重開機。更新失敗或出現 NG 時先停下排查。更新後仍缺 NVIDIA 模組時，**不可重開機**。更新成功且提示需要重開機時，先確認沒有其他人登入，再手動重開。下線超過 3 分鐘會寄一封 Host down 告警信，恢復後再寄一封 Host up。
+背景更新開始後，SSH 中斷或 Ctrl-C 不會停止更新。重連後用 `cat /var/lib/onboard/host-update/YYYYmmdd-HHMMSS/result` 查看結果，時間換成執行時顯示的值。若找不到 `result`、更新失敗或出現 NG，**不可重開機**。可從同目錄的 `apt.log` 查進度或錯誤。
+
+腳本不會自動重開機。全部 OK 且提示需要重開機時，先確認沒有其他人登入，再手動重開。下線超過 3 分鐘會寄一封 Host down 告警信，恢復後再寄一封 Host up。
 
 重開後登入檢查。若不需重開，更新後直接檢查。
 

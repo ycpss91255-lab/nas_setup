@@ -21,6 +21,7 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
 init() {
+    export LC_ALL=C.UTF-8
     root=${HU_ROOT:-}
     state=$root/var/lib/onboard/host-update
     pending=$state/pending-holds
@@ -36,11 +37,11 @@ simulate() {
             old=($3 ~ /^\[/)
             print $2, (old ? substr($3,2,length($3)-2) : "新增"), substr($(3+old),2)
         }
-        $1=="Remv" {print $2, "移除"}' > "$tmp/plan" || die "APT 模擬失敗"
+        $1=="Remv" || $1=="Purg" {print $2, "移除"}' > "$tmp/plan" || die "APT 模擬失敗"
 }
 
 versions() {
-    dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' |
+    dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${Version}\n' |
         awk '/^[ih]i/ {print $2, $3}'
 }
 
@@ -61,13 +62,13 @@ inspect() {
     gpu=no
     if [ -e "$root/etc/nv_tegra_release" ]; then
         gpu=jetson
-    elif [ -e "$driver" ] || grep -q '^nvidia-driver-' "$tmp/versions"; then
+    elif [ -e "$driver" ] || grep -Eq '^nvidia-(driver[-: ]|headless-)' "$tmp/versions"; then
         gpu=yes
     fi
 }
 
 gpu_preview() {
-    local target=$1 p dkms=no headers=no ready=no
+    local target=$1 rebuild=$2 branch p dkms=no headers=no ready=no
     case $gpu in
         no) echo "不適用"; return ;;
         jetson) echo "不適用（隨 L4T 更新）"; return ;;
@@ -75,16 +76,24 @@ gpu_preview() {
     if [ -n "$latest" ] && ! module "$latest" >/dev/null; then
         echo "警告：核心 $latest 缺 NVIDIA 模組，更新前不可重開機"
     fi
-    while read -r p; do
-        case $p in
-            linux-modules-nvidia-fs-*) ;;
-            linux-modules-nvidia-*-"$target") ready=yes ;;
-            nvidia-dkms-*) dkms=yes ;;
-            linux-headers-"$target") headers=yes ;;
-        esac
-    done < "$tmp/packages"
-    if [[ -n $target && ( $ready = yes || ( $dkms = yes && $headers = yes ) ) ]] ||
-        { [ -e "$root/boot/vmlinuz-$target" ] && ! grep -q '^[^ ]*nvidia' "$tmp/plan" && module "$target" >/dev/null; }; then
+    branch=$(awk -F '[-: ]' '
+        /^nvidia-(driver|headless)-[0-9]+([-: ]|$)/ && $0 !~ / 移除$/ {
+            if (FILENAME==ARGV[1]) {if ($3+0 > planned) planned=$3+0}
+            else if ($3+0 > installed) installed=$3+0
+        }
+        END {print planned ? planned : installed}' "$tmp/plan" "$tmp/packages")
+    if [[ -z $branch || ( -e $root/boot/vmlinuz-$target && $rebuild = no ) ]]; then
+        if module "$target" >/dev/null; then ready=yes; fi
+    else
+        while read -r p; do
+            case $p in
+                linux-modules-nvidia-"$branch"-"$target"|linux-modules-nvidia-"$branch"-*-"$target") ready=yes ;;
+                nvidia-dkms-"$branch"|nvidia-dkms-"$branch"-*) dkms=yes ;;
+                linux-headers-"$target") headers=yes ;;
+            esac
+        done < "$tmp/packages"
+    fi
+    if [[ -n $target && ( $ready = yes || ( $dkms = yes && $headers = yes ) ) ]]; then
         echo "OK 核心 $target 有對應的 NVIDIA 模組"
     else
         echo "NG 核心 $target 沒有對應的 NVIDIA 模組，重開後 GPU 會不能用"
@@ -93,13 +102,13 @@ gpu_preview() {
 }
 
 preview() {
-    local stamp target name old new p kind snaps
+    local stamp target name old new p kind snaps rebuild=no
     local -a reasons=()
     inspect
     simulate
     apt-mark showhold > "$tmp/holds"
     log "套件清單最後更新時間"
-    stamp=$(find "$root/var/lib/apt/lists" -mindepth 1 -name partial -prune -o -mindepth 1 -printf '%T@\n' | sort -n | tail -1 || true)
+    stamp=$(find "$root/var/lib/apt/lists" -printf '%T@\n' -name partial -prune 2>/dev/null | sort -n | tail -1 || true)
     stamp=${stamp%%.*}
     if [ -n "$stamp" ]; then date -d "@$stamp"; else echo "查不到"; fi
     if (( $(date +%s) - ${stamp:-0} > 172800 )); then echo "請先執行 sudo apt-get update"; fi
@@ -120,6 +129,9 @@ preview() {
             continue
         fi
         case $p in
+            linux-modules-nvidia-*-"$target"|nvidia-dkms-*|nvidia-kernel-source-*|linux-headers-"$target") rebuild=yes ;;
+        esac
+        case $p in
             linux-image-*|linux-headers-*|linux-generic*|linux-firmware*|nvidia-l4t-*) kind=核心 ;;
             *nvidia*|*cuda*) kind=NVIDIA ;;
             linux-modules-*) kind=核心 ;;
@@ -128,7 +140,7 @@ preview() {
         esac
         echo "$name $old -> $new" >> "$tmp/$kind"
         case $p in
-            linux-image-*|nvidia-driver-*|nvidia-dkms-*|nvidia-kernel-*|linux-modules-nvidia-*|libc6|dbus|linux-firmware*) reasons+=("$name") ;;
+            linux-image-*|nvidia-l4t-*|nvidia-driver-*|nvidia-dkms-*|nvidia-kernel-*|linux-modules-nvidia-*|libc6|dbus|linux-firmware*) reasons+=("$name") ;;
         esac
     done < "$tmp/plan"
     for kind in 核心 NVIDIA Docker 其他 移除; do
@@ -147,16 +159,14 @@ preview() {
         fi
     fi
     log "核心與 NVIDIA 檢查"
-    gpu_preview "$target"
+    gpu_preview "$target" "$rebuild"
     if [[ -n $target && $running != "$target" ]]; then reasons+=("核心 $running -> $target"); fi
     if [ -s "$root/run/reboot-required.pkgs" ]; then
         reasons+=("$(cat "$root/run/reboot-required.pkgs")")
     elif [ -e "$root/run/reboot-required" ]; then
         reasons+=("reboot-required")
     fi
-    reboot_needed=no
     if (( ${#reasons[@]} )); then
-        reboot_needed=yes
         log "需要重開機"
         printf '  %s\n' "${reasons[@]}"
     else
@@ -168,16 +178,16 @@ preview() {
 restore_holds() {
     local -a keep
     dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Package}:${Architecture}\n' |
-        awk 'NR==FNR {hold[$1]=1; next} /^[ih]i/ {if ($3 in hold) print $3; else if ($2 in hold) print $2}' "$pending" - > "$tmp/keep"
-    mapfile -t keep < "$tmp/keep"
-    if (( ${#keep[@]} )); then apt-mark hold "${keep[@]}" || die "加回 hold 失敗，保留 $pending"; fi
+        awk 'NR==FNR {hold[$1]=1; next} /^.[^nc]/ {if ($3 in hold) print $3; else if ($2 in hold) print $2}' "$pending" - > "$tmp/keep" || return 1
+    mapfile -t keep < "$tmp/keep" || return 1
+    if (( ${#keep[@]} )); then apt-mark hold "${keep[@]}" || return 1; fi
     rm -f "$pending"
 }
 
 report() {
     local label=$1
     shift
-    if "$@"; then echo "OK $label"; else echo "NG $label"; rc=1; fi
+    if "$@" >&"${output_fd:-1}"; then echo "OK $label"; else echo "NG $label"; rc=1; fi
 }
 
 audit() {
@@ -186,19 +196,21 @@ audit() {
     [ -z "$result" ] || { echo "$result"; return 1; }
 }
 
-apply() {
-    local dir answer upgrade_rc=0
-    local -a holds
+lock() {
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-    trap '' HUP
-    mkdir -p "$state"
+    install -d -m 0755 "$state"
     exec 9>"$state/lock"
     flock -n 9 || die "已有更新正在執行"
-    if [ -f "$pending" ]; then restore_holds; fi
-    apt-get update
+}
+
+apply() {
+    local dir answer
+    lock
+    if [ -f "$pending" ]; then restore_holds || die "加回 hold 失敗，保留 $pending，不可重開機"; fi
+    apt-get update -o APT::Update::Error-Mode=any
     preview > "$tmp/preview"
     cat "$tmp/preview"
-    [ "$rc" = 0 ] || die "預覽未通過，停止更新"
+    [ "$rc" = 0 ] || die "預覽未通過，停止更新，不可重開機"
     if [[ ! -s $tmp/plan && $snap_pending = no ]]; then log "沒有待更新的套件"; return; fi
     if [ "$yes" != yes ]; then
         read -rp '確定更新？[y/N] ' answer || answer=
@@ -208,30 +220,53 @@ apply() {
     mkdir "$dir"
     cp "$tmp/versions" "$dir/before.versions"
     cp "$tmp/holds" "$tmp/preview" "$dir/"
+    cp "$0" "$dir/host-update.sh"
+    exec 9>&-
     log "更新紀錄 $dir/apt.log"
-    mapfile -t holds < "$dir/holds"
-    if (( ${#holds[@]} )); then
-        ln "$dir/holds" "$pending"
-        trap 'restore_holds; rm -rf "$tmp"' EXIT
-        apt-mark unhold "${holds[@]}"
-    fi
+    log "SSH 中斷或 Ctrl-C 不會停止更新，重連後看 $dir/result"
     systemd-run --quiet --wait --collect --unit=onboard-host-update \
         -p StandardOutput=append:"$dir/apt.log" -p StandardError=append:"$dir/apt.log" \
         --setenv=DEBIAN_FRONTEND=noninteractive --setenv=NEEDRESTART_MODE=l \
-        apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o "$phased" dist-upgrade || upgrade_rc=$?
-    if (( upgrade_rc )); then
-        versions > "$dir/after.versions"
-        echo "APT 更新失敗，請檢查 $dir/apt.log" >&2
-        exit "$upgrade_rc"
+        ${root:+--setenv=HU_ROOT="$root"} bash "$dir/host-update.sh" run "$dir" || rc=$?
+    if [ -f "$dir/result" ]; then
+        cat "$dir/result"
+    else
+        echo "更新未完成，不可重開機" >&2
+        if (( rc == 0 )); then rc=1; fi
     fi
-    if command -v snap >/dev/null && ! snap refresh; then echo "警告：snap 更新失敗"; rc=1; fi
+}
+
+run() {
+    local dir=$1 upgraded=no output_fd=2
+    local -a holds
+    lock
+    mapfile -t holds < "$dir/holds"
+    exec >"$dir/result.tmp"
+    if (( ${#holds[@]} )); then
+        ln "$dir/holds" "$pending"
+        report "解除 hold" apt-mark unhold "${holds[@]}"
+    fi
+    if (( rc == 0 )); then
+        if apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o "$phased" dist-upgrade >&2; then
+            echo "OK APT 更新"
+            upgraded=yes
+        else
+            echo "NG APT 更新失敗"
+            rc=1
+        fi
+    fi
+    if (( ${#holds[@]} )); then report "加回 hold" restore_holds; fi
+    if [[ $upgraded = yes ]] && command -v snap >/dev/null; then report "snap 更新" snap refresh; fi
+    report "dpkg --audit" audit
     inspect
     cp "$tmp/versions" "$dir/after.versions"
-    report "dpkg --audit" audit
-    if [ "$gpu" = yes ] && ! module "$latest" >/dev/null; then
-        die "NG 核心 $latest 缺 NVIDIA 模組，不可重開機"
+    if [ "$gpu" = yes ]; then report "核心 $latest NVIDIA 模組" module "$latest"; fi
+    if (( rc )); then
+        echo "不可重開機，先排除上面的問題"
+    elif [ -e "$root/run/reboot-required" ] || grep -Fxq '==> 需要重開機' "$dir/preview"; then
+        echo "需要重開機，請手動重開"
     fi
-    if [[ $reboot_needed = yes || -e $root/run/reboot-required ]]; then log "需要重開機，請確認後手動重開"; fi
+    mv "$dir/result.tmp" "$dir/result"
 }
 
 check() {
@@ -287,9 +322,9 @@ collect() {
     field kernel_next "$latest"
     field gpu_driver "$(optional "$driver")"
     field gpu_next "$next"
-    field docker "$(awk '$1=="docker-ce" {print $2}' "$tmp/versions")"
-    field containerd "$(awk '$1=="containerd.io" {print $2}' "$tmp/versions")"
-    field toolkit "$(awk '$1=="nvidia-container-toolkit" {print $2}' "$tmp/versions")"
+    field docker "$(awk '{sub(/:.*/, "", $1)} $1=="docker-ce" {print $2}' "$tmp/versions")"
+    field containerd "$(awk '{sub(/:.*/, "", $1)} $1=="containerd.io" {print $2}' "$tmp/versions")"
+    field toolkit "$(awk '{sub(/:.*/, "", $1)} $1=="nvidia-container-toolkit" {print $2}' "$tmp/versions")"
     field docker_group "$members"
     field holds "$holds"
     field pending "$(awk '$2!="移除" {n++} END {print n+0}' "$tmp/plan")"
@@ -412,6 +447,7 @@ case ${1:-} in
     apply) [[ $# = 1 || ( $# = 2 && $2 = --yes ) ]] || usage
         if (( $# == 2 )); then yes=yes; fi
         apply ;;
+    run) [ $# = 2 ] || usage; run "$2" ;;
     check|collect) [ $# = 1 ] || usage; "$1" ;;
     align) shift; align "$@" ;;
     -h|--help|help) usage 0 ;;
