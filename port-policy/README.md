@@ -32,9 +32,9 @@
 |---|---|
 | `default.conf` | 共用設定，必要。從 [port-policy.conf.example](port-policy.conf.example) 複製 |
 | `class-<類別>.conf` | 這個類別和共用設定不同的項目 |
-| `<主機>.conf` | 這台主機不同的項目，用 `CLASS=<類別>` 指定類別。沒有這個檔就用共用設定 |
+| `<主機>.conf` | 這台主機不同的項目，用 `CLASS=<類別>` 指定類別。檔名是那台執行 `hostname -s` 的結果。沒有這個檔就用共用設定 |
 
-三個檔依序讀取，後面的覆蓋前面的。同一項是整行取代，例如主機檔寫了 `SYSTEM_TCP`，就要列出全部的 port。
+三個檔依序讀取，後面的覆蓋前面的。同一項是整行取代，例如主機檔寫了 `SYSTEM_TCP`，就要列出全部的 port。套用時會印出「設定來源」，要確認用到的是正確的檔案。
 
 | 設定 | 內容 |
 |---|---|
@@ -65,7 +65,19 @@ ssh -L 6443:127.0.0.1:6443 <帳號>@<server 節點>
 sudo bash port-policy/port-policy.sh add --config ../conf/port-policy
 ```
 
-遠端主機要先把 `port-policy.sh` 和整個設定資料夾複製過去。套用之後再開一個**新的** SSH 連線，登入後確認；套用前就開著的連線不能確認。沒有確認會自動退回上一版，中途重開機也一樣。
+在遠端主機套用時，先在工作站複製程式和設定：
+
+```bash
+scp -r port-policy/port-policy.sh ../conf/port-policy <管理帳號>@<主機>:
+```
+
+再登入那台，在家目錄套用：
+
+```bash
+sudo bash port-policy.sh add --config port-policy
+```
+
+套用之後再開一個**新的** SSH 連線，登入後確認；套用前就開著的連線不能確認。沒有確認會自動退回上一版，中途重開機也一樣。
 
 ```bash
 sudo bash /run/lab-ports/lab-ports confirm
@@ -112,6 +124,8 @@ sudo lab-ports off
 sudo lab-ports on
 ```
 
+`on` 用的是關閉前的設定。關閉期間改過設定檔，確認後要再[套用](#套用)一次。出現 `command not found` 時，先執行 `sudo bash port-policy.sh on`，再重新套用。
+
 `off` 比設定檔優先。就算設定檔是 `ENFORCE=yes`，也要在那台執行 `on` 才會恢復。
 
 ## 替一台主機開例外
@@ -124,14 +138,15 @@ sudo lab-ports on
 2. 在那台的 `<主機>.conf` 寫 `SYSTEM_TCP` 或 `SYSTEM_UDP`，列出原本的 port 再加上新的。
 3. 照[套用](#套用)的步驟套用並確認。
 4. 從另一台電腦連連看。`lab-ports show` 會把例外的 port 顯示成「保留給系統使用」，這是正常的。
-5. 到期後拿掉那一行，再套用一次。
+5. 到期後改回原本的內容，再套用一次。那一行是為了例外才加的，就整行刪掉。
 
 常見的例外，只列要加的 port：
 
 | 用途 | `SYSTEM_TCP` 加 | `SYSTEM_UDP` 加 | 不開例外的做法 |
 |---|---|---|---|
 | ROS 2 一定要用 domain 0 | | `7400-7649` | `ROS_DOMAIN_ID` 用 51–89 |
-| 用多播或廣播搜尋相機、印表機，或相機主動送影像過來 | | `32768-60999` | 直接填設備的 IP |
+| 用多播或廣播搜尋相機、印表機 | | `32768-60999` | 直接填設備的 IP |
+| 相機主動送影像到暫用 port（還沒用真的相機試過） | | `32768-60999` | 把接收的 port 設到開放範圍 |
 
 - ROS 2 的其他 domain，從 `7400 + 250 × domain` 起開 250 個。相互通訊的每一台都要開。
 - Isaac Sim 不用開例外，用 [omniverse_web_viewer](https://github.com/ycpss91255-lab/omniverse_web_viewer) 的 `SIGNALING_PORT`、`MEDIA_PORT`、`SERVE_PORT` 換到開放範圍，Isaac Sim 那一端用同樣的 port。

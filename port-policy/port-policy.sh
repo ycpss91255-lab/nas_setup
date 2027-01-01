@@ -198,7 +198,7 @@ add() {
         return 0
     fi
     if [ -e "$OFF" ] && [ "${2:-}" != on ]; then
-        [ -e "$NEW/on" ] || unload
+        [ -e "$NEW/on" ] || { unload; stop_timer; stop_retry; }
         off_note
         return 0
     fi
@@ -296,8 +296,8 @@ stop_retry() { systemctl stop lab-ports-rollback.service 2>/dev/null || true; }
 off() {
     root
     [ -e "$OFF" ] || date '+%F %T' > "$OFF"
-    sync "$OFF" "${OFF%/*}"
     rm -f "$NEW/on"
+    sync "$OFF" "${OFF%/*}"
     unload
     stop_timer
     stop_retry
