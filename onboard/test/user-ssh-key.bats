@@ -76,6 +76,7 @@ else
         actual=$("$SSH_ASKPASS" "user@$host's password: ")
         [ "$actual" = "$EXPECTED" ]
         [[ $(cat "$SSH_ASKPASS") != *"$actual"* ]]
+        if grep -raqF -e "$actual" "$HOME"; then exit 1; fi
         echo "$SSH_ASKPASS" >> "$T/askpass"
     else
         echo "逐台詢問 $host" >&2
@@ -291,7 +292,7 @@ fail_first() {
 
 @test "user-ssh-key:--key 路徑含引號、反斜線、百分號或換行時不連線" {
     local base="$KEY" char
-    for char in "'" '"' '\' '%' $'\n'; do
+    for char in "'" '"' '\' '%' '$' $'\n'; do
         KEY="$base$char-b"
         cp "$base.pub" "$KEY.pub"
         assert_rejected_key
@@ -300,7 +301,7 @@ fail_first() {
 
 @test "user-ssh-key:--new 路徑含引號、反斜線、百分號或換行時不連線" {
     local char
-    for char in "'" '"' '\' '%' $'\n'; do
+    for char in "'" '"' '\' '%' '$' $'\n'; do
         run invoke setup --new "$KEY$char-b"
         [ "$status" -ne 0 ]
         [ ! -s "$T/calls" ]
@@ -309,7 +310,7 @@ fail_first() {
 
 @test "user-ssh-key:互動選到含引號、反斜線、百分號或換行的路徑時不連線" {
     local char
-    for char in "'" '"' '\' '%' $'\n'; do
+    for char in "'" '"' '\' '%' '$' $'\n'; do
         mv "$KEY.pub" "$KEY$char-b.pub"
         mv "$KEY" "$KEY$char-b"
         run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< 'y'
@@ -769,7 +770,7 @@ lab() {
 }
 
 @test "user-ssh-key:發佈檔路徑拒絕特殊字元" {
-    for char in "'" '"' '\' '%' $'\n' $'\t'; do
+    for char in "'" '"' '\' '%' '$' $'\n' $'\t'; do
         mkdir "$T/site$char-a"
         GUIDE="$T/site$char-a/README.md"
         cp "$T/README.md" "$GUIDE"
@@ -947,4 +948,24 @@ shared() {
     run shared setup <<< "$EXPECTED"
     [ "$status" -eq 3 ]
     [[ "$output" == *"失敗 $B"* && "$output" != *登入密碼錯誤* ]]
+}
+
+@test "user-ssh-key:完整名稱含大寫而 ssh 回報小寫時，密碼錯誤仍只試一台" {
+    sed -i 's/host-a.example.org/HOST-A.Example.Org/; s/host-b.example.org/HOST-B.Example.Org/' "$GUIDE"
+    export EXPECTED=secret
+    for message in "$NAME@$A: Permission denied (publickey,password)." "Received disconnect from $A port 22:2: Too many authentication failures"; do
+        rm -f "$T/askpass"
+        echo "$message" > "$T/password-HOST-A.Example.Org"
+        run shared remove <<< "$EXPECTED"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *登入密碼錯誤或帳號沒有權限* ]]
+        [ "$(wc -l < "$T/askpass")" -eq 1 ]
+    done
+}
+
+@test "user-ssh-key:用 bash -x 執行也不印出共用密碼" {
+    export EXPECTED=secret-x
+    run bash -x "$SCRIPT" remove --guide "$GUIDE" --user "$NAME" --key "$KEY" --yes <<< "$EXPECTED"
+    [[ "$output" == *登入密碼* ]]
+    [[ "$output" != *"$EXPECTED"* ]]
 }
