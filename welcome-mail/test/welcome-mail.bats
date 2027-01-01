@@ -124,9 +124,9 @@ EOF
     for ((i=0; i<${#args[@]}; i+=2)); do
         key=${args[i]#--}
         key=${key^^}
-        run env "${key//-/_}=${args[i+1]}" bash "$script" install "${args[@]:0:i}" "${args[@]:i+2}"
+        run env "${key//-/_}=${args[i+1]}" setsid --wait bash "$script" install --config "$BATS_TEST_TMPDIR/conf" "${args[@]:0:i}" "${args[@]:i+2}"
         [ "$status" -eq 2 ]
-        [[ "$output" == "Missing ${args[i]}" ]]
+        [ "${lines[0]}" = "Missing ${args[i]}" ]
     done
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
