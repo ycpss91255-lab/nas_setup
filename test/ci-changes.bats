@@ -116,3 +116,18 @@ run_diff() {
     grep -Fx 'IMAGE="${TEST_IMAGE:-ubuntu:26.04}"' /repo/tools/test/run.sh
     grep -Fx 'IMAGE="nas-setup-test:26.04"' /repo/radius/client/test/run-windows.sh
 }
+
+@test "Linux 的測試腳本都在容器裡執行，不直接在 runner 上跑" {
+    local direct
+    direct="$(sed -n 's/^ *\(- \)\{0,1\}run: bash \([^ ]*\).*/\2/p' "$workflow" | sort -u)"
+    echo "$direct"
+    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh test/in-docker.sh test/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
+}
+
+@test "in-docker.sh:沒給腳本或腳本不存在時失敗" {
+    run bash /repo/test/in-docker.sh
+    [ "$status" -eq 1 ]
+    [[ "$output" == *用法* ]]
+    run bash /repo/test/in-docker.sh no/such.sh
+    [ "$status" -eq 1 ]
+}
