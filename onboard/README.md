@@ -315,6 +315,12 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 sudo userdel -r <安裝帳號>
 ```
 
+接著更新稽核規則，否則 `verify` 會回報規則檔過期。
+
+```bash
+sudo bash onboard/host-audit.sh here
+```
+
 檢查 sudoers、`/etc/subuid`、`/etc/subgid` 是否殘留舊帳號，有殘留再清理。
 
 ```bash
@@ -514,6 +520,10 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 ### 主機稽核 (`hostaudit`)
 
 `syslog` 設定完成後，`hostaudit` 用 auditd 監看 sudoers、SSH 設定、帳號檔案、systemd、cron 和其他 `/etc` 內容的寫入與屬性變更。一般路徑只監看安裝時已存在的項目。重要路徑只要父目錄存在就會加入規則，之後新建也會被監看。稽核事件透過 `audisp-syslog` 以 `authpriv.info` 送到本機 rsyslog。rsyslog 只將檔案異動相關紀錄（有鍵名的 `SYSCALL`、`PATH`、`CWD`、`PROCTITLE`）及稽核設定與服務事件（`CONFIG_CHANGE`、`DAEMON_*`）轉送到 NAS。核心會排除 `BPF` 紀錄，本機與 NAS 都不保留。其餘完整稽核紀錄保存在本機 `/var/log/audit/audit.log`。
+
+新增、刪除或鎖定本機帳號後，請重跑 `sudo bash onboard/host-audit.sh here`，更新各帳號的 `~/.ssh/authorized_keys` 監看規則。若規則檔過期或不存在，`sudo bash onboard/host-audit.sh check` 會提示重跑 `here`。
+
+規則檔含 `-i`，載入時遇到不存在的路徑會略過並繼續，`audit-rules.service` 也會顯示成功。要知道有沒有少載入，請執行 `check`。
 
 `here` 遇到核心參數 `audit=0` 或 `audit=off` 會顯示該參數並停止。若 `auditctl -s` 的 `enabled` 不是 1 或 2，會嘗試啟動 auditd 再查一次。讀不到狀態或重查仍未啟用時會停止，不寫入設定（auditd 會留在開機啟動），也不會自行重新開機。
 
@@ -756,6 +766,43 @@ bash onboard/lab-admin-passwd.sh --user <管理帳號> --hosts-file ./hosts.txt
 - NAS 的 LDAP 伺服器管理者(Root DN)密碼:QTS「控制台 → LDAP 伺服器」,只改密碼欄位後套用(不要按初始化);改完確認 Root DN 綁定、LDAPS 憑證、各主機 sssd 仍然在線
 - 實驗室交換器的網頁管理密碼:交換器網頁的「變更密碼」,或 `network/` 的交換器密碼腳本
 - 路由器的網頁管理密碼:路由器網頁「系統管理 → 系統設定」,改之前先匯出設定檔備份
+  - **SIM 路由器同一帳號連續登入失敗 3 次會鎖定，兩邊排程的失敗也算。** 整次輪換人工 `login-test` 合計失敗 1 次就停，先查原因。不要用舊密碼試登入。期間不要執行 `gateway/corp-nets.sh`、`gateway/cutover.sh` 或 `sim-watchdog/deploy.sh install`。
+    1. **先停跳板機排程。** 執行 `sudo systemctl stop corp-routes.timer`。不要停正在跑的 `corp-routes.service`，中途停止可能少掉公司路由。等它自己跑完，用 `systemctl is-active corp-routes.timer corp-routes.service` 確認第一行是 `inactive`，第二行是 `inactive` 或 `failed`。
+    2. **先備妥兩邊的新密碼。** NAS 的 `deploy.sh` 沒有暫停功能。`remove` 也會刪掉腳本、設定和狀態，不能當作暫停。兩邊各開一個具系統管理權限（UID 0）的 Bash，關閉指令追蹤。各自將 `file` 設為下列欄位指定的正式密碼檔絕對路徑，保留原終端機。
+       - NAS 用 `INSTALL_DIR` 下的 `sim-watchdog.conf` 裡的 `ROUTER_PASSWORD_FILE`。
+       - 跳板機用 `/etc/lab-split/corp-routes.conf` 裡的 `ROUTER_PW_FILE`。
+
+       兩邊各執行一次。只在提示時輸入同一組新密碼，不放進指令列，也不印出檔案。兩邊都顯示「相同」且寫檔成功才繼續。中止時或重做第 2 步前，兩邊先執行 `rm -f "$tmp"`。
+
+       ```bash
+       umask 077
+       tmp=$(mktemp "${file:?}.XXXXXX") && (
+           trap 'rm -f "$tmp"' EXIT
+           IFS= read -rs -p '新密碼：' first </dev/tty || exit 1
+           IFS= read -rs -p '再輸入一次：' second </dev/tty || exit 1
+           if [[ -z $first || $first != "$second" ]]; then
+               printf '\n不同或空白\n'
+               exit 1
+           fi
+           printf '%s\n' "$first" > "$tmp" && chmod 600 "$tmp" || exit 1
+           trap - EXIT
+           printf '\n相同\n'
+       )
+       ```
+
+    3. **等 NAS 這輪剛跑完再改。** 先複製 NAS 的 `sim-watchdog.conf`，只把副本的 `ROUTER_PASSWORD_FILE` 改成 `$tmp` 的實際路徑。預先備好下一步指令。NAS 每分鐘啟動一次，從程序清單確認 `sim-watchdog.sh run` 已結束，兩邊都沒有人或程式正在登入，才改網頁密碼並登出。立即驗證、換檔，盡量縮短新舊密碼不同的時間。
+    4. **先驗 NAS。** 在 NAS 執行 `bash 安裝目錄/sim-watchdog.sh login-test 設定檔副本`。把「安裝目錄」換成 `INSTALL_DIR` 的值，「設定檔副本」換成副本完整路徑。只有結束碼為 0 才立即執行 `mv -f "$tmp" "$file"`，成功後刪除副本。
+    5. **再驗跳板機。** 在跳板機執行 `mv -f "$tmp" "$file"`，成功後執行 `sudo /usr/bin/python3 /etc/lab-split/corp_routes.py router-status`。看到 SIM 和介面狀態表示登入成功。SIM 未就緒時仍可能回傳非零。
+
+    | 情況 | 處理方式 |
+    |---|---|
+    | 網頁已改，`login-test` 失敗 | 停止人工登入，不換正式檔。NAS 排程仍可能用舊密碼登入。先查排程失敗紀錄、鎖定狀態、網頁是否登出及副本路徑。 |
+    | `login-test` 成功但 `mv` 失敗 | 保留暫存檔，修好權限或空間後只重做 `mv -f "$tmp" "$file"`，不要再登入驗證。 |
+    | NAS 已換檔，跳板機沒顯示狀態 | 保留 NAS 新檔，計時器維持停止。查跳板機設定路徑、檔案擁有者、權限及憑證，不連續重試。 |
+    | 要退回舊密碼 | 依第 1、2 步停跳板機排程、備妥兩邊舊密碼檔。人工失敗額度用完時，先等鎖定解除或登入網頁一次確認目前密碼，沿用該次登入。不確定就停。等 NAS 跑完且無其他登入 → 網頁改回並登出 → 立即在兩邊執行 `mv -f "$tmp" "$file"` → NAS 用正式設定檔跑一次 `login-test` → 跳板機跑一次 `router-status`。兩邊都成功才啟動 `corp-routes.timer`。若 NAS 的狀態檔（設定檔 `STATE_DIR` 下的 `state`，沒設定時是安裝目錄的 `state/state`）仍有 `login_rejected_hash` 值，在正式 `sim-watchdog.conf` 末尾另加一行 `# 密碼已退回`，改變雜湊以免排程跳過登入。工作站的設定檔也加同一行，否則下方檢查的設定檔會不符。等排程登入後確認 `login_rejected_hash` 和 `login_rejected_at` 都已清空。 |
+    | 兩邊驗證成功，確認排程恢復 | 跳板機執行 `sudo systemctl start corp-routes.timer`，用 `systemctl is-active corp-routes.timer` 確認為 `active`。NAS 排程未停，等下一輪後做下方檢查。 |
+
+    在工作站專案根目錄執行 `bash sim-watchdog/deploy.sh check --nas SSH別名`，代入實際別名。預設用 `sim-watchdog/sim-watchdog.conf`，可加 `--conf 設定檔路徑`。確認四項皆為 `ok` 且 `last_tick` 已更新。`check` 不驗證密碼。
 
 服務用的唯讀綁定帳號(RADIUS、監控、sssd 使用)另外管理,不在這份清單裡。
 
