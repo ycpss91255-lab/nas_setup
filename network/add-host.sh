@@ -347,16 +347,18 @@ pool_for() {
 }
 
 pick_ip() {
-    local range s e o ip who
+    local range s e o ip who own=()
     range="$(pool_for)" || die "名稱 $NAME 不符合設定檔 POOLS 的任何規則;請用 --ip 指定，或在 POOLS 加規則"
     read -r s e <<< "$range"
-    for ((o=s; o<=e; o++)); do
+    mapfile -t own < <(awk -v mac="$MAC" -v net="$NET." -v s="$s" -v e="$e" '
+        $3=="0x2" && tolower($4)==mac && index($1,net)==1 {o=substr($1,length(net)+1)+0; if(o>=s && o<=e) print o}' "$WORK/arp")
+    for o in "${own[@]}" $(seq "$s" "$e"); do
         ip="$NET.$o"
         in_dynamic "$ip" && continue
         excluded "$ip" && continue
         helper_ip_ok "$ip" || continue
         who="$(owner_of "$ip")" && continue
-        if alive "$ip"; then echo "    略過 $ip:有裝置回應" >&2; continue; fi
+        if alive "$ip" && [ "$SEEN_MAC" != "$MAC" ]; then echo "    略過 $ip:有裝置回應" >&2; continue; fi
         echo "$ip"; return 0
     done
     die "範圍 $NET.$s ~ $NET.$e 已經沒有可用的 IP"

@@ -81,7 +81,7 @@ NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_uti
 
 ## 安全機制
 
-- **IP 不重複**:自動挑號會跳過 DHCP 保留、DNS、hosts 裡已有的 IP、DHCP 的閘道與 DNS、動態範圍、`EXCLUDE`,再 ping 並看這台電腦與 NAS 的 ARP 表，有回應就跳過。這台電腦不在實驗室網段時會停下，不會當成沒人用。
+- **IP 不重複**:自動挑號會跳過 DHCP 保留、DNS、hosts 裡已有的 IP、DHCP 的閘道與 DNS、動態範圍、`EXCLUDE`,再 ping 並看這台電腦與 NAS 的 ARP 表，有回應就跳過；回應的就是要登記的這台(MAC 相同)時不跳過。NAS 的 ARP 表看得到這台、IP 也在範圍內時，優先沿用它現在的 IP。這台電腦不在實驗室網段時會停下，不會當成沒人用。
 - **衝突就停**:名稱已經保留給別的 MAC、MAC 已經給別的名稱、IP 已被別台使用、`--ip` 在動態範圍或不在網段，都會用中文說明原因後停止，不會覆蓋。
 - **備份**:改之前把 NAS 的 DHCP 設定、dhcpd 設定、DNS hosts 檔，和這台電腦的 hosts、ssh 設定複製到 `BACKUP_DIR/<時間>-<動作>-<名稱>/`(權限 700/600)。
 - **紀錄**:成功或失敗都送到 NAS syslog(tag `add-host`)。
