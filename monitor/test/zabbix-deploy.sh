@@ -47,6 +47,7 @@ while read -r ref digest id; do
     images+=("$ref")
     case "$ref" in
         python:*) python_image="$ref" ;;
+        postgres:*) postgres_image="$ref" ;;
         */zabbix-server-pgsql:*) server_image="$ref"; server_id="$id" ;;
     esac
 done < "$module/images.lock"
@@ -122,6 +123,7 @@ clean_output() {
     grep -F -f "$work/patterns" -e 'POSTGRES_PASSWORD_FILE:' -e 'LDAP_BIND_PW_FILE=/home/nas/' "$work/output" >/dev/null || rc=$?
     [ "$rc" = 1 ]
 }
+omits() { check "輸出沒有 $1" test "$(grep -Ec "$1" "$work/output")" = 0; }
 mentions() { check "輸出提到 $1" grep -Eq "$1" "$work/output"; }
 snapshot() {
     nas_root bash -ec '
@@ -142,7 +144,7 @@ running_ids() { nas_docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Sta
 job_state() { nas_docker inspect -f '{{.Id}} {{.State.StartedAt}}' "zabbix-$1"; }
 sql() { nas_docker exec zabbix-db psql -U zabbix -d zabbix -Atq -v ON_ERROR_STOP=1 -c "$1"; }
 first_sample() {
-    sql "SELECT v.itemid,v.clock,v.ns,v.value FROM history_uint v JOIN items i USING(itemid)
+    sql "SELECT v.itemid,v.clock,v.ns,v.value FROM history v JOIN items i USING(itemid)
          JOIN hosts h USING(hostid) WHERE h.host='node-1' AND v.value=8589934592
          ORDER BY v.clock,v.ns LIMIT 1"
 }
@@ -239,7 +241,13 @@ cat > "$work/docker" <<'WRAPPER'
 #!/bin/sh
 case " $* " in
     *" compose "*" run "*" setup python - "*) touch /home/nas/api-check ;;
-    *" compose "*" up "*)
+    *" wait zabbix-alert "*)
+        if [ -f /home/nas/fail-alert ]; then
+            rm /home/nas/fail-alert
+            echo 1
+            exit 0
+        fi ;;
+    *" compose -p zabbix "*" up "*)
         case " $* " in
             *" --pull never "*|*" --pull=never "*) ;;
             *) touch /home/nas/unpinned ;;
@@ -273,7 +281,7 @@ secret_hashes() { nas_root sha256sum "$dir"/secrets/{db_password,admin_password,
 secret_hashes > "$work/secrets"
 check "首次部署未輸出產生的資料庫密碼" clean_output
 for name in server web; do
-    check "$name 使用指定 DNS" test "$(nas_docker inspect -f '{{join .HostConfig.Dns " "}}' "zabbix-$name")" = 192.0.2.53
+    check "$name 使用指定 DNS" test "$(nas_docker inspect -f '{{json .HostConfig.Dns}}' "zabbix-$name")" = '["192.0.2.53"]'
 done
 nas_docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' zabbix-setup > "$work/env"
 while read -r setting; do
@@ -422,15 +430,17 @@ nas cp "$module/compose.yaml" saved.compose
 nas sed -i "s|$server_image|$next_image|g" "$module/compose.yaml" "$module/images.lock"
 nas sed -i "s/$server_id/$next_id/" "$module/images.lock"
 nas cp input/nodes.yml saved.nodes
-nas cp input/alert.env saved.env
 nas bash -c "sed 's/node-1/node-rollback/' saved.nodes >> input/nodes.yml"
-nas sed -i 's/192.0.2.22/127.0.0.1/' input/alert.env
+nas touch fail-alert
+nas_docker run -d --name live-db --network zabbix_default --label com.docker.compose.project=zabbix-https \
+    -v "$dir/secrets:/s:ro" --entrypoint sh "$postgres_image" \
+    -c 'export PGPASSWORD="$(cat /s/db_password)"; while :; do psql -h db -U zabbix -c "SELECT pg_sleep(600)"; sleep 1; done' >/dev/null
 run_case "更新 server 後告警失敗，還原資料庫與舊版" 1 deploy here --conf full --replace -y
-mentions 'SYSLOG_HOST must'
+mentions 'zabbix-alert 執行失敗'
+omits 還原失敗
 nas mv saved.lock "$module/images.lock"
 nas mv saved.compose "$module/compose.yaml"
 nas mv saved.nodes input/nodes.yml
-nas mv saved.env input/alert.env
 check "dump 目錄權限 700" test "$(nas stat -c %a "$data/dump")" = 700
 dump="$(nas find "$data/dump" -name '*.dump' -type f | sort | tail -1)"
 check "dump 權限 600" test "$(nas stat -c %a "$dump")" = 600
@@ -441,6 +451,9 @@ check "原始歷史資料仍在" test "$sample" = "$(first_sample)"
 check "還原原版 compose" nas cmp -s "$module/compose.yaml" "$dir/compose.yaml"
 check "還原主機清單" nas cmp -s input/nodes.yml "$dir/nodes.yml"
 healthy
+run_case "zabbix-https 專案還有容器時拒絕移除" 1 deploy remove -y
+mentions zabbix-https
+nas_docker rm -f live-db >/dev/null
 
 ids="$(running_ids)"
 nas_docker run -d --name zabbix-https "$python_image" sleep 86400 >/dev/null
@@ -566,6 +579,8 @@ disconnect() {
     wait "$pid" || rc=$?
     return "$rc"
 }
+nas cat /data/previous/access > "$restore/access"
+echo >> "$restore/access"
 nas touch disconnect
 run_case "管理端 SSH 在啟動前斷線" 1 disconnect here
 nas rm -f starting disconnect
