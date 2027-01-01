@@ -827,7 +827,7 @@ bash wifi-setup-linux.sh --remove
 | 系統 | 算內建的條件 |
 |---|---|
 | Windows | 裝置屬性 `DEVPKEY_Device_InLocalMachineContainer` 是 True |
-| Linux | 不在 USB 上，而且 `removable` 不是 `removable`。在 USB 上時，USB 裝置的 `removable` 要是 `fixed` |
+| Linux | 不在 USB 上時，`removable` 沒有這個檔案或是 `fixed`。在 USB 上時，USB 裝置的 `removable` 要是 `fixed` |
 | macOS | `ioreg` 的 `IOBuiltin` 是 Yes |
 
 - 走內部 USB 匯流排的內建網卡，靠上面的欄位和外接的分開。分不出來就當作沒有內建網卡。

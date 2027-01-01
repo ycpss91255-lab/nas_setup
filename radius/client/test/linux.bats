@@ -654,6 +654,11 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
         [ "$status" -ne 0 ]
         [ "$output" = "Contact the lab administrator." ]
     done
+    ln -sfn "$T/bus/pci" "$T/devices/wlan0/if/subsystem"
+    echo unknown > "$T/devices/wlan0/if/removable"
+    run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [ "$output" = "Contact the lab administrator." ]
     [[ ! "$(calls)" =~ connection\ (show|add|delete) ]]
     [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-old ]
 }
