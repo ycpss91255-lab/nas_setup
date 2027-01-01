@@ -46,6 +46,10 @@ teardown() { rm -rf "$T"; }
     run bash "$N" --nas-host nas.example.org --nas-ca "$T/leaf" --out "$T/out2"
     [ "$status" -ne 0 ]
     [ ! -e "$T/out2" ]
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Sample Bad' -addext basicConstraints=DER:43:41:3A:54:52:55:45 -keyout "$T/k" -out "$T/bad" 2>/dev/null
+    run bash "$N" --nas-host nas.example.org --nas-ca "$T/bad" --out "$T/out3"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/out3" ]
 }
 
 @test "新人須知：使用規範最前面、不提供 VPN、不寫輪值、不暗示管理員會看資料" {
