@@ -214,6 +214,33 @@ EOF
     grep -q '^ok .*租約' output
 }
 
+@test "同一位址改發給別台也算遺失" {
+    existing
+    add_lease 200 never
+    echo reissue > mode
+    invoke here --replace
+    [ "$status" = 1 ]
+    grep -q '^NG 1 筆租約在重啟後不見' output
+}
+
+@test "新範圍外的租約另列，不算失敗" {
+    existing
+    add_lease 150 never
+    echo clear > mode
+    invoke here --replace
+    [ "$status" = 0 ]
+    grep -q '^1 筆租約不在新的動態範圍內' output
+}
+
+@test "套用期間正常到期的租約不算遺失" {
+    existing
+    add_lease 200 "5 $(date -u -d '+2 seconds' '+%Y/%m/%d %H:%M:%S')"
+    echo clear-slow > mode
+    invoke here --replace
+    [ "$status" = 0 ]
+    grep -q '^ok .*租約' output
+}
+
 @test "已啟用但讀不到租約檔時不更新也不停用" {
     existing
     rm "$leases"

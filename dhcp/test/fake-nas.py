@@ -2,6 +2,7 @@ import base64
 import ipaddress
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
@@ -161,8 +162,12 @@ class NAS(BaseHTTPRequestHandler):
                         with open("backups", "a") as log:
                             print(oct(file.stat().st_mode & 0o777), file, file=log)
             failed = update(payload, mode)
-            if mode == "clear":
+            if mode == "clear-slow":
+                time.sleep(3)
+            if mode in ("clear", "clear-slow"):
                 leases.write_text("")
+            elif mode == "reissue":
+                leases.write_text(leases.read_text().replace("ab:cd", "ab:ce"))
             elif pid.exists():
                 leases.touch(exist_ok=True)
             self.server.result = [{"err_code": 0}, {"err_code": 17 if failed or mode == "error" else 0}]
