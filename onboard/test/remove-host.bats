@@ -1382,6 +1382,15 @@ EXPORTS
     [[ $(steps) == *"nas-nfs-access.sh remove "*"--share homes,newname "* ]]
 }
 
+@test "NFS 匯出路徑對不到共用資料夾名稱時在預檢停止" {
+    echo '"/share/VOL2/oldname" 192.0.2.50(rw) 192.0.2.5(rw)' > "$T/exports"
+    echo 'homes VOL1/homes' > "$T/share-links"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *VOL2/oldname*共用資料夾* && $(steps) != *--yes* ]]
+    [ ! -s "$T/log/modules" ]
+}
+
 @test "查不到 NAS 共用資料夾名稱時在預檢停止" {
     touch "$T/links-fail"
     run apply_remove
