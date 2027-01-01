@@ -315,6 +315,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `CERT_HOST` | NAS 憑證上的 DNS 名稱或 IPv4 位址，例如 `nas.example.test`，用來驗證 TLS | 必填(`cert`) |
 | `CERT_ADDRESS` | 實際連線位址，留空或填 NAS 的區網 IPv4，驗證仍用 `CERT_HOST` | 用 `CERT_HOST` 連線 |
 | `CERT_PORTS` | 一連線就用 TLS 的埠，逗號分隔，例如 `636,443`。不適用 LDAP StartTLS(389) | `636` |
+| `CERT_SITES` | 另外要檢查的 HTTPS 網站名稱，逗號分隔，都用 443 埠和同一個 CA，例如 [zabbix-https](../zabbix-https/README.md) 的網址 | 不檢查 |
 | `CERT_WARN_DAYS` | 伺服器憑證第一次提醒，正整數，須大於 `CERT_CRIT_DAYS` | `60` |
 | `CERT_CRIT_DAYS` | 伺服器憑證第二次提醒，正整數，單位是天 | `14` |
 | `CERT_CA_FILE` | alert 容器裡的 LDAP CA 公開憑證路徑，唯讀掛入，不可含私鑰 | `/run/zabbix/ldap-ca.pem` |
