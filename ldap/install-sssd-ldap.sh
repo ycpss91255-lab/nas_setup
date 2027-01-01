@@ -38,6 +38,9 @@
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
 #                          沒寫 SSH_USER 時用 ssh 設定的 User(再沒有就是你的使用者名稱)
+#   --hosts-file 檔案      主機清單,一行一台:名稱 [SSH_USER@IP],# 後面是註解,可重複
+#   --jobs N               多台時同時處理的上限,預設 5。修改時先做一台,成功才同時做其他台,
+#                          最多同時做一半;一台修改失敗就不再開始還沒做的
 #   --allow-groups LIST    可登入的群組,逗號分隔。預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組,"" = 不給。預設用選單勾選
 #   --merge-to-ldap LIST   這些同名本機帳號不中止,逗號分隔;要再用
@@ -114,6 +117,9 @@ T_ROOT=()                # 1 when that user is root (no sudo needed)
 T_CONFLICT=()            # local accounts on the host that shadow LDAP users
 T_MERGE=()
 T_RDIR=()
+ORIG_ARGS=()
+JOBS=5
+BATCH_VARS=(T_ROOT T_CONFLICT T_MERGE)
 LDAP_USERS=()
 MERGE=()
 SO=()                    # ssh options for the current host (set_so)
@@ -181,6 +187,8 @@ parse_opts() {
             --nas)                  NAS_ARG="${2:?}"; shift 2 ;;
             --domain)               LDAP_DOMAIN="${2:?}"; shift 2 ;;
             --host)                 IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file)           source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; shift 2 ;;
+            --jobs)                 [[ "${2:?}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要是 1 到 50:$2"; JOBS="$2"; shift 2 ;;
             --allow-groups)         ALLOW_GROUPS="${2:?}"; shift 2 ;;
             --sudo-groups)          SUDO_GROUPS="${2:-}"; SUDO_GROUPS_SET=1; shift 2 ;;
             --merge-to-ldap)        IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
@@ -1203,6 +1211,7 @@ run_on() {
 }
 
 deploy_tool() {
+    ORIG_ARGS=("$@")
     parse_opts "$@"
     [ "$FROM_DEPLOY" -eq 0 ] || die "--from-deploy 是內部用參數"
     [ -z "$TLS_CACERT" ] || die "從這台電腦設定多台時不支援 --tls-cacert:先在每台用 install-ldap-ca.sh 裝 CA,再用 install 模式或 onboard"
@@ -1230,11 +1239,17 @@ deploy_tool() {
     ask_hosts
 
     # 5: checks
-    local i ok=() bad=() results=()
+    local i rc ok=() bad=() results=()
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        source "$(dirname "$SELF")/batch.sh"
+        batch_check || exit $?
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        rc=0
+        if [ ${#T_HOST[@]} -gt 1 ]; then batch_result "$i" || rc=$?
+        else log "檢查 ${T_SHOW[$i]}"; precheck "$i" || rc=$?; fi
+        if [ "$rc" -eq 0 ]; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     echo
     local blocked=0
@@ -1252,6 +1267,7 @@ deploy_tool() {
         echo; conflict_help
         die "有同名的本機帳號,已中止,沒有修改任何機器"
     fi
+    [ ${#ok[@]} -gt 0 ] || [ ${#T_HOST[@]} -eq 1 ] || batch_report
     [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
 
     local names=()
@@ -1259,15 +1275,18 @@ deploy_tool() {
     confirm "${names[*]}"
 
     # 6: automatic from here
-    for i in "${ok[@]}"; do
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_run run_on "${ok[@]}"
+    else
+        i="${ok[0]}"
         echo; log "========== ${T_HOST[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_HOST[$i]}"); else results+=("失敗    ${T_HOST[$i]}"); fi
-    done
+    fi
 
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "到目標機器上檢查:getent passwd <LDAP 使用者>、id <LDAP 使用者>,再試 ssh <LDAP 使用者>@<機器>"
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_report; [ -z "$BATCH_SIGNAL" ] || exit "$BATCH_SIGNAL"; fi
     [ ${#bad[@]} -eq 0 ] || return 1
     for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }

@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     cat <<'TXT'
 多台主機的 sssd 檢查與重連。NAS 的 LDAP 停過再恢復後,用這支讓各主機的 sssd 回到 Online。
-在管理用電腦上執行,逐台用 ssh 登入,以 sudo 執行:
+在管理用電腦上執行,用 ssh 登入每台,以 sudo 執行:
   1. sssd 沒在執行、沒有 sssctl:只列出,不動作。
   2. 先清掉 --user 這個帳號的快取並查一次(讓 sssd 實際連 LDAP),
      再用 sssctl domain-status 查每個網域。
@@ -20,6 +20,8 @@ usage() {
   --user NAME          用來驗證的 LDAP 帳號(必要,不能是純數字)
   --hosts LIST         主機,逗號分隔(可以和後面的主機參數、--inventory 一起用)
   --inventory FILE     主機清單檔:一行一台,# 後面是註解,空行略過
+  --jobs N             多台時同時處理的上限,預設 5。先做一台,成功才同時做其他台,最多同時做一半;
+                       有一台重啟後沒恢復就不再開始還沒做的。--dry-run 沒有這兩個限制
   --login USER         ssh 登入的帳號(沒給就照 ssh 設定)
   --identity FILE      ssh 私鑰
   --ssh-opt OPT        傳給 ssh 的 -o 選項,可以重複
@@ -32,6 +34,7 @@ usage() {
 
 sudo 密碼:執行前輸入登入帳號的 sudo 密碼(不顯示);只經由 ssh 的標準輸入交給 sudo -S,
 不會出現在命令列或畫面上。密碼錯誤就停止,不再連其他主機。
+多台時先一台一台確認密碼,有一台通過才開始處理;最後列出總數、例外和只重跑那幾台的指令。
 ssh 固定用 BatchMode(只用金鑰,不問密碼)、不配終端機;連線逾時 10 秒。
 
 結果欄位:
@@ -40,7 +43,7 @@ ssh 固定用 BatchMode(只用金鑰,不問密碼)、不配終端機;連線逾�
                重啟失敗、會重連(--dry-run)
   帳號         查得到、查不到
   結果         OK(Online 而且查得到帳號)、需要重連(--dry-run)、失敗、中途失敗、
-               連不上、密碼錯誤、sudo 或遠端執行失敗、未執行(前面密碼錯誤)
+               連不上、密碼錯誤、sudo 或遠端執行失敗、未執行(前面密碼錯誤,或前面的主機沒有恢復)、已中斷
 
 結束碼:0 = 全部 OK;3 = 有主機連不上、密碼錯誤或 sudo 失敗;2 = 其他不是 OK 的情況
 (含 --dry-run 發現要重連);1 = 參數錯誤。同時有 3 和 2 時回 3。
@@ -54,7 +57,7 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 
 unset PW
 PW=""
-USER_CHECK=""; INVENTORY=""; LOGIN=""; IDENT=""; WAIT=30; PW_STDIN=0; DRY=0; ALL=0
+WORK=""; JOBS=5; KEEP=(); USER_CHECK=""; INVENTORY=""; LOGIN=""; IDENT=""; WAIT=30; PW_STDIN=0; DRY=0; ALL=0
 SSH_OPTS=()
 HOSTS=()
 
@@ -64,9 +67,15 @@ parse() {
     local h _hs=()
     while [ $# -gt 0 ]; do
         case "$1" in
+            --hosts|--inventory) ;;
+            --all|--password-stdin|--dry-run) KEEP+=("$1") ;;
+            -*) KEEP+=("$1" "${2:-}") ;;
+        esac
+        case "$1" in
             --user)           need "$@"; USER_CHECK="$2"; shift 2 ;;
             --hosts)          need "$@"; IFS=',' read -ra _hs <<< "$2"; for h in "${_hs[@]}"; do [ -z "$h" ] || HOSTS+=("$h"); done; shift 2 ;;
             --inventory)      need "$@"; INVENTORY="$2"; shift 2 ;;
+            --jobs)           need "$@"; [[ "${2:?}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要是 1 到 50:$2"; JOBS="$2"; shift 2 ;;
             --login)          need "$@"; LOGIN="$2"; shift 2 ;;
             --identity)       need "$@"; IDENT="$2"; shift 2 ;;
             --ssh-opt)        need "$@"; SSH_OPTS+=(-o "$2"); shift 2 ;;
@@ -207,27 +216,118 @@ label() {
     esac
 }
 
+asked_failed() { grep -Eqi 'incorrect password|incorrect authentication|authentication fail|try again' "$1"; }
+
+check_password() {
+    local rc=0 err="$WORK/$1.err"
+    printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "${LOGIN:+$LOGIN@}$1" "sudo -S -k -p SR-ASKED true" 2> "$err" || rc=$?
+    ! grep -q SR-ASKED "$err" || touch "$WORK/asked"
+    sed -i 's/SR-ASKED//g' "$err"
+    cat "$err" >&2
+    echo "$rc" > "$WORK/$1.rc"
+    [ "$rc" -ne 0 ] || return 0
+    [ "$rc" -ne 255 ] || return 69
+    ! asked_failed "$err" || return 77
+    return 1
+}
+
+reconnect_one() {
+    local rc=0 raw err="$WORK/$1.err"
+    printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "${LOGIN:+$LOGIN@}$1" "$remote_cmd" > "$MH_OUT" 2> "$err" || rc=$?
+    echo "$rc" > "$WORK/$1.rc"
+    raw="$(< "$MH_OUT")"
+    printf '%s\n' "$raw"
+    cat "$err" >&2
+    if [[ "$raw" != *SR:begin=* ]]; then
+        [ "$rc" -ne 255 ] || return 69
+        ! asked_failed "$err" || return 77
+        return 0
+    fi
+    [[ "$rc" -ne 255 && "$raw" == *SR:end=1* ]] || return 1
+    [[ "$raw" != *SR:action=restart* ]] || return 1
+    [[ "$raw" != *SR:action=reconnected* ]] || [[ "$raw" == *SR:after=Online*SR:user=ok* ]]
+}
+
+run_batch() {
+    local h rc mode=(--disruptive)
+    [ "$DRY" -eq 0 ] || mode=()
+    : "${MH_NAME:=sssd-reconnect}"
+    source "$(dirname -- "${BASH_SOURCE[0]}")/../multi-host/multi-host.sh"
+    for h in "${HOSTS[@]}"; do
+        if [ ! -e "$WORK/asked" ]; then
+            rc=0; mh_run -- check_password "$h" || rc=$?
+            STATE[$h]="${MH_STATE[$h]}"
+            [ "$rc" -le 1 ] || SIGNAL="$rc"
+            if [ -n "$SIGNAL" ] || [ "${STATE[$h]}" = auth ]; then
+                for h in "${READY[@]}"; do STATE[$h]=skipped; done
+                return 0
+            fi
+            if [ "${STATE[$h]}" != ok ]; then rm -f "$WORK/asked"; continue; fi
+        fi
+        READY+=("$h")
+    done
+    [ ${#READY[@]} -gt 0 ] || return 0
+    rc=0; mh_run "${mode[@]}" --jobs "$JOBS" -- reconnect_one "${READY[@]}" || rc=$?
+    for h in "${READY[@]}"; do STATE[$h]="${MH_STATE[$h]}"; done
+    [ "$rc" -le 1 ] || SIGNAL="$rc"
+}
+
+report_batch() {
+    echo "總共 ${#HOSTS[@]} 台,OK $(( ${#HOSTS[@]} - ${#REDO[@]} )) 台,例外 ${#REDO[@]} 台"
+    [ ${#REDO[@]} -gt 0 ] || return 0
+    echo "例外:${REDO[*]}"
+    echo "各台紀錄:$MH_LOG_DIR"
+    echo "只重跑這些主機:"
+    printf '%q ' bash "$(readlink -f "${BASH_SOURCE[0]}")" "${KEEP[@]}" --hosts
+    (IFS=,; echo "${REDO[*]}")
+}
+
 main() {
-    local h t raw rc b64 remote_cmd line result BAD=0 DOWN=0 STOP=0
-    local -A R=()
+    local h t raw rc b64 remote_cmd line result BAD=0 DOWN=0 MULTI=0 SIGNAL="" REDO=()
+    local -A R=() STATE=()
+    local READY=()
     SSH=(-T -o BatchMode=yes -o RequestTTY=no "${SSH_OPTS[@]}" -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH+=(-i "$IDENT" -o IdentitiesOnly=yes)
     ERR="$(mktemp)"
-    trap 'rm -f "$ERR"' EXIT
+    trap 'rm -rf "$ERR" "$WORK"' EXIT
     b64="$(payload | base64 | tr -d '\n')"
     remote_cmd="sudo -S -k -p '' bash -c \"\$(printf %s $b64 | base64 -d)\""
     [ "$DRY" -eq 0 ] || echo "(dry-run)只檢查,不清快取、不重啟" >&2
+    if [ ${#HOSTS[@]} -gt 1 ]; then
+        MULTI=1
+        WORK="$(mktemp -d)"
+        run_batch
+    fi
     echo "| 主機 | 之前 | 動作 | 之後 | 帳號 $USER_CHECK | 結果 |"
     echo "|---|---|---|---|---|---|"
     for h in "${HOSTS[@]}"; do
-        if [ "$STOP" -eq 1 ]; then
-            echo "| $h | - | - | - | - | 未執行(前面密碼錯誤) |"
-            continue
+        rc=0
+        if [ "$MULTI" -eq 1 ]; then
+            REDO+=("$h")
+            case "${STATE[$h]:-skipped}" in
+                skipped)
+                    result="未執行"
+                    if [[ " ${STATE[*]} " == *" auth "* ]]; then result+="(前面密碼錯誤)"
+                    elif [ -z "$SIGNAL" ]; then result+="(前面的主機沒有恢復)"; fi
+                    BAD=1
+                    echo "| $h | - | - | - | - | $result |"
+                    continue ;;
+                stopped)
+                    BAD=1
+                    echo "| $h | - | - | - | - | 已中斷 |"
+                    continue ;;
+            esac
+            raw=""
+            [[ " ${READY[*]} " != *" $h "* ]] || raw="$(< "$(mh_out "$h")")"
+            rc="$(< "$WORK/$h.rc")"
+            cp "$WORK/$h.err" "$ERR"
+            [ ! -s "$ERR" ] || echo "==> $h" >&2
+        else
+            t="${LOGIN:+$LOGIN@}$h"
+            echo "==> $h" >&2
+            : > "$ERR"
+            raw="$(printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "$t" "$remote_cmd" 2>"$ERR")" || rc=$?
         fi
-        t="${LOGIN:+$LOGIN@}$h"; rc=0
-        echo "==> $h" >&2
-        : > "$ERR"
-        raw="$(printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "$t" "$remote_cmd" 2>"$ERR")" || rc=$?
         R=()
         while IFS= read -r line; do
             [[ "$line" =~ ^SR:([a-z]+)=(.*)$ ]] && R["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
@@ -236,8 +336,8 @@ main() {
             DOWN=1
             if [ "$rc" -eq 255 ]; then
                 result="連不上"
-            elif grep -qi 'incorrect password' "$ERR"; then
-                result="密碼錯誤"; STOP=1
+            elif grep -qi 'incorrect password' "$ERR" || [ "${STATE[$h]:-}" = auth ]; then
+                result="密碼錯誤"
             else
                 result="sudo 或遠端執行失敗"
             fi
@@ -259,11 +359,14 @@ main() {
             result="需要重連"; BAD=1
         elif [ "${R[action]}" != restart-failed ] && [ "${R[after]}" = Online ] && [ "${R[user]:-}" = ok ]; then
             result=OK
+            [ "$MULTI" -eq 0 ] || unset 'REDO[-1]'
         else
             result="失敗"; BAD=1
         fi
         echo "| $h | $(label "${R[before]}") | $(label "${R[action]}") | $(label "${R[after]}") | $(label "${R[user]:-}") | $result |"
     done
+    [ "$MULTI" -eq 0 ] || report_batch
+    [ -z "$SIGNAL" ] || return "$SIGNAL"
     [ "$DOWN" -eq 0 ] || return 3
     [ "$BAD" -eq 0 ] || return 2
     return 0

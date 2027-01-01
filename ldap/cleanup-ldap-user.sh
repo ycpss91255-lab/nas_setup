@@ -28,6 +28,9 @@
 #                          沒寫 SCAN_USER 會問,沒有預設值
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
+#   --hosts-file 檔案      主機清單,一行一台:名稱 [SSH_USER@IP],# 後面是註解,可重複
+#   --jobs N               多台時同時處理的上限,預設 5。修改時先做一台,成功才同時做其他台,
+#                          最多同時做一半;一台修改失敗就不再開始還沒做的
 #   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
@@ -53,6 +56,9 @@ NAS_ARG=""; NAS_USER=""; LDAP_HOST=""; LDAP_DOMAIN=""
 BASE_DN=""; USER_BASE=""
 ASSUME_YES=0
 ARG_HOSTS=()
+ORIG_ARGS=()
+JOBS=5
+BATCH_VARS=(T_ROOT T_INFO)
 WORK=""
 T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_INFO=(); T_RDIR=()
 SO=()
@@ -460,8 +466,8 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    run_self "$i" survey "$TARGET_USER" > "$WORK/survey" 2>&1 || rc=$?
-    out="$(< "$WORK/survey")"
+    run_self "$i" survey "$TARGET_USER" > "$WORK/survey.$i" 2>&1 || rc=$?
+    out="$(< "$WORK/survey.$i")"
     if [ "$rc" -eq 0 ]; then
         T_INFO[i]="$out"
     else
@@ -470,6 +476,12 @@ precheck() {
         [ "$rc" -ne 2 ] || REASON="無法確認 ${TARGET_USER} 留下的東西(${REASON})"
         return 1
     fi
+}
+
+clean_on() {
+    local uid
+    uid="$(echo "${T_INFO[$1]}" | sed -n 's/^uid=//p' | head -n1)"
+    run_self "$1" clean "$TARGET_USER" "$uid"
 }
 
 remote_main() {
@@ -492,9 +504,14 @@ remote_main() {
 
     local i rc ok=() bad=() fine=() results=()
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        source "$(dirname "$SELF")/batch.sh"
+        batch_check || exit $?
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        rc=0; precheck "$i" || rc=$?
+        rc=0
+        if [ ${#T_HOST[@]} -gt 1 ]; then batch_result "$i" || rc=$?
+        else log "檢查 ${T_SHOW[$i]}"; precheck "$i" || rc=$?; fi
         case "$rc" in
             0) ok+=("$i") ;;
             2) fine+=("${T_SHOW[$i]}:$REASON") ;;
@@ -505,6 +522,7 @@ remote_main() {
         for i in "${fine[@]}"; do echo "  不用清  $i"; done
         for i in "${bad[@]}"; do echo "  跳過    $i"; done
         [ ${#bad[@]} -gt 0 ] || { log "都不需要清除"; return 0; }
+        [ ${#T_HOST[@]} -eq 1 ] || batch_report
         die "沒有可以清除的機器,沒有修改任何東西"
     fi
 
@@ -524,16 +542,17 @@ remote_main() {
         [ "$a" = "$TARGET_USER" ] || die "確認的名稱不相符,已中止,沒有修改任何東西"
     fi
 
-    local uid
-    for i in "${ok[@]}"; do
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_run clean_on "${ok[@]}"
+    else
+        i="${ok[0]}"
         echo; log "========== ${T_SHOW[$i]} =========="
-        uid="$(echo "${T_INFO[$i]}" | sed -n 's/^uid=//p' | head -n1)"
-        if run_self "$i" clean "$TARGET_USER" "$uid"; then results+=("完成    ${T_SHOW[$i]}")
+        if clean_on "$i"; then results+=("完成    ${T_SHOW[$i]}")
         else results+=("失敗    ${T_SHOW[$i]}"); fi
-    done
+    fi
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_report; [ -z "$BATCH_SIGNAL" ] || exit "$BATCH_SIGNAL"; fi
     [ ${#bad[@]} -eq 0 ] || return 1
     for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
@@ -544,12 +563,15 @@ main() {
         clean)  clean_here "${2:?}" "${3:?}"; return ;;
         -h|--help|help) usage 0 ;;
     esac
+    ORIG_ARGS=("$@")
     while [ $# -gt 0 ]; do
         case "$1" in
             --user)        TARGET_USER="${2:?}"; shift 2 ;;
             --nas)         NAS_ARG="${2:?}"; shift 2 ;;
             --domain)      LDAP_DOMAIN="${2:?}"; shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file) source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; shift 2 ;;
+            --jobs) [[ "${2:?}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要是 1 到 50:$2"; JOBS="$2"; shift 2 ;;
             --tls-reqcert) TLS_REQCERT="${2:?}"; shift 2 ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;

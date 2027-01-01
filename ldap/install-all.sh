@@ -11,7 +11,10 @@
 #                                     預設 remove:拿掉 LDAP 群組在 rootful docker socket 的 ACL(#64)
 # 密碼在一開始一次問完(查詢帳號、每台的本機管理員、LDAP 帳號),放在只有你能讀
 # 的暫存資料夾給各腳本使用,結束時(含中途失敗)刪除;不寫進命令列、不留在電腦上。
-# 任何一步有機器失敗或被跳過就停止,不做後面的步驟;修好後用 --from N 重跑那一步。
+# 單台時任何一步失敗或被跳過就停止,不做後面的步驟;修好後用 --from N 重跑那一步。
+# 多台時步驟順序不變,每一步裡多台同時做。某台失敗就不做那台後面的步驟,其他台繼續;
+# 第 1、2 步先做一台,成功才同時做其他台,修改失敗就不再開始還沒做的。最後列出總數、例外
+# 和依步驟分開的重跑指令。
 # 每支腳本在自己的確認之前都不會修改機器;加 --yes 則所有確認都自動回答 y。
 #
 # 目標機器有和 LDAP 使用者同名(不分大小寫)的本機帳號時,第 1 步會中止、不修改
@@ -32,6 +35,8 @@
 #   --scan-user NAME       查詢用的 LDAP 帳號,沒有預設值;第 1 步要用,沒給就問
 #   --domain DOMAIN        LDAP 網域
 #   --host [USER@]IP       目標機器與本機管理員,可重複或用逗號 a,b,c
+#   --hosts-file 檔案      主機清單,一行一台:名稱 [本機管理員@IP],# 後面是註解,可重複
+#   --jobs N               多台時同時處理的上限,預設 5
 #   --ldap-admin NAME      第 2 步以後每一步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
 #                          只要能登入這些機器並有 sudo(屬於 --sudo-groups 的群組)
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
@@ -84,6 +89,7 @@ DIR="$(dirname "$SELF")"
 
 NAS=""; SCAN_USER=""; DOMAIN=""; LDAP_ADMIN=""
 WORK=""
+ORIG_ARGS=("$@"); JOBS=5; JOBS_ARG=()
 HOSTS=(); PERSONAL=(); SHARED=()
 ALLOW_GROUPS=""; SUDO_GROUPS=""; SUDO_SET=0
 FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""; DOCKER_ACCESS=""; PW_STDIN=0
@@ -123,6 +129,11 @@ while [ $# -gt 0 ]; do
         --domain)       DOMAIN="${2:?}"; shift 2 ;;
         --host)         [[ "${2:?}" != *[$'\n\r']* ]] || die "--host 不能含換行"
                         IFS=',' read -ra _h <<< "$2"; HOSTS+=("${_h[@]}"); shift 2 ;;
+        --hosts-file)   source "$DIR/../multi-host/multi-host.sh"; unset MH_TARGET; MH_HOSTS=()
+                        mh_hosts_file "${2:?}" || exit 1
+                        for h in "${MH_HOSTS[@]}"; do HOSTS+=("${MH_TARGET[$h]}"); done; shift 2 ;;
+        --jobs)         [[ "${2:?}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要是 1 到 50:$2"
+                        JOBS="$2"; JOBS_ARG=(--jobs "$2"); shift 2 ;;
         --ldap-admin)   LDAP_ADMIN="${2:?}"; shift 2 ;;
         --allow-groups) ALLOW_GROUPS="${2:?}"; shift 2 ;;
         --sudo-groups)  SUDO_GROUPS="${2:-}"; SUDO_SET=1; shift 2 ;;
@@ -235,6 +246,159 @@ LDAP_HOSTS=()
 for h in "${HOSTS[@]}"; do LDAP_HOSTS+=("${LDAP_ADMIN}@${h##*@}"); done
 join() { local IFS=','; echo "$*"; }
 
+MULTI=0; PROVEN=0; ACTIVE=()
+declare -A LOGIN_OF=() FAILED_AT=() STATUS=()
+if [ ${#HOSTS[@]} -gt 1 ]; then
+    MULTI=1
+    source "$DIR/../multi-host/multi-host.sh"
+    for h in "${HOSTS[@]}"; do
+        a="${h##*@}"
+        mh_valid "$a" || exit 1
+        [ -z "${LOGIN_OF[$a]:-}" ] || die "目標機器重複:$a"
+        LOGIN_OF[$a]="$h"; ACTIVE+=("$a")
+    done
+    [ "$FROM" -gt 2 ] || PROVEN=1
+fi
+
+run_child() {
+    local child rc=0 sig=""
+    trap 'sig=130; kill -INT "$child" 2>/dev/null || :' INT
+    trap 'sig=143; kill -TERM "$child" 2>/dev/null || :' TERM
+    trap 'sig=129; kill -HUP "$child" 2>/dev/null || :' HUP
+    ( trap : INT QUIT; trap - TERM HUP; exec "$@" ) <"$SUB_IN" &
+    child=$!
+    while :; do
+        rc=0; wait "$child" || rc=$?
+        kill -0 "$child" 2>/dev/null || break
+    done
+    trap - INT TERM HUP
+    return "${sig:-$rc}"
+}
+
+prove_login() {
+    local h rc
+    printf '#!/bin/sh\nexec cat "$PW_FILE"\n' > "$WORK/askpass"; chmod 700 "$WORK/askpass"
+    for h in "${ACTIVE[@]}"; do
+        rc=0
+        SSH_ASKPASS="$WORK/askpass" SSH_ASKPASS_REQUIRE=force PW_FILE="$S23/host-$h" \
+            ssh -o "User=$LDAP_ADMIN" -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new \
+            -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 \
+            "$h" true </dev/null 2> "$WORK/login" || rc=$?
+        [ "$rc" -eq 255 ] || { PROVEN=1; return 0; }
+        cat "$WORK/login" >&2
+        ! grep -Eq 'Permission denied \([^)]*(password|keyboard-interactive)' "$WORK/login" || { echo "LDAP 帳號 $LDAP_ADMIN 在 $h 登入失敗(密碼錯誤),沒有試其他機器" >&2; return 1; }
+    done
+    echo "每台都連不上,沒有執行" >&2
+    return 1
+}
+
+next_step() {
+    local n
+    for n in 2 3 4 5 6; do
+        [ "$n" -gt "$1" ] || continue
+        case "$n" in
+            4) [ "$SYSLOG" = 1 ] || continue ;;
+            5) [ "$MONITOR" = 1 ] || continue ;;
+            6) [ "$DOCKER_ACCESS" != 0 ] || continue ;;
+        esac
+        echo "$n"; return
+    done
+}
+
+finish() {
+    local a n list bad=0 keep=()
+    echo; log "結果"
+    for h in "${HOSTS[@]}"; do
+        a="${h##*@}"
+        if [ -n "${FAILED_AT[$a]:-}" ]; then
+            bad=$((bad+1)); echo "  第 ${FAILED_AT[$a]} 步${STATUS[$a]}  $a"
+        else
+            echo "  完成    $a"
+        fi
+    done
+    echo "總共 ${#HOSTS[@]} 台,完成 $(( ${#HOSTS[@]} - bad )) 台,例外 $bad 台"
+    [ -z "${MH_LOG_DIR:-}" ] || echo "各台紀錄:$MH_LOG_DIR"
+    [ "$bad" -gt 0 ] || { [ "$1" -eq 0 ] || exit "$1"; log "全部完成。"; exit 0; }
+    set -- "$1" "${ORIG_ARGS[@]}"
+    local rc="$1"; shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --host|--hosts-file|--from) shift 2 ;;
+            *) keep+=("$1"); shift ;;
+        esac
+    done
+    echo "只重跑這些主機:"
+    for n in 1 2 3 4 5 6; do
+        list=()
+        for h in "${HOSTS[@]}"; do [ "${FAILED_AT[${h##*@}]:-}" != "$n" ] || list+=("$h"); done
+        [ ${#list[@]} -gt 0 ] || continue
+        printf '%q ' bash "$SELF" "${keep[@]}" --from "$n" --host
+        join "${list[@]}"
+    done
+    [ "$rc" -ne 0 ] || rc=1
+    exit "$rc"
+}
+
+step_one() {
+    INSTALL_ALL_SECRETS="$S23" bash "${STEP[@]}" --host "${LDAP_ADMIN}@$1" --yes || return 1
+}
+
+multi_step() {
+    local n="$1" secrets="$2" rc=0 h a label next ok=() hosts=()
+    shift 2
+    local -A state=()
+    : "${MH_NAME:=install-all}"
+    mh_logs || die "無法建立紀錄資料夾"
+    export MH_LOG_DIR
+    if [ "$n" -le 2 ]; then
+        : > "$WORK/results"
+        for h in "${ACTIVE[@]}"; do
+            if [ "$n" -eq 1 ]; then hosts+=("${LOGIN_OF[$h]}"); else hosts+=("${LDAP_ADMIN}@$h"); fi
+        done
+        run_child env INSTALL_ALL_SECRETS="$secrets" INSTALL_ALL_RESULTS="$WORK/results" \
+            bash "$@" --host "$(join "${hosts[@]}")" "${JOBS_ARG[@]}" "${YES[@]}" || rc=$?
+        for h in "${ACTIVE[@]}"; do
+            if [ "$rc" -eq 0 ] || grep -qxF -- "$h" "$WORK/results"; then state[$h]=ok; fi
+        done
+    else
+        if [ ${#YES[@]} -eq 0 ]; then
+            read -rp "在 ${ACTIVE[*]} 執行第 $n 步?[y/N] " a
+            [[ "$a" =~ ^[Yy]$ ]] || rc=1
+        fi
+        if [ "$rc" -eq 0 ] && [ "$PROVEN" -eq 0 ]; then prove_login || rc=$?; fi
+        if [ "$rc" -eq 0 ]; then
+            STEP=("$@")
+            mh_run --jobs "$JOBS" --progress '^==> ' -- step_one "${ACTIVE[@]}" || rc=$?
+            for h in "${ACTIVE[@]}"; do state[$h]="${MH_STATE[$h]}"; done
+        else
+            for h in "${ACTIVE[@]}"; do state[$h]=skipped; done
+        fi
+    fi
+    for h in "${ACTIVE[@]}"; do
+        case "${state[$h]:-}" in
+            ok) ok+=("$h"); continue ;;
+            skipped) label=未執行 ;;
+            stopped) label=已中斷 ;;
+            "") label=失敗或未執行 ;;
+            *) label=失敗 ;;
+        esac
+        FAILED_AT[$h]="$n"; STATUS[$h]="$label"
+    done
+    ACTIVE=("${ok[@]}")
+    if [ "$rc" -le 128 ]; then [ ${#ACTIVE[@]} -gt 0 ] || finish 1; return 0; fi
+    next="$(next_step "$n")"
+    if [ -n "$next" ]; then for h in "${ACTIVE[@]}"; do FAILED_AT[$h]="$next"; STATUS[$h]=未執行; done; fi
+    finish "$rc"
+}
+
+run_step() {
+    local n="$1" secrets="$2" note="" hosts
+    if [ "$MULTI" -eq 1 ]; then multi_step "$@"; return; fi
+    shift 2
+    case "$n" in 1) hosts="${HOSTS[0]}" ;; 5|6) note="(機器有沒有 docker?)" ;; esac
+    INSTALL_ALL_SECRETS="$secrets" bash "$@" --host "${hosts:-${LDAP_HOSTS[0]}}" "${YES[@]}" <"$SUB_IN" || stop_at "$n" "$note"
+}
+
 cat <<EOF
 
 ================ 摘要 ================
@@ -282,46 +446,44 @@ SUB_IN=/dev/stdin; [ "$PW_STDIN" = "1" ] && SUB_IN=/dev/null
 
 if [ "$FROM" -le 1 ]; then
     echo; log "【第 1 步】LDAP 登入(install-sssd-ldap.sh)"
-    args=(--nas "${SCAN_USER}@${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
+    args=(--nas "${SCAN_USER}@${NAS}" --domain "$DOMAIN")
     [ -z "$TLS_REQCERT" ] || args+=(--tls-reqcert "$TLS_REQCERT")
     [ -z "$ALLOW_GROUPS" ] || args+=(--allow-groups "$ALLOW_GROUPS")
     [ "$SUDO_SET" -eq 0 ] || args+=(--sudo-groups "$SUDO_GROUPS")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
-    INSTALL_ALL_SECRETS="$S1" bash "$DIR/install-sssd-ldap.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || stop_at 1
+    run_step 1 "$S1" "$DIR/install-sssd-ldap.sh" "${args[@]}"
 fi
 
 if [ "$FROM" -le 2 ]; then
     echo; log "【第 2 步】本機帳號改號(fix-local-uid.sh),用 ${LDAP_ADMIN} 登入"
-    args=(--host "$(join "${LDAP_HOSTS[@]}")")
+    args=()
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/fix-local-uid.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || stop_at 2
+    run_step 2 "$S23" "$DIR/fix-local-uid.sh" "${args[@]}"
 fi
 
 if [ "$FROM" -le 3 ]; then
     echo; log "【第 3 步】NAS 資料夾(install-nas-folders.sh),用 ${LDAP_ADMIN} 登入"
-    args=(--nas "$NAS" --host "$(join "${LDAP_HOSTS[@]}")")
+    args=(--nas "$NAS")
     for p in "${PERSONAL[@]}"; do args+=(--personal "$p"); done
     for p in "${SHARED[@]}";   do args+=(--shared "$p"); done
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-nas-folders.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || stop_at 3
+    run_step 3 "$S23" "$DIR/install-nas-folders.sh" "${args[@]}"
 fi
 
 if [ "$SYSLOG" = "1" ] && [ "$FROM" -le 4 ]; then
     echo; log "【第 4 步】系統紀錄送到 NAS、時區(install-syslog.sh),用 ${LDAP_ADMIN} 登入"
-    INSTALL_ALL_SECRETS="$S23" bash "$SYSLOG_SH" --nas "$NAS" --timezone "$TZONE" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
-        || stop_at 4
+    run_step 4 "$S23" "$SYSLOG_SH" --nas "$NAS" --timezone "$TZONE"
 fi
 
 if [ "$MONITOR" = "1" ] && [ "$FROM" -le 5 ]; then
     echo; log "【第 5 步】資源監控(install-node-exporter.sh),用 ${LDAP_ADMIN} 登入"
-    INSTALL_ALL_SECRETS="$S23" bash "$MONITOR_SH" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
-        || stop_at 5 "(機器有沒有 docker?)"
+    run_step 5 "$S23" "$MONITOR_SH"
 fi
 
 if [ "$DOCKER_ACCESS" != "0" ]; then
     rm_arg=(); [ "$DOCKER_ACCESS" != remove ] || rm_arg=(--remove)
     echo; log "【第 6 步】docker 權限(install-docker-access.sh ${rm_arg[*]}),用 ${LDAP_ADMIN} 登入"
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-docker-access.sh" "${rm_arg[@]}" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
-        || stop_at 6 "(機器有沒有 docker?)"
+    run_step 6 "$S23" "$DIR/install-docker-access.sh" "${rm_arg[@]}"
 fi
 
+if [ "$MULTI" -eq 1 ]; then finish 0; fi
 echo; log "全部完成。"
