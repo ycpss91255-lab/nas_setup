@@ -12,7 +12,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /etc/rsyslog.d/40-nas-audit-filter.conf
        /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard release-upgrade remove-tailscale ssh-guide sshd-glob time-sync verify wifi-group)
+TARGETS=(admin-account admin-key admin-password admin-rename apt-hold docker-engine fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard release-upgrade remove-tailscale ssh-guide sshd-glob time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -112,6 +112,7 @@ guard() {
 @test "teardown 防護:release-upgrade.bats 在非容器環境不動真實檔案" { guard release-upgrade; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
+@test "teardown 防護:user-ssh-key.bats 在非容器環境不動真實檔案" { guard user-ssh-key; }
 @test "teardown 防護:host-audit.bats 在非容器環境不動真實檔案" { guard host-audit; }
 @test "teardown 防護:verify.bats 在非容器環境不動真實檔案" { guard verify; }
 @test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }

@@ -24,7 +24,8 @@
 #
 # 參數(每個參數會跳過對應的問題;密碼一律執行時輸入)
 #   --user NAME            要清除的 LDAP 使用者
-#   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱
+#   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱;
+#                          沒寫 SCAN_USER 會問,沒有預設值
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
 #   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
@@ -37,7 +38,7 @@ set -euo pipefail
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 # 要刪的帳號(--user)沒有預設值,每次都要指定。
 CFG_NAS=""            # --nas,NAS 位址,例如 192.168.1.10(可寫成 帳號@IP)
-CFG_SCAN_USER="ldap-reader"  # 查詢帳號;空白 = 每次問
+CFG_SCAN_USER=""      # 查詢帳號;空白 = 每次問
 CFG_DOMAIN=""         # --domain,例如 example.com
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 # =========================================================================
@@ -45,7 +46,6 @@ CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 MIN_ID="1000000"          # LDAP ids start here; never touch anything below
-DEFAULT_SCAN_USER="ldap-reader"
 LDAP_PORT="636"
 TLS_REQCERT="allow"
 TARGET_USER=""
@@ -309,17 +309,18 @@ confirm_deleted_on_nas() {
     [ -n "$NAS_USER" ] || NAS_USER="$CFG_SCAN_USER"
     nas_reachable || die "這台電腦連不到 ${LDAP_HOST}:${LDAP_PORT}"
 
-    local u="${NAS_USER:-$DEFAULT_SCAN_USER}" pw dn try rc out
+    local u="$NAS_USER" pw dn try rc out
     for try in 1 2 3; do
-        if [ "$try" -gt 1 ]; then
+        if [ -z "$u" ]; then
+            read -rp "查詢帳號:" u
+        elif [ "$try" -gt 1 ]; then
             read -rp "要修改 LDAP 網域或查詢帳號嗎?(Enter = 只重新輸入密碼)[y/N] " a
             if [[ "$a" =~ ^[Yy]$ ]]; then
                 until read -rp "LDAP 網域 [${LDAP_DOMAIN}]:" a && set_domain "${a:-$LDAP_DOMAIN}"; do :; done
                 read -rp "查詢帳號 [${u}]:" a; u="${a:-$u}"
             fi
-        elif [ -n "$NAS_USER" ]; then echo "查詢帳號:${u}"
-        else read -rp "查詢帳號 [${u}]:" a; u="${a:-$u}"; fi
-        valid_name "$u" || { warn "帳號名稱不正確:$u"; continue; }
+        else echo "查詢帳號:${u}"; fi
+        valid_name "$u" || { warn "帳號名稱不正確:$u"; u=""; continue; }
         dn="uid=${u},${USER_BASE}"
         read_secret pw "${u} 的密碼:"
         [ -n "$pw" ] || { warn "密碼是空的"; continue; }

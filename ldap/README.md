@@ -9,7 +9,7 @@
 - [install-sssd-ldap](#install-sssd-ldap)
   - [用法:在你自己的電腦上執行,不帶參數](#用法在你自己的電腦上執行不帶參數)
     - [密碼怎麼處理](#密碼怎麼處理)
-  - [帳號:`ldap-reader`](#帳號ldap-reader)
+  - [查詢帳號](#查詢帳號)
   - [執行前必須先做](#執行前必須先做)
   - [群組建議](#群組建議)
   - [帶參數(跳過對應的問題;單獨執行時密碼一律當下輸入)](#帶參數跳過對應的問題單獨執行時密碼一律當下輸入)
@@ -64,7 +64,7 @@ bash install-sssd-ldap.sh
 依序問你(**按 y 之前任何目標機器都不會被修改**):
 
 1. **NAS** `[SCAN_USER@]IP`(SCAN_USER 可省略;IP 可用 ssh 設定名稱),再輸入 **LDAP 網域**(NAS「LDAP 伺服器」頁的「完整網域名稱」)。沒有預設值。
-2. **查詢用的 LDAP 帳號**(不是登入目標機器的帳號):預設 `ldap-reader`,再輸入密碼。登入失敗(帳號不存在或密碼錯)可以重輸,最多 3 次。
+2. **查詢用的 LDAP 帳號**(不是登入目標機器的帳號)沒有預設值，未指定時會詢問帳號，再輸入密碼。登入失敗(帳號不存在或密碼錯)可以重輸,最多 3 次。
 3. **勾選可登入的群組**(複選),再勾選其中哪些可以 sudo。
 4. **目標機器** `[SSH_USER@]IP`(SSH_USER 可省略;IP 可用 ssh 設定名稱),再輸入密碼;可以接著加第二台、第三台(共用同一組群組選擇)。
 5. 逐台檢查:密碼 SSH 能登入、sudo 可用、**目標機器自己連得到 NAS:636**。不通的列為 SKIP,不會被修改。
@@ -78,14 +78,25 @@ sudo apt install ldap-utils
 
 ### 密碼怎麼處理
 
-- 單獨執行時所有密碼都是當下輸入;經 `install-all.sh` 執行時由它傳入(可用 `--password-stdin` 從標準輸入給)。都不出現在命令列(`ps` 看不到)。只有查詢帳號的密碼會寫進目標機器的 `sssd.conf`(見[帳號:`ldap-reader`](#帳號ldap-reader)),其他密碼不寫進設定。
+- 單獨執行時所有密碼都是當下輸入;經 `install-all.sh` 執行時由它傳入(可用 `--password-stdin` 從標準輸入給)。都不出現在命令列(`ps` 看不到)。只有查詢帳號的密碼會寫進目標機器的 `sssd.conf`(見[查詢帳號](#查詢帳號)),其他密碼不寫進設定。
 - SSH 透過 askpass 輔助程式從 600 暫存檔讀密碼;每台目標機器只建立一條連線、只認證一次,後續動作都共用。
 - sudo 密碼用 `sudo -S` 從 stdin 給。
 - 你電腦上的暫存目錄在結束時刪除(含中途失敗、Ctrl-C)。查詢帳號密碼用檔案傳到目標機器的私人暫存目錄，安裝腳本一開始讀完就刪;部署中斷時你的電腦會再連過去刪整個目錄。只有檔案剛傳完、安裝還沒開始時網路斷線會留下，腳本會印出路徑請你手動刪。
 - 按 Ctrl-C(或收到中斷訊號)會清理後停止整批，不會繼續做下一台;沒做完的機器用 `--host` 重跑。
 - 第一次連某台目標機器會自動接受它的 host key 並印出指紋(`accept-new`)。
 
-## 帳號:`ldap-reader`
+## 查詢帳號
+
+每個服務的查詢帳號各自指定,建議各用自己的唯讀帳號。`ldap/` 的腳本沒有預設的查詢帳號;用 `onboard.sh` 上線時,`onboard.conf` 的 `SCAN_USER` 要填實際的帳號,不要留範例值。
+
+| 服務 | 在哪裡指定 |
+| --- | --- |
+| 節點 sssd | `onboard.conf` 的 `SCAN_USER` 或 `--nas <查詢帳號>@<NAS>` |
+| `ldap-user.sh` / `init-nas-home.sh` | `--bind-user` 或 `onboard.conf` 的 `SCAN_USER` |
+| `install-all.sh` | `--scan-user`,沒給就問 |
+| `cleanup-ldap-user.sh` | `--nas <查詢帳號>@<NAS>`,沒寫就問 |
+| 歡迎信 | `welcome-mail.sh` 的 `--ldap-bind-user` |
+| RADIUS、Zabbix | 各自 compose 的 `LDAP_BIND_USER` |
 
 查群組的帳號**同時是 sssd 平常查使用者用的 bind 帳號**,密碼會存在每台目標機器的 `/etc/sssd/sssd.conf`(權限只給 root)。用專用的密碼，不要和其他帳號共用。NAS 的 LDAP 不允許匿名查詢,所以需要這個帳號。
 
@@ -96,7 +107,7 @@ sudo apt install ldap-utils
 
 這樣密碼就算外流，也只能查 LDAP 目錄，登不進任何節點。NAS 上不要給它共用資料夾或應用程式的權限。
 
-密碼外流或要更換時，用 `ldap-user.sh passwd --user ldap-reader` 改密碼，再更新所有用到它的地方:
+密碼外流或要更換時，用 `bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> passwd --user <查詢帳號>` 改密碼，再更新對應服務的密碼:
 
 1. 節點：對每台重跑 `install-sssd-ldap.sh`。改完到重跑之間，節點查不到 LDAP,只能用離線快取登入。
 2. Wi-Fi(RADIUS):改 `Container/wifi-radius/secrets/ldap_bind_pw`,再重新啟動 `wifi-radius` 容器(見 [radius/README.md](../radius/README.md))。沒改之前 Wi-Fi 都登不進去。
@@ -104,7 +115,7 @@ sudo apt install ldap-utils
 
 ## 執行前必須先做
 
-1. **建立 `ldap-reader`**:用 `ldap-user.sh add --user ldap-reader`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。不要把它加進任何群組。
+1. **建立查詢帳號**，用 `bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --bind-user <查詢帳號> add --user <查詢帳號>`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。不要把它加進任何群組。
 2. **目標機器自己要連得到 NAS:636**,而且之後每次有人登入都要連。
 3. 目標機器的 sshd 要允許密碼登入(腳本不改 sshd)。腳本本身就是用密碼 SSH 登入目標機器,不允許的話檢查階段就會失敗並跳過。
 4. 目標機器**不要有和 LDAP 使用者同名的本機帳號**。檢查階段發現就中止,不修改任何機器;處理方式見[同名的本機帳號](#同名的本機帳號)。
@@ -145,14 +156,14 @@ sudo apt install ldap-utils
 單獨執行時請在終端機輸入密碼。
 
 ```sh
-bash install-sssd-ldap.sh --nas <SCAN_USER>@<NAS_IP> --domain <LDAP_DOMAIN> \
+bash install-sssd-ldap.sh --nas <查詢帳號>@<NAS_IP> --domain <LDAP_DOMAIN> \
      --host <SSH_USER>@<HOST_IP>,<SSH_HOST_ALIAS> \
      --allow-groups <管理群組> --sudo-groups <管理群組>
 ```
 
 | 參數 | 說明 |
 |---|---|
-| `--nas [SCAN_USER@]IP` | NAS 位址與查詢用的 LDAP 帳號。IP 可用 `~/.ssh/config` 的名稱(只取 `HostName`,**不取 ssh 的 `User`**,因為那是 NAS 本機帳號,不是 LDAP 帳號)。沒寫 SCAN_USER 會問,預設 `ldap-reader` |
+| `--nas [SCAN_USER@]IP` | NAS 位址與查詢用的 LDAP 帳號。IP 可用 `~/.ssh/config` 的名稱(只取 `HostName`,**不取 ssh 的 `User`**,因為那是 NAS 本機帳號,不是 LDAP 帳號)。沒有預設值，沒寫 SCAN_USER 會問 |
 | `--domain DOMAIN` | LDAP 網域(NAS「LDAP 伺服器」頁的「完整網域名稱」),base DN 由此推出 |
 | `--host [SSH_USER@]IP` | 目標機器,可重複或用逗號分隔。IP 可用 `~/.ssh/config` 的名稱;沒寫 SSH_USER 時用 ssh 設定的 `User`,再沒有就是你的使用者名稱 |
 | `--allow-groups LIST` | 可登入群組,跳過選單 |
@@ -373,13 +384,38 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --renew
 
 NAS 換成這張憑證後,QTS 網頁(443)在還沒信任 CA 的瀏覽器會出現「連線不是私人連線」。在自己的電腦做一次就不會再警告。只匯入產生 CA 時的 `ca.pem`(CA 憑證),**不要匯入、也不要複製 `ca.key`**。
 
+**一鍵匯入(Linux)**:在自己的電腦、用自己的帳號執行(不要加 `sudo`)。會自動找 Chrome、Chromium、Edge 和 Firefox(含 snap 版),顯示 CA 的指紋讓你核對,再匯入。
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --ca <資料夾>/ca.pem
+```
+
+看有沒有匯入:
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --check
+```
+
+不再信任時移除:
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --remove
+```
+
+- 執行前先關閉瀏覽器,完成後再開。Firefox 要先開過一次,才有設定檔可以匯入;有多個設定檔時每個都匯入。
+- 換過 CA 時,要先移除舊的那張才能匯入新的;腳本會停下並列出是哪一張。Firefox 有設主密碼時,執行中會要你輸入。
+- 缺 `libnss3-tools` 時會先問再安裝。含私鑰的檔案會拒絕。重跑不會重複匯入。
+- `--check` 和 `--remove` 只看名稱是 `lab CA` 的憑證;用網頁手動匯入的名稱不同,要在瀏覽器裡刪。
+
+要自己手動匯入,照下面做。
+
 匯入前先確認指紋和產生 CA 時記下的一致:
 
 ```sh
 openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
 ```
 
-**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。
+**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。沒有這個資料夾而有 `~/.local/share/pki/nssdb` 時,下面指令的路徑換成後者。
 
 - 網頁操作:設定 → 隱私權和安全性(Edge:隱私權、搜尋與服務)→ 安全性 → 管理憑證。
   - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
@@ -555,9 +591,11 @@ bash fix-local-uid.sh check
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
 - 每個帳號:強制登出、`usermod -u`(家目錄一起改)、本地可寫磁碟上屬於舊編號的檔案改擁有者、linger 保留;有檔案改不了就列出來並算失敗
-- 中途失敗或斷線:重跑同一個指令,會先把沒做完的做完。動手前把帳號與新舊編號記在 `/var/lib/fix-local-uid/<帳號>`,全部做完才刪除;`check` 會列出沒做完的帳號。舊編號已經給了別的帳號時分不出檔案是誰的,會停止並提示手動處理
+- 中途失敗或斷線:重跑同一個指令,檢查通過後會先把沒做完的做完。動手前把帳號與新舊編號記在 `/var/lib/fix-local-uid/<帳號>`,全部做完才刪除;`check` 會列出沒做完的帳號。舊編號已經給了別的帳號時分不出檔案是誰的,會停止並提示手動處理
 - 不動容器的檔案:掃描本地磁碟時不進入 `CFG_SKIP_DIRS` 列的目錄(預設 `/var/lib/docker`、`/var/lib/containerd`、`/var/lib/rancher`(K3s 與它的 local-path volume)、`/var/lib/kubelet`;在腳本最上面的預設值區塊,逗號分隔),以及從設定讀到的 docker `data-root`、k3s `data-dir`,掛在這些目錄底下的掛載點也略過。那裡是映像層與 volume,檔案屬於容器裡的使用者,不跟著主機帳號改號;併入 LDAP 時一樣略過
-  - 其他位置的容器資料(bind mount 的來源、local-path 改到別的路徑)偵測不到,要自己加進 `CFG_SKIP_DIRS`;在家目錄裡的會被 `usermod -u` 一起改
+  - docker bind mount 的來源不會自動略過。改號或併入 LDAP 前會列出受影響的來源(含停止的容器)並另外確認,可先用 `sudo bash fix-local-uid.sh bind-mounts` 查看(可加 `--merge-to-ldap LIST`)
+  - 非互動時要加 `--allow-bind-mounts` 才算同意,`--yes` 不算。只查系統的 docker,不含 rootless docker 和 K3s 的 hostPath,來源是 `/` 的不列。查詢失敗時,`here` 也要確認,從自己的電腦執行會跳過那台
+  - 要略過的其他容器資料(例如改到別的路徑的 local-path)要自己加進 `CFG_SKIP_DIRS`;在家目錄裡的會被 `usermod -u` 一起改
 - 不動容器的程序:容器裡 uid 1000 的程序在主機上也是 uid 1000。依 cgroup 判斷,docker、K3s 等系統容器的程序不結束;使用者自己跑的 rootless 容器仍算他的程式
 - 之後新增的本機帳號也從 5000 起、不加入群組 100:`/etc/login.defs` 的 `UID_MIN`、`GID_MIN`(`useradd` 用),`/etc/adduser.conf` 的 `FIRST_UID`、`FIRST_GID`、`USERS_GID=-1`(`adduser` 用,兩個都要改)。原檔第一次修改前備份成 `<檔名>.bak-fix-local-uid`;已經設好或設得更大就不動
 - **登入用的帳號不能是要改號的帳號**(例如不能用本機管理員改它自己),請用另一個有 sudo 的帳號,例如有 sudo 的 LDAP 帳號
@@ -597,10 +635,10 @@ NAS 不會在建立 LDAP 帳號時建家目錄,要等帳號第一次登入 NAS(�
 
 ```sh
 bash init-nas-home.sh --config <站點設定檔> --user <帳號>
-bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>
+bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --bind-user <查詢帳號> --user <帳號>
 ```
 
-- ssh 目標與查詢帳號從站點設定檔(和 `onboard.sh` 用的同一份,格式見 [onboard.conf.example](../onboard/onboard.conf.example))的 `NAS_SSH`、`SCAN_USER` 讀;沒給 `--config` 但 `onboard/onboard.conf` 存在就讀它。設定檔的 `NAS` 是給節點連 LDAP/NFS 的位址,不拿來 ssh。命令列的 `--nas`、`--bind-user` 優先;都沒有時查詢帳號是 `ldap-reader`,沒有 ssh 目標就停止
+- ssh 目標與查詢帳號從站點設定檔(和 `onboard.sh` 用的同一份,格式見 [onboard.conf.example](../onboard/onboard.conf.example))的 `NAS_SSH`、`SCAN_USER` 讀;沒給 `--config` 但 `onboard/onboard.conf` 存在就讀它。設定檔的 `NAS` 是給節點連 LDAP/NFS 的位址,不拿來 ssh。命令列的 `--nas`、`--bind-user` 優先。沒有 ssh 目標就停止，使用 `--user` 時也必須指定查詢帳號
 - 透過 SSH 登入 NAS(要能執行 docker 的管理員帳號),用查詢帳號在 NAS 本機的 LDAP 查出 uid、gid;查詢帳號密碼執行時輸入,或 `--bind-pw-file <檔案>`,只經由 SSH 的標準輸入傳到 NAS 的 600 暫存檔,用完刪除
 - 在 NAS 上跑一次性容器(`--rm --pull=never --network none`,只掛 `homes`,映像預設 `python:3.13-alpine`,NAS 上要已經有,不會自動下載),由 [`nas-mkhome.py`](nas-mkhome.py) 以 root 建立家目錄
 - 家目錄:擁有者是該帳號、群組是它的主要群組、`770`,ACL 與 default ACL 都是 `user::rwx user:<uid>:rwx group::--- group:0:rwx mask::rwx other::---`,也就是 NAS 自己建的樣子再把 `group::` 收緊
@@ -630,7 +668,7 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 
 - 管理員密碼與帳號密碼都在執行時輸入(不放在命令列),也可以用 `--admin-pw-file`、`--password-file`(權限 600)。`--dry-run` 只顯示會做什麼。
 - 修改前列出要改的內容，輸入 `y` 才改;重跑不會重複做。LDAP 查詢中途失敗就停止，不修改。
-- `add`:屬性和 QTS 建立的帳號相同(objectClass、`sambaSID`、shadow 欄位，以及 QTS 也會寫的 `sambaNTPassword`、`sambaLMPassword`;對同一個密碼，兩個雜湊和 QTS 存的值相同)。帳號名稱比對不分大小寫，群組成員一律用 LDAP 裡的名稱。不能新增或刪除 `root`、`admin` 等保留名稱;`--bind-user` 的查詢帳號(預設 `ldap-reader`)只能用 `add` 第一次建立：只放主要群組、不建家目錄、不能加 `--group`,已經存在就不動，也不能 `del`。uid 與 RID 照 QTS 的計數(`cn=curid`、`sambaNextUserRid`)往後推，跳過已用的號碼;計數被別人同時改過就停止、不建立。建完呼叫 [init-nas-home](#init-nas-home) 建 NAS 家目錄：用 `--home-ssh` 的名稱 SSH 到 NAS,直接帶 `--entry <帳號>:<uid>:<gid>`,不用查詢帳號密碼(`--no-home` 不建)。失敗只警告，帳號照常建立。
+- `add`:屬性和 QTS 建立的帳號相同(objectClass、`sambaSID`、shadow 欄位，以及 QTS 也會寫的 `sambaNTPassword`、`sambaLMPassword`;對同一個密碼，兩個雜湊和 QTS 存的值相同)。帳號名稱比對不分大小寫，群組成員一律用 LDAP 裡的名稱。不能新增或刪除 `root`、`admin` 等保留名稱;由 `--bind-user` 或 `onboard/onboard.conf` 的 `SCAN_USER` 指定的查詢帳號(命令列優先，沒有預設值)只能用 `add` 第一次建立：只放主要群組、不建家目錄、不能加 `--group`,已經存在就不動，也不能 `del`。uid 與 RID 照 QTS 的計數(`cn=curid`、`sambaNextUserRid`)往後推，跳過已用的號碼;計數被別人同時改過就停止、不建立。建完呼叫 [init-nas-home](#init-nas-home) 建 NAS 家目錄：用 `--home-ssh` 的名稱 SSH 到 NAS,直接帶 `--entry <帳號>:<uid>:<gid>`,不用查詢帳號密碼(`--no-home` 不建)。失敗只警告，帳號照常建立。
 - `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
   - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
 - `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。

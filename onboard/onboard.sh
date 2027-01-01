@@ -360,7 +360,7 @@ check_one() {
 has_ip() { ip -4 -o addr show dev "$1" 2>/dev/null | grep -qF " $2/"; }
 
 renew_check() {
-    local uuid method idx
+    local uuid method idx networkctl_help
     RDEV="$(ip -o link show 2>/dev/null | awk -v m="$RENEW_MAC" '{for(i=1;i<NF;i++) if($i=="link/ether" && tolower($(i+1))==m){n=$2; sub(/:$/,"",n); sub(/@.*/,"",n); print n; exit}}')"
     [ -n "$RDEV" ] || die "找不到 MAC 是 ${RENEW_MAC} 的網卡"
     if has_ip "$RDEV" "$RENEW_TO"; then log "${RDEV} 已經是保留的 ${RENEW_TO},不用重新取得 IP"; RENEW_TO=""; return 0; fi
@@ -370,6 +370,8 @@ renew_check() {
         [ "$method" = auto ] || die "${RDEV} 的 IPv4 設定是 ${method:-<讀不到>},不是 DHCP(auto);先改成 DHCP 再執行"
         RENEW_CMD=(nmcli connection up uuid "$uuid" ifname "$RDEV")
     elif systemctl is-active --quiet systemd-networkd && idx="$(cat "/sys/class/net/${RDEV}/ifindex" 2>/dev/null)" && [ -e "/run/systemd/netif/leases/${idx}" ]; then
+        networkctl_help="$(networkctl --help 2>/dev/null)" || networkctl_help=""
+        [[ $networkctl_help =~ (^|[[:space:]])reconfigure([[:space:]]|$) ]] || die "這台的 systemd 太舊，沒有 networkctl reconfigure，無法自動換到保留的 IP ${RENEW_TO}，請先在主控台換到保留的 IP 再執行"
         RENEW_CMD=(networkctl reconfigure "$RDEV")
     else
         die "${RDEV} 不是由 NetworkManager 或 systemd-networkd 用 DHCP 管理,無法自動換到保留的 IP ${RENEW_TO}"
@@ -435,6 +437,7 @@ one_session_launch() {
         -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
     if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"
     else
+        [ "$rc" -ne 0 ] || rc=1
         case "$(unit_state)" in
             inactive|failed) rm -rf "$w" ;;
             *) echo "警告:onboard-${SESSION_ID} 還在跑或查不到狀態,密碼暫存目錄 ${w} 留給它;結束後請確認已刪除" >&2 ;;
@@ -668,7 +671,9 @@ run_phase() {
         follow_session
         rc="$FOLLOW_RC"
     else
-        phase_cleanup
+        FOLLOW_RC="$rc"
+        phase_end "$target" "$rd"
+        rc="$FOLLOW_RC"
     fi
     [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
@@ -714,6 +719,40 @@ phase_cleanup() {
     PHASE_DIR=""
 }
 
+phase_abort() {
+    local st
+    if [ "$ONE" -eq 1 ] && [ -n "${PHASE_DIR:-}" ]; then
+        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        case "$st" in
+            inactive|failed) ;;
+            *)
+                ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -f $PHASE_DIR/bind" </dev/null >/dev/null 2>&1 || true
+                ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
+                PHASE_DIR="" ;;
+        esac
+    fi
+    phase_cleanup
+}
+
+phase_end() {
+    local target="$1" rd="$2" info st exec_start=""
+    if [ "$ONE" -eq 0 ] || [ "$FOLLOW_RC" -eq 0 ]; then phase_cleanup; return 0; fi
+    info="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}; systemctl show -p ExecStart --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || info=""
+    st="${info%%$'\n'*}"
+    [[ "$info" != *$'\n'* ]] || exec_start="${info#*$'\n'}"
+    case "$st" in
+        inactive|failed) phase_cleanup; return 0 ;;
+        active|activating|reloading|deactivating)
+            if [ -n "$exec_start" ] && [[ "$exec_start" != *"$rd/"* ]]; then phase_cleanup; return 0; fi ;;
+        *) exec_start="" ;;
+    esac
+    ssh "${SSH_OPTS[@]}" "$target" "rm -f $rd/bind" </dev/null || log "$rd/bind 可能還在，請在服務結束後一起刪除。"
+    PHASE_DIR=""
+    ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
+    [ -n "$exec_start" ] || die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+    follow_session
+}
+
 remote_main() {
     [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
     load_config
@@ -742,7 +781,7 @@ remote_main() {
         return 0
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
-    trap 'phase_cleanup; cleanup' EXIT
+    trap 'phase_abort; cleanup' EXIT
     if [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
         run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"
