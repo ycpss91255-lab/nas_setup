@@ -576,10 +576,10 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 bash onboard/upgrade-host.sh
 ```
 
-連線前會問 SSH 主機（可填 `user@host`）、目標版本（預設 `26.04`）、LDAP 測試帳號、備份另存位置（`主機:資料夾`）和 sudo 密碼。LDAP 和另存位置可留空。檢查可升級版本、使用中的工作和套件狀態後，確認計畫再輸入 `yes`。也可以預填資料，例如
+連線前會問 SSH 主機、管理帳號、目標版本（預設 `26.04`）、LDAP 測試帳號、備份另存位置（`主機:資料夾`）和 sudo 密碼。管理帳號要有該主機的 sudo 權限，沒有預設值，也不會採用 SSH 設定檔裡的帳號，一定要填（或在主機填 `user@host`）。LDAP 和另存位置可留空。檢查可升級版本、使用中的工作和套件狀態後，確認計畫再輸入 `yes`。也可以預填資料，例如
 
 ```bash
-bash onboard/upgrade-host.sh --host lab01 --to 26.04 --ldap-user "" --backup-to nas:/private/lab01
+bash onboard/upgrade-host.sh --host lab01 --user admin1 --to 26.04 --ldap-user "" --backup-to nas:/private/lab01
 ```
 
 `--yes` 略過最後確認。`--password-file` 只接受權限 600 或 400 的檔案。**備份含密碼與金鑰，只能放在私密位置。** 主機本機備份在 `/var/lib/onboard/release-upgrade/`，指定另存時會串流到備份主機，比對 SHA-256 成功才改名並啟動升級。
@@ -591,7 +591,7 @@ bash onboard/upgrade-host.sh --host lab01 --to 26.04 --ldap-user "" --backup-to 
 
 ```bash
 bash onboard/upgrade-host.sh status --host lab01
-bash onboard/upgrade-host.sh abort --host lab01
+bash onboard/upgrade-host.sh abort --host lab01 --user admin1
 ```
 
 連續 15 分鐘連不上或讀不到狀態，或服務停止達 3 分鐘（剛重開後為 5 分鐘）時，管理端會停止追蹤，不存報告。主機回報完成或停下後，報告存到管理端目前目錄的 `upgrade-report-<主機別名>-<時間>.txt`。目標機的 `/var/lib/onboard/release-upgrade-auto/` 保留 `report.txt` 和只有 root 能讀的 `run.log`。請核對報告列出的設定檔和仍停用的來源。已做上線設定的主機要另跑 `onboard/verify.sh`。

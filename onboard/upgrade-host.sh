@@ -9,10 +9,10 @@ trap 'echo "已取消,主機上沒有開始升級"; exit 130' INT
 usage() {
     cat <<'TXT'
 用法:
-  bash onboard/upgrade-host.sh [--host H] [--to VER] [--ldap-user U]
+  bash onboard/upgrade-host.sh [--host H] [--user 管理帳號] [--to VER] [--ldap-user U]
       [--backup-to 主機:資料夾] [--password-file F] [--yes]
-  bash onboard/upgrade-host.sh status --host H
-  bash onboard/upgrade-host.sh abort --host H [--password-file F]
+  bash onboard/upgrade-host.sh status --host H [--user 管理帳號]
+  bash onboard/upgrade-host.sh abort --host H [--user 管理帳號] [--password-file F]
 TXT
     exit "${1:-1}"
 }
@@ -26,7 +26,7 @@ mode=upgrade
 host=
 target=
 file=
-unset ldap destination
+unset ldap destination account
 yes=0
 remote=
 tmp=
@@ -43,6 +43,7 @@ while (( $# )); do
     if [[ $1 != --yes && $# -lt 2 ]]; then usage; fi
     case $1 in
         --host) host=${2:-}; shift ;;
+        --user) account=$2; shift ;;
         --to) target=${2:-}; shift ;;
         --password-file) file=${2:-}; shift ;;
         --backup-to) destination=$2; shift ;;
@@ -61,6 +62,18 @@ ask() {
 valid_host() { [[ $1 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*$ ]]; }
 if [[ -z $host ]]; then ask "SSH 主機" host; fi
 valid_host "$host" || die "主機格式錯誤"
+if [[ $host == *@* ]]; then
+    [[ ! -v account ]] || die "管理帳號重複指定，--host 已含帳號"
+    account=${host%@*}
+    host=${host##*@}
+    valid_host "$host" || die "主機格式錯誤"
+elif [[ ! -v account && $mode != status ]]; then
+    ask "管理帳號（沒有預設值）" account
+fi
+if [[ -v account ]]; then
+    [[ $account =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || die "必須指定管理帳號，只能用英數字、底線、點和減號"
+    host=$account@$host
+fi
 if [[ $mode == upgrade ]]; then
     if [[ -z $target ]]; then ask "目標版本 [26.04]" target; target=${target:-26.04}; fi
     [[ $target =~ ^[0-9]{2}\.[0-9]{2}$ ]] || die "版本格式錯誤"
@@ -317,6 +330,7 @@ if [[ $result == running || $result == stopped ]] && [[ $phase != prepare ]]; th
     if [[ $phase != update || $result == stopped ]]; then destination=; fi
 else
     upload
+    log "主機 ${host##*@}，管理帳號 $account"
     auto plan --to "$target"
     confirm
     args=(prepare --to "$target")
