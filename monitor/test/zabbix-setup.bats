@@ -558,6 +558,23 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
+@test "setup 既有目錄已開啟佈建且無帳號時，過濾條件同時含 %{ref} 或使用群組成員屬性也拒絕套用" {
+    local valid
+    empty_directory 1 '(|(member=%{user})(member=%{ref}))'
+    run_setup
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    empty_directory 1 '(member=%{user})'
+    valid='"provision_status": "1"'
+    [[ "$FAKE_OBJECTS" == *"$valid"* ]]
+    FAKE_OBJECTS="${FAKE_OBJECTS/"$valid"/"$valid, \"group_membership\": \"memberOf\""}"
+    run_setup
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+}
+
 @test "setup 自己建立的目錄被改成群組過濾條件不合格時，重跑不拒絕並改回設定" {
     empty_directory 1 '(member=%{ref})'
     mkdir -p "$SECRETS_DIR/state"
