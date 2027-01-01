@@ -52,6 +52,10 @@ EOF
 #!/bin/bash
 echo "$*" >> "$S/chown.log"
 EOF
+    cat > "$S/bin/id" <<'EOF'
+#!/bin/bash
+[[ $1 == -u ]] && echo "${FAKE_UID:-1000}" || exec /usr/bin/id "$@"
+EOF
     chmod +x "$S"/bin/*
 }
 
@@ -94,6 +98,7 @@ install_cleanup() {
         done
         cmp "$cron" "$S/loaded"
     done
+    grep -Fx -- "-R $(id -un) $target/state" "$S/chown.log"
 }
 
 @test "檢查成功時顯示試跑結果，不使用 sudo" {
@@ -127,6 +132,7 @@ install_cleanup() {
 @test "移除腳本、狀態與清理排程，保留其他排程" {
     install_cleanup
     echo '{}' > "$target/state/history.json"
+    chmod 775 "$S/share"
     deploy_action remove
     [ "$status" -eq 0 ]
     cmp "$S/original" "$cron"
@@ -147,6 +153,11 @@ refuse_install() {
 @test "密碼錯誤時不變更排程或安裝檔案" {
     password_file="$S/wrong" refuse_install
     grep -F -- '-S' "$S/sudo.log"
+}
+
+@test "安裝前拒絕 UID 為 0 的登入帳號" {
+    FAKE_UID=0 refuse_install
+    [ ! -e "$S/sudo.log" ]
 }
 
 @test "安裝前拒絕群組或其他人可寫、擁有者錯誤的上層目錄" {

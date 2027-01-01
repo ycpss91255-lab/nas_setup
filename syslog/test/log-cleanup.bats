@@ -333,6 +333,16 @@ PY
     diff -r "$S/before" "$S/state"
 }
 
+@test "整個清理無法執行時送出警告" {
+    rotated "$old"
+    expected_status=1 cleanup_run --state "$S/missing/history.json"
+    [ -f "$logs/$old" ]
+    warning
+    expected_status=1 cleanup_run --dir "$S/missing"
+    warning
+    alerts 0
+}
+
 @test "狀態損壞視為空白，成功傳送後恢復抑制重複警報" {
     echo '{' > "$state"
     echo 90 > "$S/usage"
