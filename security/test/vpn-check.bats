@@ -314,6 +314,45 @@ has() { [[ $output == *"$1"* ]]; }
     has '/home 有 1 個位置讀不到'
 }
 
+@test "一直有容器結束時，已經不在的命名空間不列" {
+    process a 90 churn /opt/churn [10]
+    tool nsenter 'ns=$(cat "${1#--net=}"); if [[ $ns == "net:[1]" ]]; then shift; NS=$ns exec "$@"; fi; n=${ns//[^0-9]/}; rm -rf "$T/a/proc/90"; d=$T/a/proc/90/ns; [ "$n" -ge 12 ] || { mkdir -p "$d"; echo churn > "$d/../comm"; echo "State: S" > "$d/../status"; : > "$d/../cmdline"; : > "$d/../mountinfo"; ln -s mnt:90 "$d/mnt"; echo "net:[$((n+1))]" > "$d/net:[$((n+1))]"; ln -s "net:[$((n+1))]" "$d/net"; }; exit 1'
+    scan a
+    [ "${#lines[@]}" = 1 ]
+}
+
+@test "不啟動已停止的 Docker，清單剛好在上限換行也算沒讀完" {
+    touch a/run/docker.sock
+    { head -c 999999 /dev/zero | tr '\0' x; printf 'x\nrunning\tvpn\ttailscale/tailscale\n'; } > a/run/docker.sock.list
+    scan a
+    has '清單太長'
+    tool docker 'touch "$T/called"'
+    tool systemctl 'case "$*" in "is-active docker.socket") echo active ;; "is-active docker.service") echo inactive; exit 3 ;; esac'
+    scan a
+    has 'root 的 Docker 已停止'
+    [ ! -e called ]
+}
+
+@test "掛載點是單一檔案時照常檢查" {
+    mkdir a/data
+    touch a/data/one
+    printf '/ ext4\n/data/one ext4\n' > a/mounts
+    scan a
+    [ "${#lines[@]}" = 1 ]
+}
+
+@test "主執行緒結束但還在跑的程序、冒用別人編號的 port 都要列出" {
+    slirp a 30
+    process a 95 half /opt/half [1]
+    rm a/proc/95/ns/net
+    printf 'State:\tZ (zombie)\nUid:\t0\t0\t0\t0\nThreads:\t2\n' > a/proc/95/status
+    printf 'udp UNCONN 0 0 0.0.0.0:51820 0.0.0.0:* users:(("x",pid=30",pid=95,fd=3))\nudp UNCONN 0 0 0.0.0.0:1194 0.0.0.0:* users:(("slirp4netns",pid=30,fd=3))\n' > 'a/net/net:[1].ss'
+    scan a
+    has '1 個程序的網路命名空間讀不到'
+    has $'RUN\tport\t-\t51820/udp'
+    [[ $output != *1194/udp* ]]
+}
+
 @test "整台逾時就停止，不算讀完" {
     tool systemctl 'sleep 20'
     VPN_SCAN_LIMIT=1 VPN_SCAN_ROOT=$T/a run timeout 10 bash /repo/security/vpn-scan.sh
