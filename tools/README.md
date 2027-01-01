@@ -124,10 +124,11 @@ tools/check-images.sh --nas <SSH 目標> <功能>/images.lock
 各模組的 `deploy.sh` 載入 [nas-deploy.sh](nas-deploy.sh)，可參考 [DNS 一鍵部署](../dns/README.md#一鍵部署)。模組負責解析參數和設定、驗證服務、決定失敗時要還原哪些容器。共用函式支援 Bash 3.2。
 
 1. 設定 `ACTION`、`PROJECT`、`DIR`、`REPLACE`，用 `umask 077` 和 `mktemp -d` 建立私有的 `WORK`。用 `nas_lock` 讀取映像檔清單。`nas_docker` 先查 Container Station 安裝位置，找不到再查 PATH。
-2. `nas_share` 比對共用資料夾和 `/share` 的檔案系統，避免把資料寫進記憶體。`nas_owner` 接受多個容器名稱，依 Compose 設定檔標籤辨識管理來源。其他來源的容器只允許預覽與檢查。
+2. `nas_share` 比對共用資料夾和 `/share` 的檔案系統，避免把資料寫進記憶體。`nas_owner` 檢查指定名稱和同專案的所有容器（含已停止者），依 Compose 設定檔標籤辨識管理來源。其他來源的容器只允許預覽與檢查。`here` 與 `remove` 用 `nas_acquire` 在專案目錄旁建立 `.<專案>.deploy-lock`，持鎖 PID 已消失時可接手。退出時呼叫 `nas_release`。
 3. `nas_plan_dir` 接收目錄權限。`nas_plan_file` 依序接收 `program` 或 `site`、來源路徑、目的檔名和權限。先驗證 `$WORK/new` 內實際會使用的內容。程式檔跟隨 repo，站點檔預設保留現有內容，指定 `--replace` 才備份替換。`nas_images` 在預覽時列出差異，部署時只依 digest 拉取並核對 Image ID。
-4. `nas_install` 寫入 `.deploy-pending`，移除額外 ACL，設定權限後用同目錄暫存檔原子替換。`nas_up` 依 `CHANGED` 決定是否強制重建，可用 `OVERRIDE` 指定第二份 Compose 檔。`nas_stable` 連續檢查執行狀態和重啟次數。模組驗證通過才清除標記，失敗時用 `nas_logs` 查看最後 20 行、用 `nas_restore` 放回舊檔。
-5. 遠端部署時，模組將所需檔案整理在私有目錄，呼叫 `nas_remote`，依序傳入目錄、腳本相對路徑、管理電腦上的 lock 路徑和非機密參數。`here` 先在 NAS 預檢，通過後呼叫 `stage-image.sh`，再由 tar 經 SSH 標準輸入交給 NAS 的同一支腳本。密碼只放在權限 600 的檔案，不能傳入參數或環境變數。遠端暫存目錄結束時清除。
+4. `nas_install` 先在 `.deploy-old`（700）保存原檔、權限、缺檔清單及容器的映像檔名稱、ID 和執行狀態，快照檔案權限為 600。寫完才建立 `.deploy-pending`，再移除新檔額外 ACL、設定權限並原子替換。重跑時沿用原快照。`nas_restore` 會還原檔案，原本不存在的程式檔保留新版。部署或還原驗證通過、移除完成時呼叫 `nas_finish` 清除標記和快照。
+5. `nas_up` 依 `CHANGED` 決定是否強制重建，可用 `OVERRIDE` 指定第二份 Compose 檔。Compose 輸出先寫入 `WORK`，結束後每行最多顯示 300 字元。`nas_stable` 連續檢查執行狀態和重啟次數，失敗時用 `nas_logs` 查看最後 20 行。
+6. 遠端部署時，模組將所需檔案整理在私有目錄，呼叫 `nas_remote`，依序傳入目錄、腳本相對路徑、管理電腦上的 lock 路徑和非機密參數。`here` 先在 NAS 預檢，通過後呼叫 `stage-image.sh`，再由 tar 經 SSH 標準輸入交給 NAS 的同一支腳本。密碼只放在權限 600 的檔案，不能傳入參數或環境變數。遠端暫存目錄結束時清除。
 
 ## 測試
 

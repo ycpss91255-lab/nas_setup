@@ -17,7 +17,7 @@ nas_check() {
     local title="$1"
     shift
     if "$@"; then
-        echo "ok  $title"
+        echo "ok  $title" || true
     else
         echo "NG  $title"
         FAILED=1
@@ -50,16 +50,43 @@ nas_share() {
 nas_inspect() { "$DOCKER" container inspect -f "$2" "$1" 2>/dev/null; }
 
 nas_owner() {
-    local name files id
+    local name files id ids
+    ids="$("$DOCKER" ps -aq --filter "label=com.docker.compose.project=$PROJECT")" || return 1
     for name in "$@"; do
-        id="$("$DOCKER" ps -aq --filter "name=^/${name}$")" || return 1
-        [ -n "$id" ] || continue
+        ids="$ids $("$DOCKER" ps -aq --filter "name=^/${name}$")" || return 1
+    done
+    for id in $ids; do
         files="$(nas_inspect "$id" '{{index .Config.Labels "com.docker.compose.project.config_files"}}')" || return 1
         if [ "${files%%,*}" != "$DIR/compose.yaml" ]; then
-            echo "$name 由 Container Station 網頁或其他專案管理，請先在原處處理" >&2
+            echo "$PROJECT 的容器 $id 由 Container Station 網頁或其他專案管理，請先在原處處理" >&2
             case "$ACTION" in plan|check) ;; *) return 1 ;; esac
         fi
     done
+}
+
+nas_acquire() {
+    local lock="${DIR%/*}/.$PROJECT.deploy-lock" pid
+    if ! mkdir "$lock" 2>/dev/null; then
+        [ -d "$lock" ] && [ ! -L "$lock" ] && [ -O "$lock" ] &&
+            [ ! -L "$lock/pid" ] && read -r pid < "$lock/pid" &&
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || nas_error "無法取得部署鎖 $lock"
+        [ ! -d "/proc/$pid" ] || nas_error "$PROJECT 正在部署或移除（PID $pid）"
+        mkdir "$lock/take" 2>/dev/null || nas_error "其他程序正在接手 $lock"
+        if [ "$(cat "$lock/pid")" != "$pid" ]; then
+            rmdir "$lock/take"
+            nas_error "部署鎖已由其他程序接手"
+        fi
+    fi
+    DEPLOY_LOCK="$lock"
+    printf '%s\n' "$$" > "$lock/pid"
+    rmdir "$lock/take" 2>/dev/null || true
+}
+
+nas_release() {
+    if [ -n "${DEPLOY_LOCK:-}" ]; then
+        rm -f "$DEPLOY_LOCK/pid"
+        rmdir "$DEPLOY_LOCK"
+    fi
 }
 
 nas_images() {
@@ -116,7 +143,6 @@ nas_atomic() {
 nas_plan_dir() {
     DIR_MODE="$1"
     CHANGED=0
-    PENDING="$DIR/.deploy-pending"
     [ ! -L "$DIR" ] || nas_error "$DIR 是符號連結"
     if [ -e "$DIR" ]; then
         [ -d "$DIR" ] && [ -x "$DIR" ] || nas_error "無法進入 $DIR"
@@ -135,7 +161,8 @@ nas_plan_dir() {
         echo "建立 $DIR"
         CHANGED=1
     fi
-    mkdir "$WORK/new" "$WORK/old"
+    mkdir -p "$WORK/new"
+    : > "$WORK/files"
     : > "$WORK/changes"
 }
 
@@ -158,27 +185,52 @@ nas_plan_file() {
         echo "保留 $name"
     fi
     cat "$src" > "$WORK/new/$name" || nas_error "無法讀取 $name"
+    printf '%s %s\n' "$name" "$kind" >> "$WORK/files"
     if ! cmp -s "$WORK/new/$name" "$dst" || ! nas_mode "$dst" "$mode" || [ ! -O "$dst" ]; then
-        if [ -f "$dst" ]; then
-            cat "$dst" > "$WORK/old/$name"
-            stat -c %a "$dst" > "$WORK/old/$name.mode"
-            if cmp -s "$src" "$dst"; then echo "修正 $name 權限"; fi
-        fi
+        if cmp -s "$src" "$dst"; then echo "修正 $name 權限"; fi
         printf '%s %s %s\n' "$name" "$mode" "$backup" >> "$WORK/changes"
         CHANGED=1
     fi
 }
 
+nas_snapshot() {
+    local name kind mode
+    if [ -f "$PENDING" ]; then
+        [ -O "$OLD" ] && nas_mode "$OLD" 700 && nas_mode "$OLD/service" 600 &&
+            nas_mode "$OLD/files" 600 || return 1
+        read -r WAS_RUNNING OLD_ID OLD_REF < "$OLD/service" || return 1
+        [ "$WAS_RUNNING" = 0 ] || { [ "$WAS_RUNNING" = 1 ] && is_sha256 "$OLD_ID" && is_ref "$OLD_REF"; }
+        return $?
+    fi
+    rm -rf "$OLD" || return 1
+    mkdir "$OLD" && nas_chmod "$OLD" 700 || return 1
+    printf '%s %s %s\n' "$WAS_RUNNING" "$OLD_ID" "$OLD_REF" > "$OLD/service" || return 1
+    while read -r name kind; do
+        mode=missing
+        if [ -f "$DIR/$name" ]; then
+            mode="$(stat -c %a "$DIR/$name")" || return 1
+            nas_atomic "$DIR/$name" "$OLD/$name" 600 || return 1
+        fi
+        printf '%s %s %s\n' "$name" "$kind" "$mode" >> "$OLD/files" || return 1
+    done < "$WORK/files"
+    nas_chmod "$OLD/service" 600 && nas_chmod "$OLD/files" 600 &&
+        nas_atomic /dev/null "$PENDING" 600
+}
+
+nas_finish() {
+    rm -f "$PENDING" && rm -rf "$OLD"
+}
+
 nas_install() {
     local name mode backup bak
-    [ "$CHANGED" = 1 ] || return 0
     [ -d "$DIR" ] || mkdir "$DIR" || return 1
     nas_chmod "$DIR" "$DIR_MODE" || return 1
-    nas_atomic /dev/null "$PENDING" 600 || return 1
+    nas_snapshot || return 1
+    TRANSACTION=1
     while read -r name mode backup; do
         if [ "$backup" = 1 ]; then
             bak="$(mktemp "$DIR/$name.bak-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || return 1
-            nas_chmod "$bak" 600 && cat "$WORK/old/$name" > "$bak" || return 1
+            nas_chmod "$bak" 600 && cat "$DIR/$name" > "$bak" || return 1
             echo "已備份到 $bak"
         fi
         nas_atomic "$WORK/new/$name" "$DIR/$name" "$mode" || return 1
@@ -186,19 +238,26 @@ nas_install() {
 }
 
 nas_restore() {
-    local name mode backup
-    while read -r name mode backup; do
-        if [ -f "$WORK/old/$name" ]; then
-            nas_atomic "$WORK/old/$name" "$DIR/$name" "$(cat "$WORK/old/$name.mode")" || return 1
+    local name kind mode
+    while read -r name kind mode; do
+        [[ "$name" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || return 1
+        if [ "$mode" = missing ]; then
+            [ "$kind" = program ] || rm -f "$DIR/$name" || return 1
         else
-            rm -f "$DIR/$name" || return 1
+            [[ "$mode" =~ ^[0-7]{1,4}$ ]] || return 1
+            if nas_mode "$DIR/$name" "$mode" && cmp -s "$OLD/$name" "$DIR/$name"; then continue; fi
+            nas_atomic "$OLD/$name" "$DIR/$name" "$mode" || return 1
         fi
-    done < "$WORK/changes"
+    done < "$OLD/files"
 }
 
 nas_compose() {
+    local rc=0 file="$DIR/compose.yaml"
+    [ -f "$file" ] || file="$MODULE/compose.yaml"
     if [ -n "${OVERRIDE:-}" ]; then set -- -f "$OVERRIDE" "$@"; fi
-    "$DOCKER" compose -p "$PROJECT" -f "$DIR/compose.yaml" "$@"
+    "$DOCKER" compose -p "$PROJECT" -f "$file" "$@" > "$WORK/compose.log" 2>&1 || rc=$?
+    awk '{print substr($0,1,300)}' "$WORK/compose.log" >&2 || true
+    return "$rc"
 }
 
 nas_up() {
@@ -233,7 +292,8 @@ nas_send() {
         set -e
         umask 077
         d=\$(mktemp -d)
-        trap 'rm -rf \"\$d\"' EXIT
+        trap '' PIPE
+        trap 'trap \"\" HUP INT TERM PIPE; rm -rf \"\$d\"' EXIT
         trap 'exit 1' HUP INT TERM
         cd \"\$d\"
         tar -xf -

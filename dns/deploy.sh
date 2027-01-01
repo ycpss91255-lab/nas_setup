@@ -9,8 +9,12 @@ MODULE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT=dns
 OVERRIDE=""
 DIR=/share/Container/dns
+PENDING="$DIR/.deploy-pending"
+OLD="$DIR/.deploy-old"
+DEPLOY_LOCK=""
 SITES=(Corefile lab.hosts reverse.db)
 ACTION="${1:-}"
+if [ "$ACTION" = here ]; then trap '' PIPE; fi
 NAS="" CONF="" FROM="" REPLACE=0 YES=0 FAILED=0
 NAS_IP="" DOMAIN="" SUBNET="" UPSTREAM="" CORP_DOMAIN="" CORP_DNS=""
 NAS_NAME="" HOSTS_FILE="" EXTERNAL_NAME=""
@@ -126,13 +130,20 @@ generate() {
 
 dns_config() {
     local dir="$1" info zone origin upstream ip
-    info="$(awk '
+    info="$(awk -v external="$EXTERNAL_NAME" '
+        function internal(s, suffix) {
+            sub(/\.$/,"",s)
+            suffix="." tolower(s)
+            return substr("." tolower(external),length(external)+2-length(suffix))==suffix
+        }
         {sub(/#.*/,""); sub(/\r$/,"")}
         !NF {next}
         !depth {
             if($NF!="{") exit 1
             if(NF==3 && $2~/\.in-addr\.arpa$/) {domain=$1; zone=$2; labs++}
             else if($1==".") root++
+            else if(NF!=2) exit 1
+            if($1!="." && internal($1)) inside=1
             blocks++; binds=0
         }
         $1=="bind" {
@@ -149,9 +160,14 @@ dns_config() {
         {if($NF=="{") depth++; if($1=="}") {depth--; if(depth==0 && binds!=1) exit 1}}
         END {
             if(depth || labs!=1 || root!=1 || blocks<2 || blocks>3 || forwards!=blocks-1 || zone!=db) exit 1
-            print ip,domain,zone,up
+            if(inside) print "internal"; else print ip,domain,zone,up
         }
     ' "$dir/Corefile")" || { echo "Corefile 的 bind、forward 或反查區域不一致" >&2; return 2; }
+    if [ "$info" = internal ]; then
+        echo "EXTERNAL_NAME 必須在實驗室與公司網域以外" >&2
+        if [ "$ACTION" = check ]; then exit 2; fi
+        return 2
+    fi
     read -r BIND LAB zone upstream <<<"$info"
     if ! valid_ip "$BIND" || ! valid_name "$LAB"; then echo "bind 或網域格式錯誤" >&2; return 2; fi
     origin="$(awk '$1=="$ORIGIN" {sub(/\.$/,"",$2);print $2}' "$dir/reverse.db")" || return 2
@@ -199,8 +215,8 @@ dns_interface() {
 }
 
 dns_queries() {
-    local server="@$BIND" missing="deploy-$$-$RANDOM.$LAB"
-    local opts=(+tries=1 +time=2 "$server")
+    local server="@${1:-$BIND}" missing="deploy-$$-$RANDOM.$LAB"
+    local opts=(+tries=1 +time=2 "$server" -p "${2:-53}")
     nas_check "第一筆正查" forward_answer
     nas_check "第一筆反查" reverse_answer
     nas_check "不存在的名稱回 NXDOMAIN" missing_answer
@@ -242,39 +258,51 @@ site_readable() { [ -f "$1" ] && nas_mode "$1" 644; }
 compose_matches() { [ -f "$DIR/compose.yaml" ] && [ ! -L "$DIR/compose.yaml" ] && cmp -s "$MODULE/compose.yaml" "$DIR/compose.yaml"; }
 
 dns_trial() {
-    local trial="$WORK/trial"
+    local trial="$WORK/trial" port
+    port="$(netstat -lnut | awk -v start="$((20000+RANDOM))" '
+        {n=split($4,a,":"); used[a[n]]=1}
+        END {for(i=start;i<65536;i++) if(!used[i]) {print i; exit}; exit 1}
+    ')" || nas_error "找不到試跑用的 TCP、UDP 高埠"
     mkdir "$trial"
     awk '$1=="bind" {$0="    bind 127.0.0.1"} {print}' "$WORK/new/Corefile" > "$trial/Corefile"
     cp "$WORK/new/lab.hosts" "$WORK/new/reverse.db" "$trial/"
     chmod 755 "$trial"
     chmod 644 "$trial"/{Corefile,lab.hosts,reverse.db}
-    TRIAL="$("$DOCKER" run -d --pull never --network none --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
-        -v "$trial:/etc/coredns:ro" "${LOCK_IDS[0]}" -conf /etc/coredns/Corefile)" || nas_error "無法試跑 CoreDNS"
+    TRIAL="$("$DOCKER" run -d --pull never --network host --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
+        -v "$trial:/etc/coredns:ro" "${LOCK_IDS[0]}" -dns.port "$port" -conf /etc/coredns/Corefile)" || nas_error "無法試跑 CoreDNS"
     nas_stable "$TRIAL" || nas_error "CoreDNS 無法讀取新設定，保留原服務" 2
+    dns_queries 127.0.0.1 "$port"
+    nas_checks_ok || nas_error "試跑查詢失敗，保留原服務"
     "$DOCKER" rm -f "$TRIAL" >/dev/null
     TRIAL=""
 }
 
 rollback() {
-    if [ -n "$OLD_ID" ]; then
-        echo "部署失敗，還原原本的檔案與服務" >&2
-        nas_restore || return 1
-        if [ "$STARTED" = 1 ]; then
-            if [ "$("$DOCKER" image inspect -f '{{.Id}}' "$OLD_REF" 2>/dev/null)" != "$OLD_ID" ]; then
-                "$DOCKER" tag "$OLD_ID" "$OLD_REF" || return 1
-            fi
-            nas_up && nas_stable dns || return 1
-        fi
-        rm -f "$PENDING"
-    elif [ "$STARTED" = 1 ]; then
-        echo "首次部署失敗，移除本次容器，保留 $DIR" >&2
-        nas_compose down
+    if [ "$WAS_RUNNING" = 0 ]; then
+        echo "啟動失敗，保留 $DIR" >&2 || true
+        if [ "$STARTED" = 1 ]; then nas_compose down || return 1; fi
+        return 0
     fi
+    echo "部署失敗，還原原本的檔案與服務" >&2 || true
+    nas_restore || return 1
+    if [ "$("$DOCKER" image inspect -f '{{.Id}}' "$OLD_REF" 2>/dev/null)" != "$OLD_ID" ]; then
+        "$DOCKER" tag "$OLD_ID" "$OLD_REF" || return 1
+    fi
+    if [ "$(awk '$1=="image:" {print $2}' "$DIR/compose.yaml")" != "$OLD_REF" ]; then
+        OVERRIDE="$WORK/restore.yaml"
+        printf 'services:\n  dns:\n    image: %s\n' "$OLD_REF" > "$OVERRIDE" || return 1
+    fi
+    nas_up && nas_stable dns && [ "$(nas_inspect dns '{{.Image}}')" = "$OLD_ID" ] || return 1
+    FAILED=0
+    dns_config "$DIR" || return 1
+    dns_queries
+    nas_checks_ok && nas_finish
 }
 
 cleanup() {
     local rc=$?
-    trap - EXIT HUP INT TERM
+    trap '' HUP INT TERM PIPE
+    trap - EXIT
     set +e
     if [ -n "$TRIAL" ]; then "$DOCKER" rm -f "$TRIAL" >/dev/null; fi
     if [ "$TRANSACTION" = 1 ]; then
@@ -282,6 +310,7 @@ cleanup() {
         if [ "$STARTED" = 1 ]; then nas_logs dns; fi
         rollback || echo "還原失敗，請檢查 $DIR 和容器狀態" >&2
     fi
+    nas_release
     rm -rf "$WORK"
     exit "$rc"
 }
@@ -315,7 +344,7 @@ nas_lock "$MODULE/images.lock"
 [ "${#LOCK_REFS[@]}" = 1 ] && [ "$(awk '$1=="image:" {print $2}' "$MODULE/compose.yaml")" = "${LOCK_REFS[0]}" ] ||
     nas_error "compose.yaml 與 images.lock 不一致" 2
 
-TRIAL="" OLD_ID="" STARTED=0 TRANSACTION=0
+TRIAL="" OLD_ID="" OLD_REF="" WAS_RUNNING=0 STARTED=0 TRANSACTION=0
 WORK="$(mktemp -d)"
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -340,43 +369,55 @@ if [ "$ACTION" = check ]; then dns_check; fi
 if [ "$ACTION" = remove ]; then
     [ ! -L "$DIR" ] || nas_error "$DIR 是符號連結"
     nas_safe_file "$DIR/compose.yaml"
-    if [ -f "$DIR/compose.yaml" ]; then
-        nas_compose down || exit 1
-    else
-        "$DOCKER" compose -p "$PROJECT" -f "$MODULE/compose.yaml" down || exit 1
-    fi
+    nas_acquire
+    nas_owner dns || exit 1
+    nas_compose down || exit 1
+    nas_finish || exit 1
     echo "保留設定檔、資料和備份於 $DIR"
     exit 0
 fi
 
-nas_plan_dir 755
-nas_plan_file program "$MODULE/compose.yaml" compose.yaml 644
-for file in "${SITES[@]}"; do nas_plan_file site "$INPUT/$file" "$file" 644; done
-dns_config "$WORK/new"
-dns_interface
-command -v dig >/dev/null || nas_error "找不到 dig"
-"$DOCKER" compose -p "$PROJECT" -f "$WORK/new/compose.yaml" config -q >/dev/null 2>&1 ||
-    nas_error "Compose 設定驗證失敗" 2
-if running; then
-    OLD_ID="$(nas_inspect dns '{{.Image}}')"
-    OLD_REF="$(nas_inspect dns '{{.Config.Image}}')"
-    if [ "$CHANGED" = 1 ] || ! locked_image; then echo "需要重建 dns"; else echo "保留執行中的 dns"; fi
-else
-    echo "建立或啟動 dns"
-    netstat -lnut | awk -v ip="$BIND" '
-        $4==ip":53" || $4=="0.0.0.0:53" || $4==":::53" || $4=="[::]:53" || $4=="*:53" {used=1}
-        END {exit used}
-    ' || nas_error "無法確認 $BIND 的 TCP、UDP 53 埠可用，請檢查是否被占用"
-fi
+preflight() {
+    nas_plan_dir 755
+    nas_plan_file program "$MODULE/compose.yaml" compose.yaml 644
+    for file in "${SITES[@]}"; do nas_plan_file site "$INPUT/$file" "$file" 644; done
+    dns_config "$WORK/new"
+    dns_interface
+    command -v dig >/dev/null || nas_error "找不到 dig"
+    "$DOCKER" compose -p "$PROJECT" -f "$WORK/new/compose.yaml" config -q >/dev/null 2>&1 ||
+        nas_error "Compose 設定驗證失敗" 2
+    WAS_RUNNING=0
+    OLD_ID="$(nas_inspect dns '{{.Image}}' || true)"
+    OLD_REF=""
+    if [ -n "$OLD_ID" ]; then OLD_REF="$(nas_inspect dns '{{.Config.Image}}')"; fi
+    if running; then
+        WAS_RUNNING=1
+        [ -n "$OLD_ID" ] || nas_error "無法取得原容器的 Image ID"
+        if [ "$CHANGED" = 1 ] || ! locked_image; then echo "需要重建 dns"; else echo "保留執行中的 dns"; fi
+    else
+        echo "建立或啟動 dns"
+        netstat -lnut | awk -v ip="$BIND" '
+            $4==ip":53" || $4=="0.0.0.0:53" || $4==":::53" || $4=="[::]:53" || $4=="*:53" {used=1}
+            END {exit used}
+        ' || nas_error "無法確認 $BIND 的 TCP、UDP 53 埠可用，請檢查是否被占用"
+    fi
+}
+
+preflight
+if [ "$ACTION" = plan ]; then nas_images; exit 0; fi
+nas_acquire
+nas_owner dns || exit 1
+preflight >/dev/null
 nas_images
-if [ "$ACTION" = plan ] || [ "${NAS_PREFLIGHT:-0}" = 1 ]; then exit 0; fi
-if [ -n "$OLD_ID" ] && { [ "$CHANGED" = 1 ] || ! locked_image; }; then dns_trial; fi
-TRANSACTION=1
-nas_install || nas_error "無法安裝檔案"
+if [ "${NAS_PREFLIGHT:-0}" = 1 ]; then exit 0; fi
+if [ "$CHANGED" = 1 ] || [ "$WAS_RUNNING" = 0 ] || ! locked_image; then
+    if [ "$WAS_RUNNING" = 1 ]; then dns_trial; fi
+    nas_install || nas_error "無法安裝檔案"
+fi
 STARTED=1
 if ! nas_up || ! nas_stable dns || ! locked_image; then nas_error "dns 啟動失敗或 Image ID 不符"; fi
 dns_queries
 nas_checks_ok || nas_error "DNS 查詢驗證失敗"
-rm -f "$PENDING"
 TRANSACTION=0
+nas_finish
 echo "dns 部署完成"

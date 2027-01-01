@@ -64,7 +64,7 @@
 
 ## 一鍵部署
 
-先固定 NAS 的 IPv4 位址，在 NAS 網頁建立 `Container` 共用資料夾，安裝 Container Station，確認部署帳號可寫入共用資料夾、執行 Docker 和 Compose v2。NAS 要有 `ip`、`netstat`、`dig`。從管理電腦部署還要有 Docker、可免互動登入的 SSH 金鑰，並先確認主機金鑰。若已有網頁管理的 `dns`，可以預覽與檢查，腳本會拒絕接管或移除它。
+先固定 NAS 的 IPv4 位址，在 NAS 網頁建立 `Container` 共用資料夾，安裝 Container Station，確認部署帳號可寫入共用資料夾、執行 Docker 和 Compose v2。NAS 要有 `ip`、`netstat`、`dig`。從管理電腦部署還要有 Docker、可免互動登入的 SSH 金鑰，並先確認主機金鑰。腳本會檢查名為 `dns` 的容器和 `dns` 專案的所有容器，包含已停止的容器。若有容器由網頁管理，只能預覽與檢查。
 
 在 repo 根目錄複製設定範例，編輯後再部署。
 
@@ -72,7 +72,7 @@
 cp dns/deploy.conf.example dns/deploy.conf
 ```
 
-每行寫 `KEY=VALUE`，不用引號。填入 `NAS_IP`、`DOMAIN`、`SUBNET`（例如 `192.0.2.0/24`）和 `UPSTREAM`（多台用空白隔開）。上游不能指回 NAS。公司網域需要同時填 `CORP_DOMAIN` 和 `CORP_DNS`，兩者留空會省略整段。可用 `HOSTS_FILE` 指定執行指令那台電腦上的主機清單，相對路徑從目前目錄算起。留空時只建立 `nas.<DOMAIN>`，可用 `NAS_NAME` 改名。`EXTERNAL_NAME` 預設為 `example.com`，請選上游能解析出 IPv4 位址的外部名稱。
+每行寫 `KEY=VALUE`，不用引號。填入 `NAS_IP`、`DOMAIN`、`SUBNET`（例如 `192.0.2.0/24`）和 `UPSTREAM`（多台用空白隔開）。上游不能指回 NAS。公司網域需要同時填 `CORP_DOMAIN` 和 `CORP_DNS`，兩者留空會省略整段。可用 `HOSTS_FILE` 指定執行指令那台電腦上的主機清單，相對路徑從目前目錄算起。留空時只建立 `nas.<DOMAIN>`，可用 `NAS_NAME` 改名。`EXTERNAL_NAME` 預設為 `example.com`，請選預設上游能解析出 IPv4 位址的外部名稱。填入實驗室或公司網域本身或其子網域會回傳 2。
 
 ```bash
 bash dns/deploy.sh plan --nas nas@192.0.2.2 --conf dns/deploy.conf
@@ -86,7 +86,9 @@ bash dns/deploy.sh check --nas nas@192.0.2.2 --conf dns/deploy.conf
 
 **還原與移除**
 
-執行中的服務換檔前會先隔離試跑。換上後啟動或查詢失敗會還原舊檔並啟動舊版。首次失敗會移除本次容器，保留檔案供修正。若部署中斷，修正後重跑 `here`，腳本看到 `.deploy-pending` 會重建容器。
+服務執行中需要更新時，先在 NAS 的本機回送位址用空閒高埠試跑 CoreDNS。正查、反查、NXDOMAIN 與外部查詢都通過才換檔。試跑失敗會保留原容器。首次部署直接啟動，失敗時移除本次容器並保留檔案供修正。
+
+換檔後啟動或查詢失敗，腳本會還原舊檔、啟動舊版並重新驗證。若原本缺少 `compose.yaml`，會保留新放的版本。部署中斷時，先等 NAS 端結束，再重跑 `here`。有 `.deploy-pending` 時會沿用 `.deploy-old` 的原始快照並重建容器。部署或還原驗證通過後才清除兩者。還原驗證失敗時，請保留兩者並檢查服務和上游。
 
 要從備份重建，將同一版的三個站點檔以原檔名放在同一目錄，用 `--from` 取代 `--conf`。若要指定外部查詢名稱，可加 `--external-name example.com`。
 
@@ -94,7 +96,7 @@ bash dns/deploy.sh check --nas nas@192.0.2.2 --conf dns/deploy.conf
 bash dns/deploy.sh here --nas nas@192.0.2.2 --from ./backup/dns --replace
 ```
 
-要停用服務，**先將 DHCP 的 DNS 改回原位址，等用戶端更新後**再執行移除。移除保留整個站點目錄。非互動執行移除要加 `-y`。
+要停用服務，**先將 DHCP 的 DNS 改回原位址，等用戶端更新後**再執行移除。移除會清除部署標記和快照，保留站點檔、`compose.yaml` 和替換前的備份。非互動執行移除要加 `-y`。
 
 ```bash
 bash dns/deploy.sh remove --nas nas@192.0.2.2
