@@ -100,7 +100,7 @@ mkd() {
     [ -d "$1" ] && return 0
     mkd "$(dirname "$1")"
     mkdir "$1"
-    chmod a+rx "$1" 2>/dev/null || true
+    chmod a+rx,g-w "$1" 2>/dev/null || true
 }
 listed() {
     name="$1"; shift
@@ -111,7 +111,7 @@ trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
 (cd "$tmp" && sha256sum -c 管理員用/SHA256SUMS >/dev/null)
 for f in "$@"; do
-    chmod a+r "$tmp/$f" 2>/dev/null || true
+    chmod a+r,g-w "$tmp/$f" 2>/dev/null || true
     if [ -e "$f" ] && cmp -s "$f" "$tmp/$f"; then continue; fi
     mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
