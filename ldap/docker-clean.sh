@@ -31,6 +31,8 @@ install_main() {
     ! present "$DST" || ours "$DST" || die "$DST 已經存在而且不是這支腳本裝的,沒有安裝"
     if [ ! "$SELF" -ef "$DST" ]; then
         install -D -m0755 "$SELF" "$DST" || die "無法安裝 $DST"
+    elif [ "$(stat -c '%u %a' "$DST")" != "$(id -u) 755" ]; then
+        die "$DST 的擁有者或權限不對,請用 repo 裡的 docker-clean.sh install 重新安裝"
     fi
     echo "已安裝 $DST,版本 $(version "$DST")"
     case ":$PATH:" in *":${DST%/*}:"*) ;; *) echo "目前的 shell 還找不到這個指令:重新登入後再試,或直接執行 $DST" ;; esac

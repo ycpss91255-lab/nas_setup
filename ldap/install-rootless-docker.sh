@@ -60,7 +60,6 @@ SELF_DST=/usr/local/sbin/lab-rootless-docker
 WRAP=/usr/local/bin/docker
 CLEAN=/usr/local/bin/docker-clean
 CLEAN_SRC="$(dirname "$SELF")/docker-clean.sh"
-CLEAN_MARK="用法:docker-clean [install|remove|status]"
 REAL_DOCKER=/usr/bin/docker
 UNIT=/etc/systemd/user/docker.service
 DELEGATE_DIR=/etc/systemd/system/user@.service.d
@@ -405,6 +404,11 @@ ours() {
     [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$2" "$1"
 }
 
+ours_clean() {
+    [ -e "$CLEAN" ] || [ -L "$CLEAN" ] || return 0
+    [ -f "$CLEAN" ] && [ ! -L "$CLEAN" ] && grep -qxF '用法:docker-clean [install|remove|status]' "$CLEAN"
+}
+
 expected_text() {
     local sh
     case "$1" in
@@ -461,7 +465,7 @@ foreign_files() {
     for f in "$UNIT" "$PROFILE" "$DELEGATE" "$PREPARE" "$BOOT"; do ours_file "$f" || echo "$f"; done
     ours "$SELF_DST" "lab-rootless-docker" || echo "$SELF_DST"
     if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] || echo "$WRAP"; fi
-    ours "$CLEAN" "$CLEAN_MARK" || echo "$CLEAN"
+    ours_clean || echo "$CLEAN"
 }
 
 unit_text() {
@@ -632,7 +636,7 @@ remove_main() {
     rm -f "$MANAGED"
     rmdir "$DELEGATE_DIR" 2>/dev/null || true
     [ "$(readlink "$WRAP" 2>/dev/null)" != "$SELF_DST" ] || rm -f "$WRAP"
-    if ours "$CLEAN" "$CLEAN_MARK"; then rm -f "$CLEAN"; else warn "$CLEAN 不是 docker-clean.sh 裝的,保留"; fi
+    if ours_clean; then rm -f "$CLEAN"; else warn "$CLEAN 不是 docker-clean.sh 裝的,保留"; fi
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     for s in /run/user/*/docker.sock; do
         [ -S "$s" ] || continue
@@ -775,7 +779,7 @@ check_main() {
         r_ng "沒有 $UNIT"
     fi
     [ -x "$SELF_DST" ] && [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] && r_ok "docker 指令 $WRAP -> $SELF_DST" || r_ng "沒有 $SELF_DST 或 $WRAP"
-    [ "$(stat -c '%u %a' "$CLEAN" 2>/dev/null)" = "0 755" ] && ours "$CLEAN" "$CLEAN_MARK" && r_ok "清理指令 $CLEAN" || r_ng "沒有 $CLEAN,或擁有者、權限不對,用 docker-clean.sh install 安裝或重跑 here"
+    [ "$(stat -c '%u %a' "$CLEAN" 2>/dev/null)" = "0 755" ] && ours_clean && r_ok "清理指令 $CLEAN" || r_ng "沒有 $CLEAN,或擁有者、權限不對,用 docker-clean.sh install 安裝或重跑 here"
     [ -f "$PROFILE" ] && r_ok "有 $PROFILE" || r_ng "沒有 $PROFILE"
     systemctl is-enabled --quiet "$BOOT_UNIT" 2>/dev/null && r_ok "開機時沒起來的 rootless 使用者服務會補啟動($BOOT_UNIT)" || r_ng "$BOOT_UNIT 沒有啟用,重跑 here"
     grep -qF "${SELF_DST} prepare" "$PREPARE" 2>/dev/null && r_ok "user manager 啟動前會配 subuid/subgid($PREPARE)" || r_ng "沒有 $PREPARE"
