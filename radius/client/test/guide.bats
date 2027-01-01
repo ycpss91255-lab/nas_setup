@@ -859,7 +859,7 @@ PY
 @test "說明文字用全形標點(程式碼和連結網址除外)" {
     run python3 -I -c '
 import re, sys, pathlib
-TOKEN = re.compile(r"(`[^`]*`|\]\([^)]*\)|(?<=[一-鿿） C…？.])\([A-Za-z][^()，（）「」]*(?:\([^()]*\))?\))")
+TOKEN = re.compile(r"(`[^`]*`|\]\([^)]*\)|(?<=[一-鿿） CS`…？.])\([A-Za-z][^()，（）「」]*(?:\([^()]*\))?\))")
 for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     fence = False
     for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
