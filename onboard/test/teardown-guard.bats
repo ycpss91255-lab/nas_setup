@@ -100,6 +100,7 @@ guard() {
 
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
 @test "teardown 防護:apt-hold.bats 在非容器環境不動真實檔案" { guard apt-hold; }
+@test "teardown 防護:apt-wait.bats 在非容器環境不動真實檔案" { guard apt-wait; }
 @test "teardown 防護:admin-key.bats 在非容器環境不動真實檔案" { guard admin-key; }
 @test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
 @test "teardown 防護:admin-rename.bats 在非容器環境不動真實檔案" { guard admin-rename; }
