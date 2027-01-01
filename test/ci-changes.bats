@@ -23,7 +23,7 @@ setup() {
 #!/bin/bash
 case "$1" in
     rev-parse) echo base ;;
-    diff) echo "$CHANGED" ;;
+    diff) echo "$3" > base-used; echo "$CHANGED" ;;
     *) exit 1 ;;
 esac
 EOF
@@ -110,12 +110,40 @@ job() {
     done
 }
 
-@test "services 前一項失敗時，後面的測試仍會跑，而且每項都看判斷結果" {
-    job services > services
-    for entry in radius/test/run.sh log-forwarder/test/run.sh log-forwarder/test/parallel-test.sh log-forwarder/test/deploy-test.sh \
-        dns/test/run.sh jump/test/run.sh gateway/test/run.sh tools/test/run.sh welcome-mail/test/run.sh; do
-        grep -B4 "bash $entry" services | grep '^      - if: ' | tail -n 1 | grep -q '!cancelled() && steps.diff.outputs\.'
-    done
+@test "每個測試都配對到自己的判斷結果，空值時照跑，services 前一項失敗後面仍跑" {
+    for name in changes onboard monitor services; do
+        job "$name" | awk -v job="$name" '
+            /^      - / { cond = "-" }
+            /^      - if: / { cond = $0; sub(/^      - if: /, "", cond) }
+            /^        run: bash / || /^      - run: bash / { sub(/.*run: bash /, ""); print job "|" $1 "|" cond }
+        '
+    done | grep -v '|test/ci-changed.sh|-$' > actual
+    cat > expected <<'EOF'
+changes|radius/client/build-kit.sh|steps.diff.outputs.radius-windows != 'false'
+onboard|onboard/test/run.sh|steps.diff.outputs.onboard != 'false'
+onboard|onboard/test/fleet-run.sh|steps.diff.outputs.onboard != 'false'
+onboard|onboard/test/run.sh|steps.diff.outputs.onboard != 'false' && matrix.ubuntu == '24.04'
+monitor|monitor/test/zabbix-alert.sh|steps.diff.outputs.monitor != 'false'
+services|radius/test/run.sh|${{ !cancelled() && steps.diff.outputs.radius != 'false' }}
+services|log-forwarder/test/run.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
+services|log-forwarder/test/parallel-test.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
+services|log-forwarder/test/deploy-test.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
+services|dns/test/run.sh|${{ !cancelled() && steps.diff.outputs.dns != 'false' }}
+services|jump/test/run.sh|${{ !cancelled() && steps.diff.outputs.jump != 'false' }}
+services|gateway/test/run.sh|${{ !cancelled() && steps.diff.outputs.gateway != 'false' }}
+services|tools/test/run.sh|${{ !cancelled() && steps.diff.outputs.tools != 'false' }}
+services|welcome-mail/test/run.sh|${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
+EOF
+    diff expected actual
+    job radius-macos | grep -qx "    if: needs.changes.outputs.radius-macos != 'false'"
+    job radius-windows | grep -qx "    if: needs.changes.outputs.radius-windows != 'false'"
+}
+
+@test "合併隊伍用整組的起點比較，PR 用目標分支比較" {
+    event=merge_group run_diff radius/client/x
+    [ "$(cat base-used)" = base-of-group ]
+    event=pull_request run_diff radius/client/x
+    [ "$(cat base-used)" = base ]
 }
 
 rollup() {
