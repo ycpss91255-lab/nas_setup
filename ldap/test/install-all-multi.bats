@@ -20,6 +20,7 @@ case "$h" in
 esac
 SH
     chmod +x "$T/bin/ssh"
+    sed -i '2i if [ "$1" = -G ]; then case "$2" in alias*) echo "hostname same" ;; *) echo "hostname $2" ;; esac; echo "port 22"; exit 0; fi' "$T/bin/ssh"
     for s in 1:ldap/install-sssd-ldap 2:ldap/fix-local-uid 3:ldap/install-nas-folders 4:syslog/install-syslog \
              5:monitor/client/install-node-exporter 6:ldap/install-docker-access; do
         { printf '#!/bin/bash\nn=%s\n' "${s%%:*}"; cat <<'SH'; } > "$T/r/${s#*:}.sh"
@@ -34,6 +35,8 @@ for h in "${list[@]}"; do
     a="${h##*@}"
     [ -r "$INSTALL_ALL_SECRETS/host-$a" ] || rc=9
     if [[ " $FAIL " == *" auth$n:$a "* ]]; then echo "alice@$a: Permission denied (publickey,password)." >&2; rc=1
+    elif [[ " $FAIL " == *" quiet$n:$a "* ]]; then echo "  跳過    alice@$a:SSH 密碼登入失敗"; rc=1
+    elif [[ " $FAIL " == *" net$n:$a "* ]]; then echo "ssh: connect to host $a port 22: No route to host" >&2; echo "  跳過    alice@$a:SSH 密碼登入失敗"; rc=1
     elif [[ " $FAIL " == *" sudo$n:$a "* ]]; then echo "  跳過    alice@$a:alice 無法使用 docker(不在 docker 群組,sudo 也失敗)"; rc=1
     elif [[ " $FAIL " == *" $n:$a "* ]]; then echo "步驟 $n 壞在 $a"; rc=1
     elif [ -n "${INSTALL_ALL_RESULTS:-}" ]; then echo "$a" >> "$INSTALL_ALL_RESULTS"; fi
@@ -117,6 +120,38 @@ later() {
     [ "$status" -eq 1 ]
     ! grep -q '^5 alice@n3' "$T/steps" || false
     [[ "$output" == *"未執行  n3"* ]]
+}
+
+@test "第 3 步登入失敗沒有說明原因時停止，連不上的不影響其他台" {
+    FAIL="quiet3:n2" run later --from 3 --jobs 1 --host op@n1,op@n2,op@n3
+    echo "$output"
+    [ "$status" -eq 1 ]
+    ! grep -q '^3 alice@n3' "$T/steps" || false
+    rm "$T/steps"
+    FAIL="net3:n2" run later --from 3 --jobs 1 --host op@n1,op@n2,op@n3
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -q '^3 alice@n3' "$T/steps"
+}
+
+@test "兩個名稱指到同一台時，從第 3 步開始也在連線前停止" {
+    run later --from 3 --host op@alias1,op@alias2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"重複"* ]]
+    [ ! -e "$T/steps" ]
+    [ ! -e "$T/logins" ]
+}
+
+@test "空的主機清單停止，不改用 CFG_HOSTS" {
+    sed -i 's/^CFG_HOSTS=.*/CFG_HOSTS="op@n1"/' "$T/r/ldap/install-all.sh"
+    grep -q '^CFG_HOSTS="op@n1"' "$T/r/ldap/install-all.sh"
+    printf '# 空的\n\n' > "$T/hosts"
+    run all --hosts-file "$T/hosts"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"主機清單是空的"* ]]
+    [ ! -e "$T/steps" ]
 }
 
 @test "確認密碼時同一次登入只送一次密碼" {

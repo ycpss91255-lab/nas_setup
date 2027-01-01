@@ -35,6 +35,7 @@ precheck() {
         skip*) REASON="不符合條件"; return 1 ;;
         none*) REASON="不用處理"; return 2 ;;
     esac
+    [[ "$h" != conf* ]] || T_CONFLICT[$1]=alice
     T_ROOT[$1]=1; T_PLAN[$1]="計畫 $h"; T_INFO[$1]="uid=1000005"$'\n'"  家目錄 $h"
     if [ "$MODE" = check-overlap ]; then meet check "$1" 2 || return 1; fi
     if [ "$MODE" = check-term ]; then T_RDIR[$1]=/tmp/left; touch "$T/running"; kill -TERM $$; sleep 30; fi
@@ -185,6 +186,14 @@ tmp_left() { find /tmp -maxdepth 1 \( -name 'sssd-deploy.*' -o -name 'sssd-remov
         [ "$status" -eq 0 ]
         [[ "$output" == *"總共 2 台,完成或不用處理 2 台,例外 0 台"* ]]
     done
+}
+
+@test "有同名帳號而整批停止時也列出總數和重跑指令" {
+    run go install --host conf1-1,ok1-2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/ran" ]
+    [[ "$output" == *"例外 2 台"*"--host conf1-1,ok1-2"* ]]
 }
 
 @test "不用處理的主機不算例外" {

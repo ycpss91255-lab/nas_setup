@@ -1265,6 +1265,7 @@ deploy_tool() {
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
     if [ "$blocked" -eq 1 ]; then
         echo; conflict_help
+        [ ${#T_HOST[@]} -eq 1 ] || batch_report
         die "有同名的本機帳號,已中止,沒有修改任何機器"
     fi
     [ ${#ok[@]} -gt 0 ] || [ ${#T_HOST[@]} -eq 1 ] || batch_report
