@@ -368,6 +368,18 @@ N
     ! table || false
 }
 
+@test "重新套用時舊的退不掉就停止,不取消原本的自動退回" {
+    real=$(command -v nft)
+    pp add --config "$T/conf"
+    : > "$T/calls"
+    stub nft "[ \"\$1\" != delete ] || exit 1; exec $real \"\$@\""
+    stub systemd-run 'exit 1'
+    run pp add --config "$T/conf"
+    [ "$status" -ne 0 ]
+    ! calls | grep -q 'stop lab-ports-rollback' || false
+    [ -f "$PP_ROOT/run/lab-ports/rules.nft" ]
+}
+
 @test "confirm 進行中計時到期,退回要等它完成" {
     pp add --config "$T/conf"
     stub systemctl '[ "$1" != enable ] || { touch "$T/mid"; sleep 2; }'
