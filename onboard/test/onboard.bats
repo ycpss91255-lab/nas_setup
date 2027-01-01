@@ -763,6 +763,77 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
     calls | grep 'tail -n' | grep -q 'ActiveState'
 }
 
+stub_early_systemd_exit() {
+    export UNIT_STATE="$1"
+    export UNIT_EXEC=${UNIT_EXEC-'{ path=/bin/bash ; argv[]=/bin/bash /tmp/onboard.rd/onboard/onboard.sh here --in-unit ; }'}
+    stub ssh 'for a; do
+        case "$a" in
+            *SSH_CONNECTION*) echo 192.0.2.160 ;;
+            *mktemp*) echo /tmp/onboard.rd ;;
+            *"sudo bash"*) exit 1 ;;
+            *"tail -n"*) echo remote-log-line; exit 0 ;;
+            *"systemctl show -p ActiveState --value onboard-t592"*) [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; echo "$UNIT_EXEC"; exit 0 ;;
+            *"test -r /var/log/onboard/t592.log"*) exit 0 ;;
+            *"cat /var/log/onboard/t592.rc"*) echo 0; exit 0 ;;
+        esac
+    done; [ -t 0 ] || cat >/dev/null'
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束但服務仍是 active 時,保留暫存目錄並用管理帳號讀記錄與結束碼" {
+    stub_early_systemd_exit active
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    calls | grep 'tail -n' | grep -q 'BatchMode=yes.*opsadmin@node-01'
+    calls | grep -qF 'cat /var/log/onboard/t592.rc'
+    calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:--one-session 的同名服務是 active 但 ExecStart 指向別次的暫存目錄時,刪掉本次暫存目錄並回報失敗,不讀舊記錄與結束碼" {
+    export UNIT_EXEC='{ path=/bin/bash ; argv[]=/bin/bash /tmp/onboard.other/onboard/onboard.sh here --in-unit ; }'
+    stub_early_systemd_exit active
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束但服務仍是 activating 時,保留暫存目錄並重新連線讀記錄" {
+    stub_early_systemd_exit activating
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束且服務是 inactive 時,刪掉暫存目錄並回報失敗,不重新連線讀記錄" {
+    stub_early_systemd_exit inactive
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -qF 'systemctl show -p ActiveState --value onboard-t592'
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束且查不到服務狀態時,只刪密碼檔並提示暫存目錄,不等重新連線就回報失敗" {
+    stub_early_systemd_exit ""
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+    run timeout 30 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow --one-session --session-id t592 --login installer --bind-pw-file "$T/bind" --renew-wait 1
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    printf '%s\n' "$output" | grep -v '複製腳本到' | grep -qF '/tmp/onboard.rd'
+    calls | grep -qF 'systemctl show -p ActiveState --value onboard-t592'
+    calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
 one_host_stubs() {
     stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
@@ -870,7 +941,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
-    stub networkctl 'case "$*" in "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
+    stub networkctl 'case "$*" in --help) echo "  reconfigure DEVICES..." ;; "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
     run one_here --session-id t21 --bind-pw-file "$T/bind"
     echo "$output"
@@ -880,6 +951,25 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     run grep -q '^networkctl renew' "$T/log/calls"
     [ "$status" -ne 0 ]
     grep -qx renew "$T/log/steps"
+}
+
+@test "onboard here:--one-session 的 systemd-networkd 沒有 networkctl reconfigure 時,在任何步驟前就停止" {
+    one_host_stubs
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
+    stub networkctl 'case "$*" in --help) echo "  status DEVICES..." ;; esac'
+    mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
+    run one_here --session-id t31 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)" /var/log/onboard/t31.*
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"networkctl reconfigure"* ]]
+    run test -s "$T/log/steps"
+    [ "$status" -eq 1 ]
+    run grep -q '^systemd-run' "$T/log/calls"
+    [ "$status" -eq 1 ]
+    run grep -q '^networkctl reconfigure' "$T/log/calls"
+    [ "$status" -eq 1 ]
 }
 
 @test "onboard here:--one-session 換到保留的 IP 後重新啟動執行中的 sssd,驗證時 LDAP 不會因為剛換 IP 而離線" {
@@ -930,6 +1020,22 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
         rm -rf $new; rm -f /var/log/onboard/t25.*
         [ "$status" -ne 0 ]
         [ -n "$new" ]
+    done
+}
+
+@test "onboard here:--one-session 的 systemd-run 以 0 結束但主機沒有留下結束碼時,不當成完成" {
+    one_host_stubs
+    stub systemd-run 'exit 0'
+    for st in active inactive; do
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; exit 1"
+        rm -f "$T/launched"
+        before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        run one_here --session-id t32 --bind-pw-file "$T/bind"
+        echo "$output"
+        after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
+        rm -rf $new; rm -f /var/log/onboard/t32.*
+        [ "$status" -eq 1 ]
     done
 }
 
