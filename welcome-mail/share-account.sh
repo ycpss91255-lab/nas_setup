@@ -7,11 +7,15 @@ case "$action" in
     install|check|remove) shift ;;
     *) echo "Usage: $0 install|check|remove --nas HOST [options]" >&2; exit 2 ;;
 esac
-NAS= ADMIN_USER= ADMIN_PASSWORD_FILE= SHARE_USER= SHARE_PASSWORD_FILE= SHARE_PATH=
+unset ADMIN_USER
+NAS="" ADMIN_USER="" ADMIN_PASSWORD_FILE="" SHARE_USER="" SHARE_PASSWORD_FILE="" SHARE_PATH=""
 NAS_PYTHON=/usr/local/Python3/bin/python3
 deny=
 while (($#)); do
     case "$1" in
+        --admin-user-stdin)
+            IFS= read -r ADMIN_USER || exit 2
+            set -- --admin-user "$ADMIN_USER" "${@:2}" ;;
         --nas|--admin-user|--admin-password-file|--share-user|--share-password-file|--share-path|--nas-python) ;;
         --deny-share) [[ $action == install ]] || { echo "Unknown option $1" >&2; exit 2; } ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
@@ -57,14 +61,21 @@ read -ra ssh_cmd <<< "${SSH:-ssh -T}"
 command="set +ax
 set -e
 umask 077
-unset admin_pw
+unset admin_name admin_pw
+IFS= read -r admin_name
 IFS= read -r admin_pw
 tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
-printf '%s\\n' \"\$admin_pw\" | PYTHONUTF8=1 '$NAS_PYTHON' -B \"\$tmp/share_account.py\" '$action' --admin-user '$ADMIN_USER' --share-user '$SHARE_USER' --share-password-file '$SHARE_PASSWORD_FILE' --share-path '$SHARE_PATH'$deny"
+printf '%s\\n' \"\$admin_name\" \"\$admin_pw\" | PYTHONUTF8=1 '$NAS_PYTHON' -B -c '
+import os, runpy, sys
+del sys.argv[0]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+sys.argv.extend([\"--admin-user\", sys.stdin.buffer.readline().decode().rstrip()])
+runpy.run_path(sys.argv[0], run_name=\"__main__\")
+' \"\$tmp/share_account.py\" '$action' --share-user '$SHARE_USER' --share-password-file '$SHARE_PASSWORD_FILE' --share-path '$SHARE_PATH'$deny"
 cd "$(dirname "$0")"
 {
-    printf '%s\n' "$admin_pw"
+    printf '%s\n' "$ADMIN_USER" "$admin_pw"
     tar -cf - share_account.py -C ../radius share_link.py
 } | "${ssh_cmd[@]}" "$NAS" "$command"

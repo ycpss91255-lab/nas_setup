@@ -81,3 +81,9 @@ run_diff() {
         grep -Fx "$job" needs
     done < jobs
 }
+
+@test "修改映像檔共用函式時啟用 welcome-mail" {
+    run_diff tools/images-common.sh
+    [ "$status" -eq 0 ]
+    grep -Fx welcome-mail=true results
+}
