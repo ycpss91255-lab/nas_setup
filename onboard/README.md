@@ -26,6 +26,7 @@
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
+  - [一次更新兩份使用說明](#一次更新兩份使用說明)
   - [測試](#測試)
 - [主機降噪](#主機降噪)
 
@@ -704,6 +705,24 @@ bash onboard/ssh-guide.sh build --template template.md --map map --access access
 ```bash
 bash onboard/ssh-guide.sh publish --out out --map map --nas host-nas --gid-host host-gid --dest /guides --admin-group grp-admin --dry-run
 ```
+
+### 一次更新兩份使用說明
+
+將 [publish-guides.conf.example](publish-guides.conf.example) 複製到 repo 外，每行填一個 `KEY=值`。空行和以 `#` 開頭的行會略過。相對路徑從設定檔所在資料夾算起，`~/` 代表家目錄。
+
+- `WIFI_CONFIG` 指向 Wi-Fi 的 [kit.conf](../radius/client/kit.conf.example)，須設定 `GUIDE`、`OUT` 和至少一個發佈目的地。
+- `SSH_HOSTS`、`SSH_TEMPLATE`、`SSH_MAP` 分別指向上一節的主機清單、範本和群組對照檔。
+- `SSH_NAS` 填 NAS 的 SSH 目的地，`SSH_DEST` 填 NAS 上既有資料夾的絕對路徑，`SSH_GID_HOST` 填查詢群組 GID 的主機。
+- 需要 sudo 時才填 `SSH_PASSWORD_FILE`。管理群組 `SSH_ADMIN_GROUP` 預設為 `administrators`。不用的選填欄位請整行刪除。
+
+先預演，再正式執行。兩次都會連線收集資料並用 Docker 建置 PDF。預演只在暫存資料夾建置，唯讀比對各目的地，列出差異，不改正式 `OUT`。
+
+```bash
+bash onboard/publish-guides.sh --config ~/publish-guides.conf --dry-run
+bash onboard/publish-guides.sh --config ~/publish-guides.conf
+```
+
+有主機略過（結束碼 `3`）或任一份建置失敗，兩邊都不發佈。建置成功後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號的檔案與資料夾權限及預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
 
 ### 測試
 

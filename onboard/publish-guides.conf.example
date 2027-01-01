@@ -1,0 +1,9 @@
+WIFI_CONFIG=wifi/kit.conf
+SSH_HOSTS=ssh/hosts
+SSH_TEMPLATE=ssh/template.md
+SSH_MAP=ssh/map
+SSH_NAS=nas.example.org
+SSH_DEST=/share/example/ssh
+SSH_GID_HOST=sssd.example.org
+SSH_PASSWORD_FILE=~/example/password
+SSH_ADMIN_GROUP=example-admins
