@@ -31,6 +31,7 @@ CONF
 "/share/data/other" 192.0.2.50(rw)
 /share/data/work 192.0.2.5(rw) 192.0.2.6(ro)
 EXPORTS
+    printf '%s data/%s\n' homes homes other other work work > "$T/share-links"
     echo nas-test > "$T/nas"
     echo sudo-test > "$T/sudo"
     chmod 600 "$T/nas"
@@ -66,7 +67,7 @@ case "${!#}" in
     "cat /etc/lab.hosts") cat "$T/dns" ;;
     "cat /etc/dhcp/dhcpd_eth0.conf"|"cat /custom/dhcpd.conf") cat "$T/dhcpd" ;;
     "cat /etc/exports") cat "$T/exports" ;;
-    "for l in /share/*;"*) [[ ! -e $T/links-fail ]] || exit 1; cat "$T/share-links" 2>/dev/null || true ;;
+    "for l in /share/*;"*) [[ ! -e $T/links-fail ]] || exit 1; cat "$T/share-links" ;;
     "bash -s")
         if [[ -e $T/down || -e $T/denied ]]; then cat >/dev/null; exit 255; fi
         exec bash -s ;;
@@ -1383,12 +1384,14 @@ EXPORTS
 }
 
 @test "NFS 匯出路徑對不到共用資料夾名稱時在預檢停止" {
-    echo '"/share/VOL2/oldname" 192.0.2.50(rw) 192.0.2.5(rw)' > "$T/exports"
-    echo 'homes VOL1/homes' > "$T/share-links"
-    run apply_remove
-    [ "$status" -eq 1 ]
-    [[ $output == *VOL2/oldname*共用資料夾* && $(steps) != *--yes* ]]
-    [ ! -s "$T/log/modules" ]
+    echo '"/share/VOL2/homes" 192.0.2.50(rw) 192.0.2.5(rw)' > "$T/exports"
+    for links in 'homes VOL1/homes' ''; do
+        echo "$links" > "$T/share-links"
+        run apply_remove
+        [ "$status" -eq 1 ]
+        [[ $output == *VOL2/homes*共用資料夾* && $(steps) != *--yes* ]]
+        [ ! -s "$T/log/modules" ]
+    done
 }
 
 @test "查不到 NAS 共用資料夾名稱時在預檢停止" {
