@@ -38,6 +38,8 @@ bash security/vpn-check.sh --config /path/to/vpn-check.conf --hosts host-a,host-
 | `SKIP` | 不檢查的主機，用逗號分隔。會列為例外。用 `--hosts` 指定時仍會檢查 |
 | `ALLOW` | 允許的項目，格式是 `主機,使用者,名稱`，三欄都可以用 `*`，可以寫多行。結果的使用者是 `-` 時就填 `-` |
 
+程式是用名稱比對的，同名的其他程式也會列出，確認後可以加進 `ALLOW`。
+
 允許的項目仍會列在「已允許」，只是不算例外。沒讀到的項目不能設成允許。
 
 ## 看結果
@@ -57,7 +59,7 @@ bash security/vpn-check.sh --config /path/to/vpn-check.conf --hosts host-a,host-
 
 - 網卡與 VPN 預設 port，包含每個容器自己的網路。
 - 執行中的程序，以及誰在使用虛擬網卡。包含 Tailscale、ZeroTier、NetBird、frp、ngrok、Cloudflare Tunnel 等。
-- 反向 SSH。只看指令列，不讀使用者的 SSH 設定檔，也不寫出連到哪裡。背景共用連線看不出來，會列為沒讀到。
+- 反向 SSH。只看指令列，不讀使用者的 SSH 設定檔，也不寫出連到哪裡。背景共用連線或參數太長時看不出來，會列為沒讀到。
 - 系統服務、套件、設定檔、cron。
 - 系統 Docker 和每個人的 Docker，包含已停止的容器。比對容器名稱和映像名稱。
 - 家目錄、常用的程式目錄和本機資料碟。只比對檔名，不讀內容。

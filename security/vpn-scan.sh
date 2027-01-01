@@ -226,14 +226,14 @@ scan_tun() {
 }
 
 reverse_ssh() {
-    local arg flag flags value host=
+    local arg flag flags value host='' reverse='' tunnel='' cleared=''
     shift
     while (( $# )); do
         arg=$1
         shift
-        [[ $arg == -- ]] && return 1
+        [[ $arg == -- ]] && break
         if [[ $arg != -?* ]]; then
-            [[ $host ]] && return 1
+            [[ $host ]] && break
             host=1
             continue
         fi
@@ -242,15 +242,22 @@ reverse_ssh() {
         while [[ $flags ]]; do
             flag=${flags:0:1} flags=${flags:1}
             case $flag in
-                R|w) return 0 ;;
-                [BbcDEeFIiJLlmOopPQSW])
+                [BbcDEeFIiJLlmOopPQRSWw])
                     value=$flags flags=
                     if [[ ! $value ]]; then value=${1:-}; shift; fi
-                    [[ $flag == o && ${value,,} =~ ^[[:space:]]*remoteforward ]] && return 0 ;;
+                    value=${value,,}
+                    case $flag in
+                        R) reverse=1 ;;
+                        w) tunnel=1 ;;
+                        o)
+                            [[ $value =~ ^[[:space:]]*remoteforward ]] && reverse=1
+                            [[ $value =~ ^[[:space:]]*tunnel[[:space:]=]+(yes|true|point-to-point|ethernet) ]] && tunnel=1
+                            [[ $value =~ ^[[:space:]]*clearallforwardings[[:space:]=]+(yes|true) ]] && cleared=1 ;;
+                    esac ;;
             esac
         done
     done
-    return 1
+    [[ $tunnel || ( $reverse && ! $cleared ) ]]
 }
 
 scan_processes() {
@@ -299,12 +306,12 @@ scan_services() {
         return
     fi
     while read -r unit _ _ sub _; do
-        [[ $unit =~ ^($NAMES)(@.*)?\.service$ && $sub == running ]] && emit RUN 服務 root "$unit" 執行中
+        [[ $unit =~ ^($NAMES)(@.*)?\.service$ && $sub == running ]] && emit RUN 服務 root "${unit/#autossh@*/autossh@.service}" 執行中
     done <<< "$units"
     units=$(brief systemctl list-unit-files --type=service --no-legend 2>/dev/null) || { gap 服務 '讀不到服務清單'; return; }
     while read -r unit state _; do
         [[ $unit == openvpn.service ]] && continue
-        [[ $unit =~ ^($NAMES)(@.*)?\.service$ && $state == enabled* ]] && emit INST 服務 root "$unit" 開機會啟動
+        [[ $unit =~ ^($NAMES)(@.*)?\.service$ && $state == enabled* ]] && emit INST 服務 root "${unit/#autossh@*/autossh@.service}" 開機會啟動
     done <<< "$units"
 }
 
