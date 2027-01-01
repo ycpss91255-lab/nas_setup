@@ -1,0 +1,5 @@
+HOSTS_FILE=hosts.list
+ADMIN_USER=admin-a
+PASSWORD_FILE=
+SKIP=
+ALLOW=host-a,user-a,tailscale*
