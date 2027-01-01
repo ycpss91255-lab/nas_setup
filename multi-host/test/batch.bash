@@ -8,6 +8,11 @@ lab_setup() {
 #!/bin/bash
 echo "$HOST $*" >> "$S/runs"
 case "$*" in *check*) cat "$S/check"; exit 0 ;; esac
+if [ -e "$S/child" ]; then
+    (trap '' TERM; exec bash -c 'sleep 3; touch "$S/child.$HOST"') &
+    touch "$S/started.$HOST"
+    wait
+fi
 if [ -e "$S/hang" ]; then
     trap 'echo "$HOST" >> "$S/stopped"; exit 143' TERM
     touch "$S/started.$HOST"
@@ -36,6 +41,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 export HOST="$1"; shift
+[[ "${pw:-}${key:-}${_v:-}" != *right* ]] || echo "$HOST" >> "$S/leaked"
 if [ "$op" = exit ]; then rm -f "$ctl"; exit 0; fi
 if [ "$open" = 1 ]; then
     echo "$HOST $batch" >> "$S/calls"
@@ -79,7 +85,7 @@ if [ ! -e "$S/$HOST.nopw" ]; then
     [ "$pw" = 1 ] || exit 1
     IFS= read -r line || exit 1
     echo "sudo $HOST" >> "$S/tries"
-    [ "$line" = right ] || { echo 'Sorry, try again.' >&2; exit 1; }
+    [ "$line" = right ] && [ ! -e "$S/$HOST.nosudo" ] || { echo 'Sorry, try again.' >&2; exit 1; }
 fi
 [ "$check" = 1 ] && exit 0
 export BY_SUDO=1
@@ -174,6 +180,45 @@ wrong_password() {
     [ ! -s "$S/runs" ]
     [ "$(grep -c '^ssh' "$S/tries")" -eq 1 ]
     [[ "$output" == *沒有再試* ]]
+    [[ "$output" == *"成功 0 台，失敗 0 台，未執行 3 台"* ]]
+    [[ "$output" == *"--host a,b,c"* ]]
+}
+
+rejected_later() {
+    lab_passwords right
+    touch "$S"/{a,b,c}.nokey "$S/b.nosudo"
+    lab_run "$@" --host a,b,c --jobs 1
+    [ "$status" -ne 0 ]
+    [ -e "$S/finished.a" ]; [ ! -e "$S/started.b" ]
+    ! grep -q ' c$' "$S/tries" || false
+    [[ "$output" == *"成功 1 台，失敗 0 台，未執行 2 台"* ]]
+}
+
+rejected_keeps_others() {
+    lab_passwords right
+    touch "$S"/{a,b,c}.nokey "$S/b.nosudo"
+    echo other > "$S/secrets/host-b"
+    lab_run "$@" --host b,a,c --jobs 1
+    [ "$status" -ne 0 ]
+    [ -e "$S/finished.a" ]; [ -e "$S/finished.c" ]; [ ! -e "$S/started.b" ]
+}
+
+no_exported_password() {
+    lab_passwords right
+    touch "$S"/{a,b}.nokey
+    export pw=x key=x _v=x
+    lab_run "$@" --host a,b
+    unset pw key _v
+    [ "$status" -eq 0 ]
+    [ ! -e "$S/leaked" ]
+}
+
+waits_for_children() {
+    touch "$S/child"
+    rm -f "$S/hang"
+    interrupted_run "$@"
+    [ -e "$S/child.a" ]; [ -e "$S/child.b" ]
+    no_leftovers
 }
 
 other_password_continues() {
@@ -188,9 +233,15 @@ other_password_continues() {
 }
 
 interrupted() {
+    touch "$S/hang"
+    interrupted_run "$@"
+    [ "$(sort "$S/stopped" | paste -sd,)" = a,b ]
+    no_leftovers
+}
+
+interrupted_run() {
     local pid rc=0 n
     lab_passwords right
-    touch "$S/hang"
     if [ -n "${LAB_TTY:-}" ]; then script -qec "exec bash /repo/$* --host a,b" /dev/null < /dev/null > "$S/out" 2>&1 3>&- &
     else setsid bash "/repo/$@" --host a,b < /dev/null > "$S/out" 2>&1 3>&- & fi
     pid=$!
@@ -201,8 +252,6 @@ interrupted() {
     wait "$pid" || rc=$?
     cat "$S/out" "$S/runs"
     [ "$rc" -eq 143 ]
-    [ "$(sort "$S/stopped" | paste -sd,)" = a,b ]
-    no_leftovers
 }
 
 same_host_twice() {

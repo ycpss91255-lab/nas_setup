@@ -85,3 +85,14 @@ gpu_lab() {
 @test "gpu 移除:一台失敗,其他繼續,列出重跑指令" { one_fails $GPU_RM; }
 @test "gpu 移除:密碼錯誤只試一台,相同密碼不再試" { wrong_password $GPU_RM; }
 @test "gpu 移除:中斷時停下遠端工作並清掉暫存" { interrupted $GPU_RM; }
+
+@test "gpu 安裝:後面的主機拒絕密碼時,還沒試的不再試" { rejected_later $GPU; }
+@test "gpu 安裝:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $GPU; }
+@test "gpu 安裝:密碼不會匯出到子程序" { no_exported_password $GPU; }
+@test "gpu 安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $GPU; }
+@test "gpu 移除:後面的主機拒絕密碼時,還沒試的不再試" { rejected_later $GPU_RM; }
+@test "gpu 移除:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $GPU_RM; }
+@test "gpu 移除:密碼不會匯出到子程序" { no_exported_password $GPU_RM; }
+@test "gpu 移除:中斷時等遠端子程序結束才清暫存" { waits_for_children $GPU_RM; }
+@test "node 安裝:密碼不會匯出到子程序" { no_exported_password $NODE; }
+@test "node 安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $NODE; }
