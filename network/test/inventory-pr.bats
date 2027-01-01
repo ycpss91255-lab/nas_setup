@@ -1,0 +1,243 @@
+#!/usr/bin/env bats
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T="$(mktemp -d)"
+    export T HOME="$T/home" PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1
+    mkdir -p "$T/bin" "$T/home" "$T/log" "$T/work" "$T/src/dns" "$T/src/network" "$T/src/access"
+    git config --global user.name tester
+    git config --global user.email tester
+    git config --global init.defaultBranch main
+    cat > "$T/src/dns/lab.hosts" <<'EOF'
+192.0.2.1      gate-01.lab.example  jump.lab.example  ip.lab.gate-01
+192.0.2.21     node-01.lab.example  ip.lab.node-01
+192.0.2.45     box-01.lab.example  ip.lab.box-01
+EOF
+    cat > "$T/src/network/README.md" <<'EOF'
+# 網路
+
+| 步驟 | 狀態 |
+|---|---|
+| box-01 | 完成 |
+
+## IP 與名稱
+
+| 名稱(`.lab.example`) | 設備 | MAC | IP | 給 IP 的方式 | 盤點 |
+|---|---|---|---|---|---|
+| gate-01、jump | 跳板 | 02:00:00:00:00:01 | 192.0.2.1 | 固定 | 已確認 |
+| node-01 | nuc | 02:00:00:00:01:01 | 192.0.2.21 | NAS 保留 | 已確認 |
+| box-01 | server | 02:00:00:00:01:45 | 192.0.2.45 | NAS 保留 | 已確認 |
+
+說明文字
+EOF
+    printf '\xef\xbb\xbf主機,允許登入,sudo,備註\r\nnode-01,"管理者, 一般使用者",管理者,\r\nbox-01,管理者,管理者,node-01 的備機\r\n' > "$T/src/access/hosts.csv"
+    git -C "$T/src" init -q
+    git -C "$T/src" add -A
+    git -C "$T/src" commit -qm init
+    git clone -q --bare "$T/src" "$T/origin.git"
+    git clone -q "$T/origin.git" "$T/repo"
+    cp "$T/src/dns/lab.hosts" "$T/live.hosts"
+    cat > "$T/conf" <<EOF
+NAS_SSH=nas-test
+DNS_HOSTS=$T/live.hosts
+DOMAIN=lab.example
+HOSTS_PREFIX=ip.lab
+POOLS=node-*=20-29 *=45-139
+INVENTORY_REPO=$T/repo
+EOF
+    : > "$T/prs"
+    cat > "$T/bin/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$T/log/calls"
+case "$1 $2" in
+    "pr list") [ ! -e "$T/gh-down" ] || exit 1; cat "$T/prs" ;;
+    "pr create")
+        [ ! -e "$T/gh-create-fail" ] || exit 1
+        while [ $# -gt 0 ]; do case "$1" in --head) b="$2" ;; --body-file) cp "$2" "$T/body" ;; esac; shift; done
+        n=$(( $(wc -l < "$T/prs") + 1 ))
+        printf '%s\thttps://example.test/pull/%s\n' "$b" "$n" >> "$T/prs"
+        echo "https://example.test/pull/$n" ;;
+    *) exit 9 ;;
+esac
+EOF
+    cat > "$T/bin/ssh" <<'EOF'
+#!/bin/bash
+echo "ssh $*" >> "$T/log/calls"
+[ ! -e "$T/ssh-down" ] || exit 255
+exec bash -c "${!#}"
+EOF
+    chmod +x "$T/bin/"*
+    before="$(state)"
+}
+
+teardown() { [ -z "${T:-}" ] || rm -rf "$T"; }
+
+state() { echo "$(git -C "$T/repo" rev-parse HEAD) $(git -C "$T/repo" branch --list) $(git -C "$T/origin.git" rev-parse main)"; }
+inv() { bash /repo/network/inventory-pr.sh "$@" --config "$T/conf"; }
+branches() { git -C "$T/origin.git" for-each-ref --format='%(refname:short)' refs/heads/inventory; }
+show() { git -C "$T/origin.git" show "$(branches | tail -n 1):$1"; }
+changed() { git -C "$T/origin.git" diff --shortstat main "$(branches)"; }
+untouched() {
+    [ "$before" = "$(state)" ]
+    [ "$(git -C "$T/repo" worktree list | wc -l)" -eq 1 ]
+}
+merge_pr() {
+    git -C "$T/origin.git" update-ref refs/heads/main "$(git -C "$T/origin.git" rev-parse "$(branches | tail -n 1)")"
+    : > "$T/prs"
+}
+new=(node-05 02:00:00:00:00:05 192.0.2.25)
+dns_line="192.0.2.25     node-05.lab.example  ip.lab.node-05"
+row="| node-05 | 待補 | 02:00:00:00:00:05 | 192.0.2.25 | NAS 保留 |"
+
+@test "inventory-pr:新增主機時開一個 PR 補上 DNS 清單和設備表，不動主分支和工作目錄" {
+    run inv add "${new[@]}"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *https://example.test/pull/1* ]]
+    [ "$(branches | wc -l)" -eq 1 ]
+    [ "$(show dns/lab.hosts | sed -n 3p)" = "$dns_line" ]
+    [[ "$(show network/README.md | sed -n 13p)" == "$row"*加入* ]]
+    [ "$(changed)" = " 2 files changed, 2 insertions(+)" ]
+    grep -q '登入權限表' "$T/body"
+    untouched
+    [ -z "$(git -C "$T/repo" status --porcelain)" ]
+}
+
+@test "inventory-pr:一次多台只開一個 PR，已經在正本的不重複" {
+    run inv add "${new[@]}" node-01 02:00:00:00:01:01 192.0.2.21 zz-09 02:00:00:00:00:99 192.0.2.99
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/prs")" -eq 1 ]
+    [ "$(changed)" = " 2 files changed, 4 insertions(+)" ]
+    [[ "$(show dns/lab.hosts | tail -n 1)" == 192.0.2.99* ]]
+}
+
+@test "inventory-pr:重跑時 PR 還開著或已合併都不再開新的" {
+    inv add "${new[@]}"
+    run inv add "${new[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *https://example.test/pull/1* ]]
+    [ "$(wc -l < "$T/prs")" -eq 1 ]
+    merge_pr
+    run inv add "${new[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不用改* ]]
+    [ "$(branches | wc -l)" -eq 1 ]
+}
+
+@test "inventory-pr:改名時更新三個檔案，其他欄位不變" {
+    run inv rename box-01 server-07
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(show dns/lab.hosts | tail -n 1)" = "192.0.2.45     server-07.lab.example  ip.lab.server-07" ]
+    show network/README.md | grep -Fxq '| server-07 | server | 02:00:00:00:01:45 | 192.0.2.45 | NAS 保留 | 已確認 |'
+    show network/README.md | grep -Fxq '| box-01 | 完成 |'
+    show access/hosts.csv | grep -q $'^server-07,管理者,管理者,node-01 的備機\r$'
+    [ "$(changed)" = " 3 files changed, 3 insertions(+), 3 deletions(-)" ]
+    untouched
+}
+
+@test "inventory-pr:改名保留同一行的其他名稱" {
+    run inv rename gate-01 gate-02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(show dns/lab.hosts | head -n 1)" = "192.0.2.1      gate-02.lab.example  jump.lab.example  ip.lab.gate-02" ]
+    show network/README.md | grep -q '^| gate-02、jump | 跳板 |'
+}
+
+@test "inventory-pr:移除主機時三個檔案各少一行，名稱相近的不受影響" {
+    run inv remove node-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(changed)" = " 3 files changed, 3 deletions(-)" ]
+    [[ "$(show dns/lab.hosts)" != *node-01* ]]
+    show access/hosts.csv | grep -q '^box-01,.*node-01 的備機'
+    merge_pr
+    run inv remove node-01
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不用改* ]]
+}
+
+@test "inventory-pr:私有 repo 有未提交的改動時不動它，列出缺的行" {
+    echo draft >> "$T/repo/network/README.md"
+    sum="$(sha256sum "$T/repo/network/README.md")"
+    run inv add "${new[@]}"
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$dns_line"* && "$output" == *"$row"* ]]
+    [ "$sum" = "$(sha256sum "$T/repo/network/README.md")" ]
+    untouched
+    [ -z "$(branches)" ]
+}
+
+@test "inventory-pr:沒設定私有 repo 位置時列出缺的行" {
+    sed -i '/^INVENTORY_REPO=/d' "$T/conf"
+    run inv add "${new[@]}"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *INVENTORY_REPO* && "$output" == *"$dns_line"* && "$output" == *"$row"* ]]
+    run inv remove node-01
+    [ "$status" -eq 3 ]
+    [[ "$output" == *node-01* ]]
+    run inv rename node-01 node-03
+    [ "$status" -eq 3 ]
+    [[ "$output" == *node-01*node-03* ]]
+    [ ! -e "$T/log/calls" ]
+}
+
+@test "inventory-pr:正本的內容和要寫的不同、IP 已給別台或新名稱已存在時停下" {
+    for a in "add node-01 02:00:00:00:01:01 192.0.2.29" "add node-01 02:00:00:00:01:09 192.0.2.21" \
+             "add node-05 02:00:00:00:00:05 192.0.2.45" "rename node-01 box-01" "remove gate-01"; do
+        run inv $a
+        echo "$a: $output"
+        [ "$status" -eq 3 ]
+        [[ "$output" == *手動* ]]
+    done
+    [ -z "$(branches)" ]
+    untouched
+}
+
+@test "inventory-pr:查不到 PR 清單、開 PR 失敗或讀不到遠端時列出缺的行，不留下分支" {
+    touch "$T/gh-down"
+    run inv add "${new[@]}"
+    [ "$status" -eq 3 ]
+    rm "$T/gh-down"; touch "$T/gh-create-fail"
+    run inv add "${new[@]}"
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$row"* ]]
+    [ -z "$(branches)" ]
+    untouched
+    git -C "$T/repo" remote set-url origin "$T/missing.git"
+    run inv add "${new[@]}"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$row"* ]]
+}
+
+@test "inventory-pr:check 比對 NAS 使用中的 DNS 和正本，忽略順序、空白和註解" {
+    { echo '# note'; sort -r "$T/live.hosts" | sed 's/  */ /g'; } > "$T/x"; mv "$T/x" "$T/live.hosts"
+    run inv check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    echo '192.0.2.25 node-05.lab.example ip.lab.node-05' >> "$T/live.hosts"
+    sed -i '/box-01/d' "$T/live.hosts"
+    run inv check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -q '只有 NAS 有.*192.0.2.25 .*node-05' <<< "$output"
+    grep -q '只有正本有.*192.0.2.45 .*box-01' <<< "$output"
+    touch "$T/ssh-down"
+    run inv check
+    [ "$status" -eq 3 ]
+    [ -z "$(branches)" ]
+}
+
+@test "inventory-pr:參數不對時不做事" {
+    for a in "" "add node-05" "add node-05 bad 192.0.2.25" "add Node 02:00:00:00:00:05 192.0.2.25" \
+             "add node-05 02:00:00:00:00:05 192.0.2.999" "rename node-01" "remove" "other x"; do
+        run inv $a
+        echo "$a: $output"
+        [ "$status" -ne 0 ]
+        [ "$status" -ne 127 ]
+    done
+    [ ! -e "$T/log/calls" ]
+}

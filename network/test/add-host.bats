@@ -1498,3 +1498,40 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"反查 192.0.2.45 得到「box-01.lab.example.」"* ]]
 }
+
+inventory_repo() {
+    git config --global user.name tester; git config --global user.email tester; git config --global init.defaultBranch main
+    mkdir -p "$T/inv/dns" "$T/inv/network" "$T/inv/access"
+    cp "$T/nas/lab.hosts" "$T/inv/dns/lab.hosts"
+    printf '| 名稱 | 設備 | MAC | IP | 給 IP 的方式 | 盤點 |\n|---|---|---|---|---|---|\n| gw | 路由器 | | 192.0.2.1 | 固定 | |\n' > "$T/inv/network/README.md"
+    echo 主機,允許登入 > "$T/inv/access/hosts.csv"
+    git -C "$T/inv" init -q; git -C "$T/inv" add -A; git -C "$T/inv" commit -qm init
+    git clone -q --bare "$T/inv" "$T/inv.git"; git clone -q "$T/inv.git" "$T/private"
+    echo "INVENTORY_REPO=$T/private" >> "$T/add-host.conf"
+    printf '#!/bin/bash\necho "gh $*" >> "$T/log/calls"\n[ "$2" != create ] || echo https://example.test/pull/1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+}
+
+@test "add-host:一次加多台後，私有 repo 只開一個 PR 補上全部主機" {
+    inventory_repo
+    run ah add box-02 02:00:00:00:00:01 box-03 02:00:00:00:00:02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *https://example.test/pull/1* ]]
+    [ "$(grep -c '^gh pr create' "$T/log/calls")" -eq 1 ]
+    b="$(git -C "$T/inv.git" for-each-ref --format='%(refname:short)' refs/heads/inventory)"
+    [ "$(git -C "$T/inv.git" show "$b:dns/lab.hosts" | grep -c 'box-0[23]')" -eq 2 ]
+    [ "$(git -C "$T/inv.git" show "$b:network/README.md" | grep -c '^| box-0[23] |')" -eq 2 ]
+}
+
+@test "add-host:私有 repo 沒設定或有未提交的改動時仍算完成，列出缺的行" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"| box-02 | 待補 | 02:00:00:00:00:01 | 192.0.2.47 |"* ]]
+    inventory_repo
+    echo draft >> "$T/private/network/README.md"
+    run ah remove box-02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *正本*box-02* ]]
+    ! grep -q '^gh pr create' "$T/log/calls" || false
+}
