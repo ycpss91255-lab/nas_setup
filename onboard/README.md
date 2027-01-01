@@ -15,6 +15,7 @@
   - [驗證](#驗證)
   - [移除舊的本機帳號](#移除舊的本機帳號)
   - [上線紀錄](#上線紀錄)
+- [使用者設定 SSH key](#使用者設定-ssh-key)
 - [參考](#參考)
   - [步驟與腳本](#步驟與腳本)
   - [參數](#參數)
@@ -133,7 +134,7 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 
 ### 主機設定與續跑
 
-[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式，每台只問一次 sudo。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `folders` 前重新取得位址。換位址或改 UID 造成斷線時，管理端用管理帳號金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。
+[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式，每台只問一次 sudo。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `folders` 前重新取得位址。換位址或改 UID 造成斷線時，管理端用管理帳號金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。查不到暫時服務的狀態時會保留目標機器的 `/tmp/onboard.*` 並印出路徑，確認服務結束後請手動刪除。
 
 - 查不到租約時從主控台核對位址與網卡，再用 `--current-ip` 指定。換址失敗可能讓主機失去 IPv4，從主控台檢查 DHCP 和服務紀錄。
 - 單台可從失敗的步驟接續。多台用 `new-host.sh` 最後印出的整批指令，避免未處理的主機漏掉前置步驟。從 `admin` 之後開始一律用管理帳號。
@@ -302,6 +303,34 @@ sudo visudo -c
 
 公開 issue 只記類別、完成項目、驗證摘要與待辦。私有清單核對 DHCP、DNS，記下設定例外、備份位置、帳號搬移與刪除同意、驗證和稽核結果。敏感細節留在管理端。
 
+## 使用者設定 SSH key
+
+在自己的 Linux 或 macOS 電腦上，從專案根目錄執行 `onboard/user-ssh-key.sh`。把範例中的 `user-a` 換成你的登入帳號，`--guide` 指向 NAS 上的 `lab-info/ssh/<代號>/README.md`。腳本會依表格的「完整名稱」欄逐台安裝公鑰，並讓你用第一欄的短名稱連線。
+
+已有金鑰時，`--key` 填私鑰路徑，腳本只會傳送對應的 `.pub` 公鑰。
+
+```bash
+bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
+```
+
+要建立新的金鑰，改用 `--new`，依照 `ssh-keygen` 提示設定通關密語。
+
+```bash
+bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --new ~/.ssh/key-a
+```
+
+省略 `--key` 和 `--new` 可用編號選擇金鑰或建立新的。加上 `--yes` 可略過操作確認，這時必須指定金鑰路徑，SSH 仍可能詢問登入密碼。
+
+重跑 `setup` 會跳過已能用金鑰登入的主機，不會重複加入相同的公鑰。每次都會重寫 `~/.ssh/config.d/lab-hosts.conf`，並確保 `~/.ssh/config` 第一行載入 `config.d/*.conf`。若有主機失敗，腳本會繼續處理其他主機，最後以結束碼 3 結束。排除問題後可重跑原指令。
+
+要移除公鑰，請使用相同的主機清單和金鑰路徑。
+
+```bash
+bash onboard/user-ssh-key.sh remove --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
+```
+
+`remove` 只刪除遠端 `authorized_keys` 中與公鑰完全相同的行。即使部分主機失敗，也會刪除本機的 `lab-hosts.conf`，保留 `Include` 行和本機金鑰。
+
 ## 參考
 
 ### 步驟與腳本
@@ -379,7 +408,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |
 | `--one-session` | 使用[單一 SSH 連線模式](#主機設定與續跑) |
 | `--connect-ip`、`--host-key-alias` | `--one-session` 時從主機現在的 IP 連線，主機金鑰用保留 IP 那個名稱的別名 |
-| `--renew-to`、`--renew-mac`、`--renew-wait` | `--one-session` 時，在 `folders` 之前讓這個 MAC 的網卡重新取得 IP、等它換到保留的 IP(NetworkManager 用 `nmcli connection up`,systemd-networkd 用 `networkctl reconfigure`:`renew` 只續原本的租約,NAS 的 DHCP 不會回應，換不到保留的 IP),換好後重新啟動執行中的 sssd;網卡不是 DHCP 或連線的 IP 不在那張網卡上時，一開始就停下 |
+| `--renew-to`、`--renew-mac`、`--renew-wait` | `--one-session` 時，在 `folders` 之前讓這個 MAC 的網卡重新取得 IP、等它換到保留的 IP(NetworkManager 用 `nmcli connection up`,systemd-networkd 用 `networkctl reconfigure`:`renew` 只續原本的租約,NAS 的 DHCP 不會回應，換不到保留的 IP),換好後重新啟動執行中的 sssd;網卡不是 DHCP、連線的 IP 不在那張網卡上或 systemd 沒有 `networkctl reconfigure`(例如 Ubuntu 18.04)時，一開始就停下 |
 | `--stop-without-docker` | `--one-session` 時,在第一個需要 docker 的步驟前檢查。預設在 `rootless` 前檢查,若跳過 `rootless` 或設為 `CLASS_<類別>_ROOTLESS=no`,則在執行 `monitor` 前檢查。主機沒有 docker 就停下,結束碼 3,並提示從該步驟續跑。 |
 
 ### 設定檔

@@ -16,6 +16,8 @@
 #
 # 在目標機器上直接執行:
 #   sudo bash fix-local-uid.sh here    # 改這一台
+#   sudo bash fix-local-uid.sh bind-mounts [--merge-to-ldap LIST]
+#                                     # 唯讀,每行列出一個受影響的來源
 #   bash fix-local-uid.sh check        # 唯讀,只列出撞號的帳號
 #
 # 每個要改的帳號會:
@@ -32,6 +34,11 @@
 #     讀到的 docker data-root 與 k3s data-dir
 #   - 程序:cgroup 屬於 docker、K3s 等系統容器的程序不結束(使用者自己跑的 rootless
 #     容器在 user.slice 底下,仍算他的程式)
+# docker bind mount 的來源不會自動略過,改號或併入 LDAP 可能讓容器看到錯的擁有者。
+# 動手前列出受影響的來源(含停止的容器),另外確認。沒有 docker 指令就不檢查。
+# 只查系統的 docker,不含 rootless docker、K3s hostPath;來源是 / 的不列。
+# 查不到時,here 也要確認,從自己的電腦執行會跳過那台,bind-mounts 會回報錯誤。
+# 非互動執行要事先加 --allow-bind-mounts 才能同意,--yes 不算同意。
 # 之後新增的本機帳號也從新編號開始、不加入群組 100:
 #   /etc/login.defs   UID_MIN、GID_MIN(useradd 用)
 #   /etc/adduser.conf FIRST_UID、FIRST_GID、USERS_GID=-1(adduser 用)
@@ -53,7 +60,8 @@
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。預設執行時詢問
 #   --uid N                第一個新編號,預設 5000;要改多個帳號時依序找下一個沒用過的
 #   --merge-to-ldap LIST   要併入 LDAP 的同名本機帳號,逗號分隔(見上面「併入 LDAP」)
-#   --yes                  跳過最後的確認
+#   --yes                  跳過一般確認(here 遇到 bind mount 需要確認時停止)
+#   --allow-bind-mounts    同意修改 bind mount 來源裡的檔案
 #   -h, --help             顯示這份說明
 #
 # 範例:
@@ -65,7 +73,7 @@ set -euo pipefail
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_HOSTS=""          # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_UID=5000          # --uid,改號從這個編號開始
-CFG_YES=0             # 1 = 所有確認自動回答 y
+CFG_YES=0             # 1 = 同 --yes
 CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd,/var/lib/rancher,/var/lib/kubelet"  # 掃描全機檔案時略過的目錄,逗號分隔
 # =========================================================================
 
@@ -85,11 +93,12 @@ done
 unset _sd _d
 
 ASSUME_YES=0
+ALLOW_BIND_MOUNTS=0
 FAILED=0
 ARG_HOSTS=()
 MERGE=()
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_PLAN=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_PLAN=(); T_BINDS=()
 SO=()
 REASON=""
 
@@ -98,7 +107,7 @@ warn() { echo "警告:$*" >&2; }
 log()  { echo "==> $*"; }
 usage() { sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'; exit "${1:-1}"; }
 
-[ -t 1 ] && printf '\e[?1004l'
+[ "${1:-}" != bind-mounts ] && [ -t 1 ] && printf '\e[?1004l'
 flush_stdin() {
     [ -t 0 ] || return 0
     local _t; while read -r -t 0.05 -n 4096 _t 2>/dev/null; do :; done; return 0
@@ -240,6 +249,74 @@ skipped_dir() {
         case "${1%/}/" in "$d"/*) return 0 ;; esac
     done
     return 1
+}
+
+bind_sources() {
+    command -v docker >/dev/null || return 0
+    docker ps -aq | xargs -r docker inspect --type container \
+        --format '{{range .Mounts}}{{if eq .Type "bind"}}{{println .Source}}{{end}}{{end}}' \
+        | sed '/^$/d' | LC_ALL=C sort -u
+}
+
+affected_binds() {
+    local sources src real hit x m u uid gid owner tests=() pr=() all=() locals=() roots=() SKIP_DIRS=("${SKIP_DIRS[@]}")
+    while IFS= read -r x; do
+        IFS=: read -r m u uid gid hit < "$STATE_DIR/$x" || true
+        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        tests+=(${tests[0]+-o} -uid "$uid")
+        if [ "$m" = merge ] && [ "${hit##*:}" = "$u" ] && [[ "$gid" =~ ^[0-9]+$ ]]; then tests+=(-o -gid "$gid"); fi
+    done < <(pending_names)
+    [ ${#plan[@]} -gt 0 ] || [ ${#mplan[@]} -gt 0 ] || [ ${#tests[@]} -gt 0 ] || return 0
+    sources="$(bind_sources)" || return 1
+    [ -n "$sources" ] || return 0
+    complete_skip_dirs
+    for x in "${SKIP_DIRS[@]}"; do pr+=(-path "$x" -prune -o); done
+    mapfile -t all < <(findmnt -rn -o TARGET | awk '{print $1}')
+    mapfile -t locals < <(local_mounts)
+    [ ${#all[@]} -gt 0 ] || return 1
+    for x in "${plan[@]}"; do
+        read -r _ uid _ <<< "$x"
+        tests+=(${tests[0]+-o} -uid "$uid")
+    done
+    for x in "${mplan[@]}"; do
+        IFS=: read -r u uid gid _ <<< "$x"
+        tests+=(${tests[0]+-o} -uid "$uid")
+        if awk -F: -v u="$u" -v g="$gid" '
+            FILENAME=="/etc/group" && $3==g {
+                if ($1!=u || ($4!="" && $4!=u)) exit 1
+                own=1
+            }
+            FILENAME=="/etc/passwd" && $4==g && $1!=u {exit 1}
+            END {if (!own) exit 1}' /etc/group /etc/passwd; then
+            tests+=(-o -gid "$gid")
+        fi
+    done
+    while IFS= read -r src; do
+        [ "$src" != / ] && [ -e "$src" ] || continue
+        real="$(readlink -f "$src")"
+        ! skipped_dir "$real" || continue
+        owner=""; roots=()
+        for m in "${all[@]}"; do
+            case "$real/" in "${m%/}/"*) [ ${#m} -lt ${#owner} ] || owner="$m" ;; esac
+        done
+        for m in "${locals[@]}"; do
+            [ "$m" != "$owner" ] || roots+=("$real")
+            case "$m" in "$real"/*) roots+=("$m") ;; esac
+        done
+        [ ${#roots[@]} -gt 0 ] || continue
+        hit="$(find "${roots[@]}" -xdev -ignore_readdir_race "${pr[@]}" \( "${tests[@]}" \) -print -quit)" || return 1
+        [ -z "$hit" ] || printf '%s\n' "$src"
+    done <<< "$sources"
+}
+
+confirm_binds() {
+    local a
+    [ "$ALLOW_BIND_MOUNTS" -eq 0 ] || return 0
+    if [ ! -t 0 ] || { [ "$1" = here ] && [ "$ASSUME_YES" -eq 1 ]; }; then
+        die "沒有修改任何東西。確認可以改之後,單獨執行 fix-local-uid.sh 並加 --allow-bind-mounts;由 onboard.sh 或 install-all.sh 呼叫時,做完再重跑原本的步驟"
+    fi
+    read -rp "容器裡可能會看到錯的擁有者,確定繼續?[y/N] " a && [[ "$a" =~ ^[Yy]$ ]] \
+        || die "已中止,沒有修改任何東西"
 }
 
 owned_files() {
@@ -426,11 +503,11 @@ resume_pending() {
 }
 
 here_tool() {
-    [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
+    [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF $1"
     local me="${SUDO_USER:-}" u uid new next="$NEW_UID_START" members x line
     local plan=() mplan=()
     local -A merged=()
-    resume_pending
+    local binds
     if [ ${#MERGE[@]} -gt 0 ]; then
         while IFS= read -r line; do
             case "$line" in
@@ -440,19 +517,34 @@ here_tool() {
         done < <(merge_check "${MERGE[@]}")
         for x in "${mplan[@]}"; do
             u="${x%%:*}"
+            merged["$u"]=1
+            [ "$1" != bind-mounts ] || continue
             [ "${u,,}" != "${me,,}" ] || die "$u 就是現在執行這支腳本的帳號,不能併入自己。請用另一個有 sudo 的帳號執行"
             who | awk '{print $1}' | grep -qx "$u" && warn "$u 目前有登入,會被強制登出"
-            merged["$u"]=1
         done
     fi
     while read -r u uid; do
         [ -n "$u" ] || continue
         [ -z "${merged[$u]:-}" ] || continue
+        if [ "$1" = bind-mounts ]; then plan+=("$u $uid"); continue; fi
         [ "$u" = "$me" ] && die "$u 就是現在執行這支腳本的帳號,不能替自己改號。請用另一個有 sudo 的帳號(例如有 sudo 的 LDAP 帳號)執行"
         who | awk '{print $1}' | grep -qx "$u" && warn "$u 目前有登入,會被強制登出"
         new="$(next_free_uid "$next")"; next=$((new+1))
         plan+=("$u $uid $new")
     done < <(conflict_users)
+    if ! binds="$(affected_binds)"; then
+        [ "$1" != bind-mounts ] || die "查不到受影響的 bind mount 來源"
+        warn "查不到受影響的 bind mount 來源"
+        confirm_binds here
+    elif [ "$1" = bind-mounts ]; then
+        [ -z "$binds" ] || printf '%s\n' "$binds"
+        return 0
+    elif [ -n "$binds" ]; then
+        warn "以下 bind mount 來源裡的檔案會改擁有者或群組:"
+        printf '%s\n' "$binds" >&2
+        confirm_binds here
+    fi
+    resume_pending
     members="$(gid100_members)"
     local pgu; pgu="$(primary_gid_users)"
     if [ ${#plan[@]} -eq 0 ] && [ ${#mplan[@]} -eq 0 ] && [ -z "$members" ] && [ -z "$pgu" ]; then
@@ -588,14 +680,18 @@ precheck() {
     for x in $c; do
         [ "${x%%(*}" = "$me" ] && { REASON="登入用的 ${me} 自己就要改號;請改用另一個有 sudo 的帳號"; return 1; }
     done
+    if [ -n "$c$mg$pend" ]; then
+        T_BINDS[i]="$(remote_script "$i" bind-mounts)" || { REASON="查不到受影響的 bind mount 來源"; return 1; }
+    fi
     T_PLAN[i]="${pend:+繼續上次沒做完的:${pend} }併入 LDAP:${mg:-無}  改號:${c:-無}  移出群組 ${NAS_GID}:${m:-無}  主要群組改掉:${p:-無}  新帳號設定:$([ -n "$n" ] && echo 要改 || echo 已設好)"
+    T_PLAN[i]+="${T_BINDS[i]:+  受影響的 bind mount 來源:${T_BINDS[i]}}"
 }
 
-run_on() {
+remote_script() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/fix-uid.XXXXXX')" || return 1
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
-    cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here --uid ${NEW_UID_START}"
+    cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") $2 --uid ${NEW_UID_START}"
     [ ${#MERGE[@]} -eq 0 ] || cmd+=" --merge-to-ldap $(IFS=','; printf '%q' "${MERGE[*]}")"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?
@@ -604,6 +700,12 @@ run_on() {
     fi
     r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
     return "$rc"
+}
+
+run_on() {
+    local cmd=here
+    if [ "$ALLOW_BIND_MOUNTS" -eq 1 ] || [ -n "${T_BINDS[$1]:-}" ]; then cmd+=" --allow-bind-mounts"; fi
+    remote_script "$1" "$cmd"
 }
 
 remote_main() {
@@ -638,7 +740,11 @@ remote_main() {
         die "沒有可以修改的機器,沒有修改任何東西"
     fi
 
-    for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
+    local binds=""
+    for i in "${ok[@]}"; do
+        names+=("${T_SHOW[$i]}")
+        [ -z "${T_BINDS[$i]:-}" ] || binds+=" 受影響的 bind mount 來源(${T_SHOW[$i]}):${T_BINDS[$i]}"$'\n'
+    done
     cat <<EOF
 
 ================ 摘要 ================
@@ -650,8 +756,9 @@ remote_main() {
            (/etc/login.defs、/etc/adduser.conf,原檔備份 .bak-fix-local-uid)
  不會動   :帳號名稱、密碼、sudo 權限
 $([ ${#MERGE[@]} -eq 0 ] || echo " 併入 LDAP:${MERGE[*]}(強制登出、userdel 保留家目錄、檔案改成 LDAP 的 uid/gid)")
-======================================
+${binds}======================================
 EOF
+    [ -z "$binds" ] || confirm_binds remote
     if [ "$ASSUME_YES" -eq 0 ]; then
         local a; read -rp "確定修改?[y/N] " a
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
@@ -673,25 +780,26 @@ main() {
     case "$cmd" in
         -h|--help|help) usage 0 ;;
         check)          check_tool; return ;;
-        here)           shift ;;
+        here|bind-mounts) shift ;;
     esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --host)  IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
             --uid)   NEW_UID_START="${2:?}"; shift 2 ;;
             --merge-to-ldap) IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
+            --allow-bind-mounts) ALLOW_BIND_MOUNTS=1; shift ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    if [ "$cmd" != "here" ]; then
+    [ "$CFG_YES" != "1" ] || ASSUME_YES=1
+    if [ "$cmd" != here ] && [ "$cmd" != bind-mounts ]; then
         if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
-        [ "$CFG_YES" != "1" ] || ASSUME_YES=1
     fi
     for x in "${MERGE[@]}"; do valid_name "$x" || die "--merge-to-ldap 名稱不正確:$x"; done
     [[ "$NEW_UID_START" =~ ^[0-9]+$ ]] && [ "$NEW_UID_START" -gt "$CONFLICT_MAX" ] && [ "$NEW_UID_START" -lt 60000 ] \
         || die "--uid 要介於 $((CONFLICT_MAX+1)) 和 59999 之間"
-    if [ "$cmd" = "here" ]; then here_tool; else remote_main; fi
+    if [ "$cmd" = here ] || [ "$cmd" = bind-mounts ]; then here_tool "$cmd"; else remote_main; fi
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
