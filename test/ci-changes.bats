@@ -165,7 +165,6 @@ rollup() {
 
 @test "syslog-watch、login-watch 由 services 執行，不進 harness" {
     for name in syslog-watch login-watch; do
-        [ -d "/repo/$name" ] || continue
         grep -F -- "-path ./$name " /repo/test/run.sh
     done
 }
