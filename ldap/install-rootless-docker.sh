@@ -542,8 +542,11 @@ linger_boot_main() {
             fi
             left+=("$name")
             lock_linger || continue
-            tries[$name]=$((${tries[$name]:-0} + 1))
-            [ ! -e "$f" ] || grep -qxF "$name" "$NO_LINGER" 2>/dev/null || loginctl enable-linger "$name" 8>&- || true
+            ! systemctl is-active --quiet sssd || tries[$name]=$((${tries[$name]:-0} + 1))
+            if [ -e "$f" ] && ! grep -qxF "$name" "$NO_LINGER" 2>/dev/null; then
+                loginctl enable-linger "$name" 8>&- || true
+                systemctl start --no-block "user@${uid}.service" 8>&- || true
+            fi
             exec 8>&-
         done
         [ ${#left[@]} -gt 0 ] || return 0

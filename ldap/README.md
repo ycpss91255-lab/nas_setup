@@ -911,7 +911,7 @@ sudo bash install-rootless-docker.sh remove
     | 連不到 NAS，也沒有快取 | systemd 查不到帳號就放棄，NAS 恢復後也不會再試 | 由下面的服務補啟動 |
     | sssd 沒起來 | `user@<uid>` 變成 failed，sssd 恢復後要等本人登入 | 由下面的服務補啟動 |
 
-    `here` 會裝 `lab-rootless-linger.service`：開機後每 60 秒檢查開了 linger 的 rootless 帳號，沒在跑的就補啟動，全部在跑就結束，最多試一天。查得到帳號卻起不來的（例如 PAM 拒絕）試 5 次就放棄。本機帳號不處理。這段期間要停某個帳號的服務用 `linger --user NAME --off`，只用 `systemctl stop user@<uid>` 會再被拉起來。升級時重跑 `here` 只啟用、不立刻執行，下次開機才生效。
+    `here` 會裝 `lab-rootless-linger.service`：開機後每 60 秒檢查開了 linger 的 rootless 帳號，沒在跑的就補啟動，全部在跑就結束，最多試一天。查得到帳號卻起不來的（例如 PAM 拒絕）試 5 次就放棄，sssd 沒在跑時不計次。本機帳號不處理。這段期間要停某個帳號的服務用 `linger --user NAME --off`，只用 `systemctl stop user@<uid>` 會再被拉起來。升級時重跑 `here` 只啟用、不立刻執行，下次開機才生效。
 - 沒開 linger:最後一個 session 結束時 user manager 停止,`/run/user/<uid>` 刪除,容器跟著停(#65 實測)。
 
 ## 限制
