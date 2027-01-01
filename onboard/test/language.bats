@@ -305,6 +305,20 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
     [ ! -e "$H/桌面" ]
 }
 
+@test "language:check 只算實際存在的中文目錄，不改使用者設定檔" {
+    linked 'LANG=en_US.UTF-8'; zh_dirs
+    cp "$H/.config/user-dirs.dirs" "$T/conf"
+    rmdir "$H/桌面" "$H/模本"
+    run l check
+    [ "$status" -eq 0 ]
+    [[ "${lines[-1]}" == *"還有 1 位使用者"* ]]
+    rmdir "$H/文件"
+    run l check
+    [ "$status" -eq 0 ]
+    [[ "${lines[-1]}" == *"沒有中文系統目錄" ]]
+    cmp "$H/.config/user-dirs.dirs" "$T/conf"
+}
+
 @test "language:user-dirs.dirs 是連結或同一項有多行時不改" {
     linked 'LANG=en_US.UTF-8'; zh_dirs
     echo 'XDG_DESKTOP_DIR="$HOME/other"' >> "$H/.config/user-dirs.dirs"
