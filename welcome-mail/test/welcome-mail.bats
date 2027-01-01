@@ -5,12 +5,13 @@ setup() {
     export SSH="$BATS_TEST_TMPDIR/ssh"
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$2" > "$BATS_TEST_TMPDIR/cmd"' 'cat > "$BATS_TEST_TMPDIR/stdin"' > "$SSH"
     chmod +x "$SSH"
-    unset MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER
+    unset SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER
     bind_user="b$RANDOM"
     args=(--nas "$target" --syslog-host "s$RANDOM" --ldap-base "dc=d$RANDOM"
-          --ldap-uri "ldaps://l$RANDOM" --nas-url "https://$target"
+          --ldap-uri "ldaps://l$RANDOM"
           --ldap-ca-file /vault/ca.pem --ldap-password-file /vault/reader
-          --ldap-bind-user "$bind_user")
+          --ldap-bind-user "$bind_user" --share-user "u$RANDOM"
+          --share-password-file /share/ca/share-pw --share-path "/New Members")
     pw=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
     sender=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender
 }
@@ -24,7 +25,7 @@ setup() {
     [[ "$cmd" == *"docker compose up -d --build"* ]]
     [[ "$cmd" != *"mail.env"* ]]
     list=$(tar -tf "$BATS_TEST_TMPDIR/stdin")
-    for file in welcome.py template.txt Dockerfile compose.yaml .env; do
+    for file in welcome.py share_link.py template.txt Dockerfile compose.yaml .env; do
         grep -qx "$file" <<< "$list"
     done
     env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
@@ -54,6 +55,7 @@ setup() {
     [[ "$cmd" == *"docker exec welcome-mail"*"load_state"*"/state/notified.json"* ]]
     [[ "$cmd" == *"test ! -e state/fault"* ]]
     [[ "$cmd" == *"test ! -e state/fault-mail"* ]]
+    [[ "$cmd" == *"test ! -e state/fault-login"* ]]
 }
 
 @test "check 在狀態目錄唯讀時失敗" {
@@ -61,6 +63,7 @@ setup() {
     state="$root/share/Container/welcome-mail/state"
     mkdir -p "$root/bin" "$root/app" "$state"
     cp "$BATS_TEST_DIRNAME/../welcome.py" "$root/app/"
+    cp "$BATS_TEST_DIRNAME/../../radius/share_link.py" "$root/app/"
     echo '{}' > "$state/notified.json"
     run bash "$script" check --nas "$target"
     [ "$status" -eq 0 ]
@@ -99,7 +102,7 @@ EOF
     echo keep > "$dir/state/own.txt"
     touch "$dir/state/"{notified.json,notified.tmp,fault,fault-mail}
     before=$(cd "$root/share" && find . | sort)
-    touch "$dir/"{welcome.py,template.txt,Dockerfile,compose.yaml,.env}
+    touch "$dir/"{welcome.py,share_link.py,template.txt,Dockerfile,compose.yaml,.env}
     run bash "$script" remove --nas "$target"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
@@ -110,7 +113,7 @@ EOF
     PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
     [ "$(cd "$root/share" && find . | sort)" == "$before" ]
     rm "$dir/own.txt" "$dir/state/"{own.txt,notified.json,notified.tmp,fault,fault-mail}
-    touch "$dir/"{welcome.py,template.txt,Dockerfile,compose.yaml,.env}
+    touch "$dir/"{welcome.py,share_link.py,template.txt,Dockerfile,compose.yaml,.env}
     PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
     [ ! -e "$root/share/Container/welcome-mail" ]
 }
@@ -143,6 +146,8 @@ EOF
     [ "$status" -eq 2 ]
     run bash "$script" install "${args[@]}" --unknown
     [ "$status" -eq 2 ]
+    run bash "$script" install "${args[@]}" --nas-url "https://$target"
+    [ "$status" -eq 2 ]
     run bash "$script" check --nas
     [ "$status" -eq 2 ]
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
@@ -168,19 +173,24 @@ EOF
     printf '#!/bin/sh\n' > "$root/bin/docker"
     chmod +x "$root/bin/docker"
     touch "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/ca.pem" "$root/share/ca/reader"
-    args[11]=/share/ca/ca.pem
-    args[13]=/share/ca/reader
+    touch "$root/share/ca/share-pw"
+    chmod 600 "$root/share/ca/share-pw"
+    args[9]=/share/ca/ca.pem
+    args[11]=/share/ca/reader
     run bash "$script" install "${args[@]}"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
-    for file in mail-app-pw mail-sender; do
-        chmod 600 "$vault/mail-app-pw" "$vault/mail-sender"
+    for file in "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/share-pw"; do
+        chmod 600 "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/share-pw"
         run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
         [ "$status" -eq 0 ]
-        chmod 644 "$vault/$file"
+        chmod 644 "$file"
         run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
         [ "$status" -ne 0 ]
     done
+    rm "$root/share/ca/share-pw"
+    run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
+    [ "$status" -ne 0 ]
 }
 
 @test "send 在容器內對指定帳號寄信並去除重複" {
@@ -234,7 +244,7 @@ EOF
 
 @test "install 拒絕不合法的查詢帳號" {
     for bad in "a;id" '$(id)' "-x" "a b" "a,ou=x" "a=b"; do
-        args[15]=$bad
+        args[13]=$bad
         run bash "$script" install "${args[@]}"
         [ "$status" -ne 0 ]
         [[ "$output" == *"Invalid --ldap-bind-user"* ]]
@@ -253,9 +263,11 @@ echo "\$DOCKER_CONFIG" >> "$BATS_TEST_TMPDIR/config"
 EOF2
     chmod +x "$root/bin/docker"
     touch "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/ca.pem" "$root/share/ca/reader"
+    touch "$root/share/ca/share-pw"
+    chmod 600 "$root/share/ca/share-pw"
     chmod 600 "$vault/mail-app-pw" "$vault/mail-sender"
-    args[11]=/share/ca/ca.pem
-    args[13]=/share/ca/reader
+    args[9]=/share/ca/ca.pem
+    args[11]=/share/ca/reader
     run bash "$script" install "${args[@]}"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
@@ -263,4 +275,42 @@ EOF2
     [ "$status" -eq 0 ]
     [ "$(wc -l < "$BATS_TEST_TMPDIR/config")" -eq 1 ]
     while read -r d; do [ ! -e "$d" ]; done < "$BATS_TEST_TMPDIR/config"
+}
+
+@test "install 上傳共用模組並寫入分享設定" {
+    run bash "$script" install "${args[@]}"
+    [ "$status" -eq 0 ]
+    tar -xOf "$BATS_TEST_TMPDIR/stdin" share_link.py | cmp - "$BATS_TEST_DIRNAME/../../radius/share_link.py"
+    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
+    grep -Fxq "SHARE_USER='${args[15]}'" <<< "$env_file"
+    grep -Fxq "SHARE_PASSWORD_FILE='${args[17]}'" <<< "$env_file"
+    grep -Fxq "SHARE_PATH='${args[19]}'" <<< "$env_file"
+}
+
+@test "install 拒絕不合法的分享帳號與相對路徑" {
+    for bad in "-x" "a b" "a;id" '$(id)'; do
+        run bash "$script" install "${args[@]:0:15}" "$bad" "${args[@]:16}"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *--share-user* ]]
+    done
+    for i in 17 19; do
+        for bad in relative $'/path\nX=1' "/a'b"; do
+            run bash "$script" install "${args[@]:0:i}" "$bad" "${args[@]:i+1}"
+            [ "$status" -eq 1 ]
+        done
+    done
+    [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+}
+
+@test "容器使用主機網路、本地時區、共用模組與唯讀分享密碼檔" {
+    grep -Fxq '    network_mode: host' "$compose"
+    grep -Fxq '      TZ: CST-8' "$compose"
+    grep -Fxq '      SHARE_USER: ${SHARE_USER}' "$compose"
+    grep -Fxq '      SHARE_PATH: ${SHARE_PATH}' "$compose"
+    grep -Fxq '      - ${SHARE_PASSWORD_FILE}:/run/share-password:ro' "$compose"
+    run grep -Eq '/secrets/?:|\$\{SHARE_PASSWORD_FILE\}[^:]+:' "$compose"
+    [ "$status" -eq 1 ]
+    dockerfile="$BATS_TEST_DIRNAME/../Dockerfile"
+    grep -E 'apt-get install .*curl' "$dockerfile"
+    grep -E '^COPY .*share_link\.py .*\./$' "$dockerfile"
 }
