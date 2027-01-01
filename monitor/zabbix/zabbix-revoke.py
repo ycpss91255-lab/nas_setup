@@ -8,9 +8,12 @@ import socket
 import sys
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
-ACCOUNT = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+ACCOUNT = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}"
+LOCK = "zabbix-revoke lock"
+LOCK_HINT = "請確認沒有人在執行後，再加全域選項 --break-lock 重跑"
 DEFAULT = "(%{attr}=%{user})"
 PREFIX = "(&" + DEFAULT + "(!(|"
 ENTRY = r"\(uid=(" + ACCOUNT + r")\)"
@@ -36,6 +39,7 @@ def arguments():
     parser.add_argument("--password-file", default=os.getenv("ZBX_PASSWORD_FILE"))
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--no-syslog", action="store_true")
+    parser.add_argument("--break-lock", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     parser.set_defaults(groups=None, revoke_created_tokens=False)
     for command in (*ACTIONS, "preview", "check"):
@@ -47,16 +51,18 @@ def arguments():
         sub.add_argument("target", nargs="?" if command == "check" else None)
         if command in ("remove", "preview"):
             sub.add_argument("--groups")
-        if command == "suspend":
+        if command in ("suspend", "preview"):
             sub.add_argument("--revoke-created-tokens", action="store_true")
     args = parser.parse_args()
     if args.target is not None:
         if not re.fullmatch(ACCOUNT, args.target):
-            raise Failure("帳號須以英數開頭，只能使用 ASCII 英數及 . _ -，最多 64 字元", 2)
+            raise Failure("帳號須以英數或底線開頭，只能使用 ASCII 英數及 . _ -，最多 64 字元", 2)
         args.target = args.target.lower()
+    if args.revoke_created_tokens and args.action != "suspend":
+        raise Failure("只有 suspend 能指定 --revoke-created-tokens", 2)
     if args.action == "remove":
-        args.groups = [name.strip() for name in (args.groups or "").split(",")]
-        if not all(args.groups):
+        args.groups = (args.groups or "").split(",")
+        if not all(re.fullmatch(r"[A-Za-z0-9_.-]+", name) for name in args.groups):
             raise Failure("remove 需要 --groups 指定 access 名稱", 2)
     elif args.groups is not None:
         raise Failure("只有 remove 能指定 --groups", 2)
@@ -78,16 +84,21 @@ class Audit:
         self.host = None if args.no_syslog else os.getenv("SYSLOG_HOST")
         self.unsent = []
         self.fields = f"action={args.action} target={args.target} operator={clean(args.admin)}"
+        if args.action == "remove":
+            self.fields += " groups=" + ",".join(args.groups)
+        elif args.action == "suspend":
+            self.fields += " created_tokens=" + ("revoke" if args.revoke_created_tokens else "keep")
 
     def record(self, step, result="ok"):
-        if not self.host:
-            return
         now = time.localtime()
         month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[now.tm_mon - 1]
         stamp = f"{month} {now.tm_mday:2} {time.strftime('%H:%M:%S', now)}"
         header = f"<37>{stamp} zabbix zabbix-revoke: {self.fields}"
         tail = f" step={step} result={result}"
         line = header.encode()[:899 - len(tail.encode())].decode(errors="ignore") + tail
+        if not self.host:
+            self.unsent.append(line)
+            return
         try:
             with socket.create_connection((self.host, int(os.getenv("SYSLOG_PORT", "514"))), timeout=2) as conn:
                 conn.sendall((line + "\n").encode())
@@ -112,9 +123,15 @@ class API:
             with urllib.request.urlopen(request, timeout=30) as response:
                 data = json.load(response)
         except (OSError, ValueError, http.client.HTTPException):
+            if method == "user.login":
+                raise Failure("登入失敗") from None
             raise Failure(f"{method} 連線失敗或回應無法讀取") from None
         if not isinstance(data, dict) or "result" not in data or "error" in data:
-            raise Failure(f"{method} API 拒絕請求")
+            if method == "user.login":
+                raise Failure("登入失敗")
+            error = data.get("error") if isinstance(data, dict) else None
+            reason = clean(str(error.get("data", "")))[:300] if isinstance(error, dict) else ""
+            raise Failure(f"{method} API 拒絕請求 {reason}")
         return data["result"]
 
     def directory(self):
@@ -137,6 +154,29 @@ class API:
                                  "selectUsrgrps": ["name"], "selectRole": ["type"]})
         return {u["userid"]: u for u in rows}
 
+    def groups(self, warn=False):
+        groups = {g["name"]: g for g in self("usergroup.get", {
+            "output": ["usrgrpid", "name", "users_status", "gui_access"]})}
+        if warn and LOCK in groups:
+            print("警告：目前有執行鎖，資料可能正在變動")
+        return groups
+
+    @contextmanager
+    def lock(self, old):
+        if old:
+            self("usergroup.delete", [old["usrgrpid"]])
+        try:
+            ids = self("usergroup.create", {"name": LOCK})["usrgrpids"]
+        except Failure as exc:
+            raise Failure(f"無法取得鎖，可能有人正在執行。{LOCK_HINT}（{exc}）") from None
+        try:
+            yield
+        finally:
+            try:
+                self("usergroup.delete", ids)
+            except Failure as exc:
+                print(f"警告：釋放鎖失敗，{LOCK_HINT}（{exc}）")
+
     def tokens(self):
         return self("token.get", {"output": ["tokenid", "name", "userid", "creator_userid"]})
 
@@ -149,7 +189,12 @@ def group_names(user):
     return [g["name"] for g in user["usrgrps"]]
 
 
+def super_admin(user):
+    return str((user.get("role") or {}).get("type")) == "3"
+
+
 def check(api, name):
+    api.groups(warn=True)
     excluded = api.directory()[2]
     if name is None:
         print("停權清單：", "、".join(excluded) or "無")
@@ -177,11 +222,10 @@ class Operation:
         self.step = "預查"
         self.round = 1
 
-    def preflight(self):
+    def preflight(self, locked=False):
         self.did, self.original, self.excluded = self.api.directory()
         self.status = "排除中" if self.name in self.excluded else "未排除"
-        self.groups = {g["name"]: g for g in self.api("usergroup.get", {
-            "output": ["name", "users_status", "gui_access"]})}
+        self.groups = self.api.groups(warn=self.args.command == "preview")
         self.users = self.api.users()
         operators = [uid for uid, u in self.users.items() if u["username"] == self.args.admin]
         if not operators:
@@ -189,6 +233,8 @@ class Operation:
         if len(operators) != 1:
             raise Failure("無法辨識操作者")
         self.operator = operators[0]
+        if self.name in ("admin", "guest", "zbx-provision", normalize(self.args.admin)):
+            raise Failure("拒絕處理 Admin、guest、佈建帳號或操作者")
         self.identify()
         names = self.excluded.copy()
         if self.action == "remove":
@@ -196,53 +242,70 @@ class Operation:
             missing = self.requested.difference(self.groups)
             if missing:
                 raise Failure("找不到群組：" + "、".join(sorted(missing)), 2)
-            if not self.ids or self.name in names:
-                raise Failure("帳號不存在或正在停權，不能部分移除")
+            if not self.ids:
+                print("此目錄沒有帳號與工作階段要清除，下次登入依 LDAP 授權。")
+                return False
+            if self.name in names:
+                raise Failure("正在停權，不能部分移除")
+            for group in sorted(self.requested):
+                if not any(group in group_names(self.users[i]) for i in self.ids):
+                    print("原本就不在", group)
         elif self.action == "restore":
             if self.name not in names:
-                raise Failure("帳號不在停權清單")
+                print("本來就沒有停權。")
+                return False
             names = [n for n in names if n != self.name]
         elif self.name not in names:
             names.append(self.name)
+        self.check_admins()
         self.new_filter = PREFIX + "".join(f"(uid={n})" for n in names) + ")))" if names else ""
         if len(self.new_filter) > 255:
             raise Failure("排除條件超過 255 字元，請先在 LDAP 處理完其他人，再用 restore 釋出空間")
-        self.inventory()
-        self.steps = [("刪除 token", self.delete_tokens), ("轉移儀表板與地圖", self.transfer),
-                      ("刪除帳號與工作階段", self.delete_users)]
-        if self.action == "suspend":
-            self.steps.insert(0, ("加入並確認 LDAP 排除清單", self.update))
-            self.steps.append(("驗證排除與帳號清除", self.verify_suspend))
-        elif self.action == "remove":
-            self.steps.insert(0, ("同步 LDAP 並驗證移除 " + "、".join(sorted(self.requested)), self.provision))
+        self.inventory(show=not locked)
+        if self.action == "remove":
+            self.steps = [("同步 LDAP 並驗證移除 " + "、".join(sorted(self.requested)), self.provision)]
         else:
-            self.steps.extend([("驗證殘留帳號已清除", self.verify_empty),
-                               ("解除 LDAP 排除", self.update), ("驗證解除排除", self.verify_filter)])
+            self.steps = [("設定並確認 LDAP 排除清單", self.exclude), ("切斷存取", self.cutoff)]
+        self.steps.extend([("重新清點 token、儀表板與地圖", self.inventory),
+                           ("刪除 token", self.delete_tokens), ("轉移儀表板與地圖", self.transfer),
+                           ("刪除帳號與工作階段", self.delete_users),
+                           ("驗證清除結果", self.verify)])
+        if self.action == "restore":
+            self.steps.append(("解除 LDAP 排除並驗證", self.restore))
+        return True
 
     def enabled_admin(self, user):
-        if normalize(user["username"]) == "guest" or str((user["role"] or {}).get("type")) != "3":
+        if normalize(user["username"]) == "guest" or not super_admin(user):
             return False
         groups = [self.groups[name] for name in group_names(user)]
         return bool(groups) and all(str(g["users_status"]) == "0" and str(g["gui_access"]) != "3"
                                     for g in groups)
 
+    def matching(self, users):
+        return [i for i in targets(users, self.name) if users[i]["userdirectoryid"] == self.did]
+
     def identify(self):
-        self.ids = targets(self.users, self.name)
-        if self.name in ("guest", "zbx-provision", normalize(self.args.admin)) or self.operator in self.ids:
-            raise Failure("拒絕處理操作者、guest 或佈建帳號")
-        if any(self.users[uid]["userdirectoryid"] == "0" for uid in self.ids):
-            raise Failure("有同名本機帳號，拒絕處理")
+        self.ids = self.matching(self.users)
+        self.others = set(targets(self.users, self.name)).difference(self.ids)
+        for uid in sorted(self.others):
+            user = self.users[uid]
+            print("警告：需要人工確認同名帳號", repr(user["username"]),
+                  "超級管理者" if super_admin(user) else "非超級管理者")
+
+    def check_admins(self):
         admins = [u for uid, u in self.users.items() if uid not in self.ids and self.enabled_admin(u)
-                  and (u["userdirectoryid"] == "0" or normalize(u["username"]) not in self.excluded)]
+                  and (u["userdirectoryid"] != self.did or normalize(u["username"]) not in self.excluded)]
         if not admins:
             raise Failure("會鎖死所有管理者")
-        print("剩餘可用管理者：", len(admins))
+        print("剩餘可用管理者：", len(admins), "、".join(repr(u["username"]) for u in admins))
+        print("若有不認得的管理者，請立即查明並處理。")
         if all(u["userdirectoryid"] == "0" for u in admins):
             print("警告：只剩本機管理者")
 
-    def inventory(self):
-        print(f"{self.action} {self.name}，目前{self.status}")
-        print("受影響的 Zabbix 帳號：", "、".join(repr(self.users[i]["username"]) for i in self.ids) or "無")
+    def inventory(self, show=True):
+        if show:
+            print(f"{self.action} {self.name}，目前{self.status}")
+            print("受影響的 Zabbix 帳號：", "、".join(repr(self.users[i]["username"]) for i in self.ids) or "無")
         self.tokenids = []
         for token in self.api.tokens():
             owner = token["userid"]
@@ -250,76 +313,120 @@ class Operation:
             if not own and token["creator_userid"] not in self.ids:
                 continue
             username = self.users[owner]["username"]
-            delete = (own or self.args.revoke_created_tokens) and normalize(username) != "zbx-provision"
+            service = normalize(username) == "zbx-provision"
+            delete = not service and (own or self.args.revoke_created_tokens or super_admin(self.users[owner]))
             if delete:
                 self.tokenids.append(token["tokenid"])
-            print("刪除" if delete else "警告：保留", "本人" if own else "代建",
-                  "token", repr(token["name"]), "擁有者", repr(username))
+            if show:
+                print("刪除" if delete else "警告：保留", "本人" if own else "代建",
+                      "token", repr(token["name"]), "擁有者", repr(username), "請另行輪替" if service else "")
         self.objects = []
         for table, key, label in (("dashboard", "dashboardid", "儀表板"), ("map", "sysmapid", "地圖")):
             rows = self.api(table + ".get", {"output": [key, "name", "userid"]})
             for row in rows:
                 if row["userid"] in self.ids:
-                    print("轉移", label, repr(row["name"]), "給", repr(self.args.admin))
+                    if show:
+                        print("轉移", label, repr(row["name"]), "給", repr(self.args.admin))
                     self.objects.append((table + ".update", {key: row[key], "userid": self.operator}))
-        if self.ids:
+        if show and self.ids:
             print("刪除帳號會遺失個人設定（如語言偏好）、本人 token，並終止網頁與 API 工作階段。")
 
-    def update(self):
+    def update(self, value, status, **fields):
         if self.api.directory()[:2] != (self.did, self.original):
-            raise Failure("預覽後 LDAP 設定已變動，停止覆寫")
-        if self.new_filter != self.original:
-            self.status = "排除變更待確認"
-            self.api("userdirectory.update", {"userdirectoryid": self.did, "search_filter": self.new_filter})
-        if self.action == "suspend":
-            self.verify_filter()
+            raise Failure("預查後 LDAP 設定已變動，停止覆寫")
+        self.status = "排除變更待確認"
+        self.api("userdirectory.update", dict(fields, userdirectoryid=self.did, search_filter=value))
+        self.verify_filter(value)
+        self.status = status
 
-    def verify_filter(self):
-        if self.api.directory()[:2] != (self.did, self.new_filter):
+    def verify_filter(self, value):
+        if self.api.directory()[:2] != (self.did, value):
             self.status = "排除設定與預期不符"
             raise Failure(self.status)
-        self.status = "排除中" if self.action == "suspend" else "已解除排除"
+
+    def exclude(self):
+        value = self.original if self.action == "restore" else self.new_filter
+        self.update(value, "排除中", user_ref_attr="uid", group_filter="(memberUid=%{ref})")
+
+    def restore(self):
+        self.update(self.new_filter, "已解除排除")
 
     def provision(self):
         self.api("user.provision", self.ids)
-        users = self.api.users()
-        if set(targets(users, self.name)) != set(self.ids):
+        self.users = self.api.users()
+        if set(self.matching(self.users)) != set(self.ids):
             raise Failure("同步期間帳號變動")
-        for uid in self.ids:
-            names = set(group_names(users[uid]))
-            remaining = self.requested.intersection(names)
-            if remaining:
-                raise Failure("仍在 " + "、".join(sorted(remaining)) + "，請先去 LDAP 移除或改用 suspend")
-            if not names or names == {"Disabled"}:
-                print("警告：可能 LDAP 群組全移除或 LDAP 連不上，仍會清除帳號")
+        groups = [set(group_names(self.users[i])) for i in self.ids]
+        if any(not names or names == {"Disabled"} for names in groups):
+            raise Failure("可能 LDAP 連不上或群組已全移除，請確認 LDAP 後重跑，全面停權請用 suspend")
+        remaining = self.requested.intersection(set().union(*groups))
+        if remaining:
+            raise Failure("仍在 " + "、".join(sorted(remaining)) + "，請先去 LDAP 移除或改用 suspend")
+
+    def disabled(self):
+        return bool(self.ids) and all(group_names(self.users[i]) == ["Disabled"] for i in self.ids)
+
+    def cutoff(self):
+        if not self.ids:
+            return
+        try:
+            self.api("user.provision", self.ids)
+        except Failure as exc:
+            print("警告：同步失敗，繼續清除", exc)
+        try:
+            self.users = self.api.users()
+            self.identify()
+            if not self.disabled():
+                print("警告：無法確認所有變體是否只剩 Disabled，繼續清除")
+                return "warning"
+        except Failure as exc:
+            print("警告：無法確認是否切斷存取，繼續清除", exc)
+            return "warning"
 
     def delete_tokens(self):
         if self.tokenids:
             self.api("token.delete", self.tokenids)
 
     def transfer(self):
+        errors = []
         for method, params in self.objects:
-            self.api(method, params)
+            try:
+                self.api(method, params)
+            except Failure as exc:
+                errors.append(str(exc))
+        if errors:
+            raise Failure("、".join(errors))
 
     def delete_users(self):
-        if self.ids:
-            self.api("user.delete", self.ids)
-
-    def verify_empty(self):
-        if targets(self.api.users(), self.name):
-            raise Failure("仍有殘留帳號，保留排除")
-
-    def verify_suspend(self):
-        self.verify_filter()
-        self.users = self.api.users()
-        if not targets(self.users, self.name):
+        if not self.ids:
             return
+        try:
+            self.api("user.delete", self.ids)
+        except Failure as exc:
+            try:
+                self.users = self.api.users()
+                self.identify()
+                state = "存取已切斷" if self.disabled() else "未能確認切斷存取，請檢查殘留帳號"
+            except Failure as read_error:
+                state = f"無法確認是否切斷存取（{read_error}）"
+            raise Failure(f"{exc}。{state}，請移除動作、排程報表等引用") from None
+
+    def verify(self):
+        if self.action == "suspend":
+            self.verify_filter(self.new_filter)
+        self.users = self.api.users()
+        self.identify()
+        if not self.ids:
+            if self.action == "suspend" and self.others:
+                raise Failure("已完成 LDAP 停權，其他同名帳號需要人工確認")
+            return
+        if self.action != "suspend":
+            raise Failure("仍有殘留帳號")
         if self.round >= 3:
             raise Failure("三輪後仍有同名帳號")
         self.round += 1
         print(f"\n發現同名帳號，開始第 {self.round} 輪清理")
-        self.identify()
-        self.inventory()
+        self.check_admins()
         return "repeat"
 
     def confirm(self):
@@ -337,6 +444,7 @@ class Operation:
               f"目前狀態：{self.status}；排除問題後重跑同一個指令即可")
 
     def run(self, audit):
+        errors = []
         index = 0
         while index < len(self.steps):
             self.step, execute = self.steps[index]
@@ -345,14 +453,21 @@ class Operation:
             log_step = f"{self.round}.{self.number}" if self.round > 1 else str(self.number)
             try:
                 result = execute()
-            except (Exception, KeyboardInterrupt):
+            except (Exception, KeyboardInterrupt) as exc:
                 print(progress + "failed", flush=True)
                 audit.record(log_step, "failed")
-                raise
-            print(progress + ("需再次清理" if result == "repeat" else "ok"), flush=True)
-            audit.record(log_step)
-            if result != "repeat":
+                if not isinstance(exc, Failure) or execute not in (self.delete_tokens, self.transfer):
+                    raise
+                print(exc)
+                errors.append(self.step)
+                index += 1
+                continue
+            print(progress + ("需再次清理" if result == "repeat" else result or "ok"), flush=True)
+            audit.record(log_step, "warning" if result == "warning" else "ok")
+            if not result:
                 self.completed.append(self.step)
+            if execute == self.verify and not result and errors:
+                raise Failure("清除時發生錯誤：" + "、".join(errors))
             index = 1 if result == "repeat" else index + 1
         if self.action == "restore":
             print("權限等於 LDAP 當下的內容，本人下次登入時重建。個人設定與 token 不會回來。")
@@ -377,13 +492,18 @@ def main():
         op.step = "預查"
         if args.command == "check":
             rc = check(api, args.target)
+        elif not op.preflight():
+            rc = 0
         else:
-            op.preflight()
             op.confirm()
             if args.command != "preview":
                 started = True
                 audit.record("start")
-                op.run(audit)
+                op.step = "取得執行鎖"
+                with api.lock(op.groups.get(LOCK) if args.break_lock else None):
+                    op.step = "鎖內預查"
+                    if op.preflight(locked=True):
+                        op.run(audit)
             rc = 0
     except (Exception, KeyboardInterrupt) as exc:
         rc = exc.rc if isinstance(exc, Failure) else 1
@@ -394,10 +514,7 @@ def main():
             try:
                 api("user.logout", [])
             except Failure as exc:
-                op.step = "登出"
-                op.number += 1
-                op.report_failure(exc)
-                rc = 1
+                print("警告：登出失敗", exc)
         if started:
             audit.record("end", "ok" if rc == 0 else "failed")
             for line in audit.unsent:
@@ -406,6 +523,8 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stderr.reconfigure(errors="backslashreplace")
     try:
         sys.exit(main())
     except Failure as error:
