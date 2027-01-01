@@ -110,7 +110,7 @@ fx() {
     echo "$output"
     [ "$status" -eq 2 ]
     [[ "$output" == *"偏差清單"* ]]
-    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output" | grep '^- ')"
     grep -q 'host-b.*bob' <<< "$dev"
     grep -q 'host-b.*NOPASSWD' <<< "$dev"
     grep -q 'host-b.*ghost' <<< "$dev"
@@ -157,7 +157,7 @@ fx() {
     run std host-a,host-b --allow-groups grp-b,grp-a
     echo "$output"
     [ "$status" -eq 2 ]
-    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output" | grep '^- ')"
     grep -q 'host-b.*可登入群組' <<< "$dev"
     ! grep -q 'host-a' <<< "$dev" || false
 }
