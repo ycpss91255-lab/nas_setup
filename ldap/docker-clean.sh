@@ -24,12 +24,12 @@ OWN="${HOME:-}/.local/bin/docker-clean"
 if [ "$(id -u)" -eq 0 ]; then DST="$SYS"; else DST="$OWN"; fi
 
 present() { [ -e "$1" ] || [ -L "$1" ]; }
-ours() { [ -f "$1" ] && [ ! -L "$1" ] && grep -qF '用法:docker-clean' "$1"; }
+ours() { [ -f "$1" ] && [ ! -L "$1" ] && grep -qxF '用法:docker-clean [install|remove|status]' "$1"; }
 version() { sha256sum "$1" | cut -c1-8; }
 
 install_main() {
     ! present "$DST" || ours "$DST" || die "$DST 已經存在而且不是這支腳本裝的,沒有安裝"
-    if ! cmp -s "$SELF" "$DST" || [ ! -x "$DST" ]; then
+    if [ ! "$SELF" -ef "$DST" ]; then
         install -D -m0755 "$SELF" "$DST" || die "無法安裝 $DST"
     fi
     echo "已安裝 $DST,版本 $(version "$DST")"
@@ -54,14 +54,14 @@ status_main() {
     show 系統 "$SYS"
     show 個人 "$OWN"
     if ours "$SYS" && ours "$OWN"; then
-        if cmp -s "$SYS" "$OWN"; then echo "兩份相同"; else echo "兩份的版本不同,重新安裝舊的那份就會一致"; fi
+        if cmp -s "$SYS" "$OWN"; then echo "兩份相同"; else echo "兩份的版本不同。要把個人那份換成系統那份,執行 $SYS install"; fi
     fi
     used="$(type -P docker-clean)" || used="目前的 shell 找不到 docker-clean"
     echo "輸入 docker-clean 會用到:$used"
 }
 
 clean_main() {
-    local uid sock opts cache used images answer id names n=0
+    local uid sock opts cache used images answer id names n=0 left=0
     uid="$(id -u)"; sock="/run/user/${uid}/docker.sock"
     [ "$uid" -ne 0 ] || die "不要用 sudo 或 root 執行,這個指令只清你自己的 docker"
     if [ ! -S "$sock" ] || [ -L "$sock" ] || [ "$(stat -c %u "$sock")" != "$uid" ]; then
@@ -73,7 +73,7 @@ clean_main() {
     opts="$("$REAL_DOCKER" info -f '{{json .SecurityOptions}}')" || die "你的 docker 沒有回應,沒有清理"
     [[ "$opts" == *name=rootless* ]] || die "連到的 docker 不是 rootless,沒有清理"
     cache="$("$REAL_DOCKER" system df --format '{{.Type}}\t{{.Size}}' | sed -n 's/^Build Cache\t//p')"
-    used="$("$REAL_DOCKER" ps -aq --no-trunc | xargs -r "$REAL_DOCKER" inspect -f '{{.Image}}')"
+    used="$("$REAL_DOCKER" ps -aq --no-trunc | xargs -r "$REAL_DOCKER" inspect -f '{{.Image}}')" || die "讀不到你的容器清單,沒有清理,請再試一次"
     images="$("$REAL_DOCKER" image ls --no-trunc --filter dangling=true --format '{{.Repository}}\t{{.ID}}\t{{.Size}}\t{{.CreatedSince}}' |
         awk -F'\t' 'NR == FNR { skip[$1]; next } $1 == "<none>" && !($2 in skip) { print "  " $2 "  " $3 "  " $4 }' <(echo "$used") -)"
     echo "目前用量:"
@@ -92,9 +92,10 @@ clean_main() {
         [ -n "$id" ] || continue
         names="$("$REAL_DOCKER" image inspect -f '{{join .RepoTags " "}}' "$id" 2>/dev/null)" || continue
         [ -z "${names//[[:space:]]/}" ] || continue
-        if "$REAL_DOCKER" image rm "$id" >/dev/null 2>&1; then n=$(( n + 1 )); fi
+        if "$REAL_DOCKER" image rm "$id" >/dev/null 2>&1; then n=$(( n + 1 )); else left=$(( left + 1 )); fi
     done <<< "$images"
     echo "刪除了 $n 個沒有名稱的映像。"
+    [ "$left" -eq 0 ] || warn "有 $left 個沒有刪掉,可能剛被使用,請再執行一次"
     echo "清理後的用量:"
     "$REAL_DOCKER" system df
     exit 0

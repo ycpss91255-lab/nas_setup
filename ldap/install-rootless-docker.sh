@@ -60,7 +60,7 @@ SELF_DST=/usr/local/sbin/lab-rootless-docker
 WRAP=/usr/local/bin/docker
 CLEAN=/usr/local/bin/docker-clean
 CLEAN_SRC="$(dirname "$SELF")/docker-clean.sh"
-CLEAN_MARK="用法:docker-clean"
+CLEAN_MARK="用法:docker-clean [install|remove|status]"
 REAL_DOCKER=/usr/bin/docker
 UNIT=/etc/systemd/user/docker.service
 DELEGATE_DIR=/etc/systemd/system/user@.service.d
@@ -775,7 +775,7 @@ check_main() {
         r_ng "沒有 $UNIT"
     fi
     [ -x "$SELF_DST" ] && [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] && r_ok "docker 指令 $WRAP -> $SELF_DST" || r_ng "沒有 $SELF_DST 或 $WRAP"
-    [ -x "$CLEAN" ] && ours "$CLEAN" "$CLEAN_MARK" && r_ok "清理指令 $CLEAN" || r_ng "沒有 $CLEAN,用 docker-clean.sh install 安裝或重跑 here"
+    [ "$(stat -c '%u %a' "$CLEAN" 2>/dev/null)" = "0 755" ] && ours "$CLEAN" "$CLEAN_MARK" && r_ok "清理指令 $CLEAN" || r_ng "沒有 $CLEAN,或擁有者、權限不對,用 docker-clean.sh install 安裝或重跑 here"
     [ -f "$PROFILE" ] && r_ok "有 $PROFILE" || r_ng "沒有 $PROFILE"
     systemctl is-enabled --quiet "$BOOT_UNIT" 2>/dev/null && r_ok "開機時沒起來的 rootless 使用者服務會補啟動($BOOT_UNIT)" || r_ng "$BOOT_UNIT 沒有啟用,重跑 here"
     grep -qF "${SELF_DST} prepare" "$PREPARE" 2>/dev/null && r_ok "user manager 啟動前會配 subuid/subgid($PREPARE)" || r_ng "沒有 $PREPARE"

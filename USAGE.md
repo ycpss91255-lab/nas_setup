@@ -165,7 +165,7 @@ docker-clean
   bash docker-clean.sh install
   ```
 
-- 看裝了哪個版本、會用到哪一份：`docker-clean status`。自己目錄那份會優先使用。
+- 看裝了哪個版本、會用到哪一份：`docker-clean status`。兩份都有時，通常會用自己目錄那份。兩份版本不同時，會顯示更新自己那份的指令。
 - 移除自己那份：`docker-clean remove`。
 
 ## GPU
