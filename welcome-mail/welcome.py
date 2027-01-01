@@ -196,7 +196,6 @@ class Consumer:
         self.report_err = report_err
         self.report_recovery = report_recovery
         self.failed_accounts = set()
-        self.mail_sent = False
         self.lock = partial(state_lock, directory)
         self.initial = not self.state.exists()
         self.notified = {} if self.initial else load_state(self.state)
@@ -219,7 +218,7 @@ class Consumer:
         _unwritten_faults.pop(path, None)
 
     def check_mail_recovery(self):
-        if self.refreshed and self.mail_sent and self.failed_accounts <= self.notified.keys():
+        if self.refreshed and not self.failed_accounts:
             self.clear_fault(self.mail_fault)
 
     def syncrepl_refreshdone(self):
@@ -241,14 +240,22 @@ class Consumer:
         with self.lock():
             delivered = self.deliver(attrs, uuid)
         if delivered is False:
-            self.failed_accounts.add(uuid)
             self.report_err("mail", "Welcome mail delivery failed.")
+
+    def syncrepl_delete(self, uuids):
+        self.failed_accounts.difference_update(uuids)
+        self.check_mail_recovery()
 
     def deliver(self, attrs, uuid):
         self.notified = load_state(self.state)
         address, uid, name = account_fields(attrs)
-        if not address or uuid in self.notified:
+        if not address:
+            self.failed_accounts.discard(uuid)
+            self.check_mail_recovery()
             return None
+        if uuid in self.notified:
+            return None
+        self.failed_accounts.add(uuid)
         if self.login and not self.login.ready():
             return False if self.login.needs_probe else None
         self.save()
@@ -263,7 +270,6 @@ class Consumer:
             return False
         self.notified[uuid] = True
         self.save()
-        self.mail_sent = True
         self.failed_accounts.discard(uuid)
         self.check_mail_recovery()
         return True
@@ -414,6 +420,7 @@ def listen(consumer):
 
     class Connection(SimpleLDAPObject, SyncreplConsumer):
         syncrepl_entry = consumer.syncrepl_entry
+        syncrepl_delete = consumer.syncrepl_delete
         syncrepl_refreshdone = consumer.syncrepl_refreshdone
 
     conn = Connection(os.environ["LDAP_URI"])
