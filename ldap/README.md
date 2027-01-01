@@ -168,7 +168,7 @@ bash install-sssd-ldap.sh --nas <查詢帳號>@<NAS_IP> --domain <LDAP_DOMAIN> \
 | `--domain DOMAIN` | LDAP 網域(NAS「LDAP 伺服器」頁的「完整網域名稱」),base DN 由此推出 |
 | `--host [SSH_USER@]IP` | 目標機器,可重複或用逗號分隔。IP 可用 `~/.ssh/config` 的名稱;沒寫 SSH_USER 時用 ssh 設定的 `User`,再沒有就是你的使用者名稱 |
 | `--allow-groups LIST` | 可登入群組,跳過選單 |
-| `--sudo-groups LIST` | sudo 群組(`""` = 不給),跳過選單 |
+| `--sudo-groups LIST` | sudo 群組(`""` = 不給),跳過選單。每個群組都要同時列在 `--allow-groups`，否則在寫入設定前就停止 |
 | `--merge-to-ldap LIST` | 這些同名本機帳號不中止(逗號分隔),之後要用 `fix-local-uid.sh --merge-to-ldap` 併入 LDAP;名稱不是 LDAP 使用者就中止 |
 
 NAS 位址與網域**沒有寫死在腳本裡**,沒給參數就會詢問。
@@ -299,7 +299,7 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 - `--dns`、`--ip` 要包含**所有用戶端連 NAS 時用的名稱與 IP**(主機 `sssd.conf` 的 `ldap_uri`、管理腳本用的名稱)。沒寫進去的名稱,驗證會失敗。
 - IPv4 回送位址:RADIUS 容器用 `ldaps://<IPv4回送位址>` 連 NAS 自己。
 - 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
-- **`ca.key` 不能上傳到 NAS、主機或 GitHub**。只留在你的電腦與加密備份,換發 NAS 憑證要用它。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
+- **`ca.key` 不能上傳到主機或 GitHub**。只留在管理者自己才讀得到的位置(資料夾 700、檔案 600)與加密備份,換發憑證要用它。用 [`monitor/zabbix-https`](../monitor/zabbix-https/README.md) 自動換發監控網頁憑證時,要放在 NAS 上只有管理者讀得到的資料夾。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
 - 產生的資料夾要放在 repo 外面(onboard 複製腳本時會排除 `*.key`,但不要依賴這點)。
 
 ## NAS 匯入
@@ -406,6 +406,7 @@ bash ldap/trust-lab-ca-browser.sh --remove
 - 執行前先關閉瀏覽器,完成後再開。Firefox 要先開過一次,才有設定檔可以匯入;有多個設定檔時每個都匯入。
 - 換過 CA 時,要先移除舊的那張才能匯入新的;腳本會停下並列出是哪一張。Firefox 有設主密碼時,執行中會要你輸入。
 - 缺 `libnss3-tools` 時會先問再安裝。含私鑰的檔案會拒絕。重跑不會重複匯入。
+- 系統語言是中文時顯示中文,其他顯示英文。要指定時加 `--lang en` 或 `--lang zh`。
 - `--check` 和 `--remove` 只看名稱是 `lab CA` 的憑證;用網頁手動匯入的名稱不同,要在瀏覽器裡刪。
 
 要自己手動匯入,照下面做。
@@ -648,6 +649,17 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --bind-user <查詢帳號> --us
 - `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
+要恢復原狀，在腳本名稱後加 `remove`，其餘選項和建立時相同。
+
+```sh
+bash init-nas-home.sh remove --config <站點設定檔> --user <帳號>
+bash init-nas-home.sh remove --nas <NAS 的 ssh 名稱> --entry <帳號>:<uid>:<gid>
+```
+
+只刪除空的家目錄，且擁有者、群組、權限、ACL 和 default ACL 都必須和建立時相同。目錄不存在也算成功。符號連結、設定不符或有資料（含隱藏檔）都會保留並列出原因，其他帳號照常處理，最後回傳非零結束碼。要刪除有資料的家目錄，請用 NAS 網頁處理。誤刪請用 NAS 快照還原。
+
+只看目錄現在的樣子，不分是不是這支腳本建立的，所以只給要移除的帳號。帳號已經從 LDAP 刪除時查不到編號，改用 `--entry`。
+
 帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。`homes` 最上層照 QTS 的設定。
 
 「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
@@ -656,11 +668,12 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --bind-user <查詢帳號> --us
 
 # ldap-user
 
-新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號;需要腳本化或批次處理時用這支。
+新增、刪除 LDAP 帳號，重設密碼，建立空群組與增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號;需要腳本化或批次處理時用這支。
 
 ```sh
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> add       --user <帳號> --group <群組>,<群組>
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> passwd    --user <帳號>
+bash ldap-user.sh --nas <NAS> --domain <網域> group-create --group <名稱> [--dry-run]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-add --group <群組> --user <帳號>[,<帳號>...]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-del --group <群組> --user <帳號>[,<帳號>...]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> del       --user <帳號>
@@ -673,6 +686,11 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
   - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
 - `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
+- `group-create` 一次建立一個空群組。名稱以英數字或底線開頭，其餘可用英數字、底線、點、連字號及空格，結尾不可有空格。
+  - 加上 `--dry-run` 只預覽編號。GID 取自 `ou=idpoolconf` 下 `cn=curid` 的 `gidNumber`，須在 `cn=minid` 到 `cn=maxid` 之間（含兩端）。SID 由唯一一筆 `sambaDomain` 的 `sambaSID` 接上連字號與 `sambaNextUserRid` 組成。
+  - 名稱與任何 `cn` 或 `uid` 重複，或 GID、SID 已被使用時，停止且不寫入。檢查 GID 時只略過上述三筆編號設定，以完整 DN 比對，不分大小寫。其他項目即使含有 `sambaUnixIdPool` 也會檢查。
+  - 確認後依序更新 GID 與 RID，各自在同一筆修改中刪除舊值並加入遞增後的新值。舊值不符就停止，已更新的編號不會回退。
+  - 建立後會重新查詢群組，確認 `objectClass` 包含 `top`、`posixGroup`、`sambaGroupMapping`、`sambaIdmapEntry` 和 `apple-group`，`cn` 與 `displayName` 都是指定名稱，`gidNumber` 與 `sambaSID` 符合預期，`sambaGroupType` 為 `2`，且沒有 `memberUid`。
 - 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設為所有帳號的主要群組)。
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
@@ -742,6 +760,8 @@ NAS <帳號> 的密碼:
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
 | `--yes` | 不再確認 |
+
+`add` 與 `remove` 會先在 NAS 上建立鎖 `/tmp/nas-nfs-access.lock`,做完刪掉自己的那一個。同時有兩份在執行時(包含從不同電腦),後來的最多等 600 秒(可用環境變數 `NFS_LOCK_WAIT` 改秒數),不會互相蓋掉。執行中斷電或斷線時鎖可能留著,下次執行會停下並說明怎麼刪。
 
 `list` 的輸出(名稱先用 NAS 的 DNS 反查，查不到用本機解析，都查不到只顯示 IP):
 
@@ -928,7 +948,16 @@ sudo bash install-rootless-docker.sh remove
   - 成本:#65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB,user manager 等約 24 MiB),每個容器另加約 9 MiB。30Gi 的 NUC 上 20 人約 9.7%。
   - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。`--user` 給數字 uid 時,先換成帳號名稱再記錄;清單照字面比對整行。
   - `remove` 關掉自動開的 linger(`auto-linger`),管理員用 `linger --user` 手動開或關過的帳號會從 `auto-linger` 拿掉,`remove` 不動它。名單用 `/run/rootless-docker/linger.lock` 鎖住,登入時的 `prepare` 和管理指令不會互相蓋掉:`prepare` 拿到鎖後重新確認 `no-linger`,背景的 `enable-linger` 也在鎖裡再確認一次才執行;`linger --off` 在鎖裡關 linger,關成功(或 linger 已經不在)才從 `auto-linger` 拿掉,失敗就停止並保留,`remove` 之後還會再試。更新名單失敗就停止,不清空清單。
-  - 推論、需在 pilot 確認:sssd 還沒起來時,開機帶起 LDAP 帳號的 user manager 是否正常(#65 未測)。
+  - **開機時 sssd 或 NAS 還沒好**(#624，在 24.04 VM 用真的 sssd、LDAP 伺服器、rootless docker 重開機實測):
+
+    | 開機時的狀況 | 不處理時 | 結果 |
+    |---|---|---|
+    | 正常，或 sssd 晚 40 秒才好 | 正常 | 使用者服務與 `--restart always` 的容器都會起來 |
+    | 連不到 NAS，sssd 有快取 | 正常 | 同上 |
+    | 連不到 NAS，也沒有快取 | systemd 查不到帳號就放棄，NAS 恢復後也不會再試 | 由下面的服務補啟動 |
+    | sssd 沒起來 | `user@<uid>` 變成 failed，sssd 恢復後要等本人登入 | 由下面的服務補啟動 |
+
+    `here` 會裝 `lab-rootless-linger.service`：開機後每 60 秒檢查開了 linger 的 rootless 帳號，沒在跑的就補啟動，全部在跑就結束，最多試一天。查得到帳號卻起不來的（例如 PAM 拒絕）試 5 次就放棄，sssd 沒在跑時不計次。本機帳號不處理。這段期間要停某個帳號的服務用 `linger --user NAME --off`，只用 `systemctl stop user@<uid>` 會再被拉起來。升級時重跑 `here` 只啟用、不立刻執行，下次開機才生效。
 - 沒開 linger:最後一個 session 結束時 user manager 停止,`/run/user/<uid>` 刪除,容器跟著停(#65 實測)。
 
 ## 限制
@@ -948,7 +977,7 @@ sudo bash install-rootless-docker.sh remove
 | 掛載檔案的擁有者 | 容器內 root 對應到使用者本人，在掛載目錄建立的檔案由本人擁有。其他 UID（例如 `--user 1000:1000`）對應到 subuid，寫入只有本人可寫的目錄會遇到 `permission denied`。需要時用容器內 root 或調整目錄權限。 |
 | `--privileged` | 容器取得 user namespace 內的全部 capability，看得到主機的 `/dev` 裝置節點，也能修改容器自己的網路。存取主機檔案仍只有使用者本人的權限，讀不到 `/etc/shadow`、寫不進 `/etc`，不會變成主機 root。 |
 | 已實測 | 上述兩項於 2026-12-30 在 NUC 上以 LDAP 帳號實測。Jetson 的 arm64 與 GPU 也已[實測](../gpu/README.md#jetson)。 |
-| 未實測 | k3s 同機的互動、22.04、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
+| 未實測 | k3s 同機的互動、22.04、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 

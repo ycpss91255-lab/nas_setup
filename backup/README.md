@@ -33,16 +33,22 @@ NAS 的系統設定與重要資料每天用 NAS 內建的 Hybrid Backup Sync 3(H
 
 - **有備份**:`nas-backup`(NAS 系統設定、LDAP、憑證與密碼檔)，以及 `Container` 底下各服務的設定、密碼和憑證。
 - **不備份**:使用者家目錄、共用資料夾裡的資料、Syslog 內容、Zabbix 資料庫(歷史監控資料)。
-- 名為 `state` 的資料夾會被篩選條件略過，重建後服務會重新產生。歡迎信服務第一次同步時，會把現有帳號都當成已通知，不會重寄。
-- `Container` 以外的程式由各自的部署腳本重新安裝。
+- 名為 `state` 的資料夾會被略過，新服務的重要資料不要放在這類資料夾。歡迎信的分享連結對應紀錄不會備份。重建後要自行檢查舊連結。第一次同步時，歡迎信服務會把現有帳號都當成已通知，不會重寄。
+- `Container` 以外的程式由各自的部署腳本重新安裝。到期日提醒的清單目前沒有備份，重建後要重填（#795）。
 
-新增或搬移服務後，在管理電腦檢查有沒有漏掉。它會檢查每個容器的 compose 資料夾和掛載的共用資料夾，以及備份工作有沒有啟用、有排程和加密。Docker volume 只列出提醒。只讀取 NAS,不會變更設定:
+新增或搬移服務後，在管理電腦執行唯讀檢查，確認各容器的 compose 資料夾和掛載的共用資料夾都在備份範圍。停止中的容器也會檢查。只採計來源含 `nas-backup` 的備份工作。工作須啟用、有排程、開啟加密，且不能略過隱藏檔。
 
 ```sh
 bash backup/check-scope.sh --nas <NAS 的 SSH 目標>
 ```
 
-顯示`沒有備份 <容器>：<路徑>`時，到 HBS3 → 備份與還原 → 工作 → 編輯，把那個資料夾加進來源。不要另開新工作。
+- 每個採計的工作都要涵蓋應備份的資料夾。只要有一個漏掉，就會顯示 `沒有備份 <容器>：<路徑>`。到 HBS3 → 備份與還原 → 工作 → 編輯，補齊各工作的來源。不要另開新工作。
+- 顯示 `備份工作 <工作名稱> 會略過隱藏檔` 時，取消排除隱藏檔，才能備份 `.env`。
+- 管理電腦透過管線讀取工作設定，不寫入暫存檔。工作設定的 JSON 損壞，或備份工作缺少 `backup.source`、`filter.hidden`、`filter.name.exclude` 任一欄位或型別錯誤時，檢查失敗。兩個篩選欄位的值為 `null` 表示未設定篩選。
+- NAS 會列出掛載與 compose 資料夾下最多四層的子目錄，跳過 `monitor-data/zabbix/postgres` 和 `syslog`。管理電腦再比對各工作的排除樣式。讀不到子目錄時會提醒並列出路徑，檢查失敗。
+- 每個被略過的路徑只列一次。可重建的 `Container/welcome-mail/state`、`Container/log-forwarder/state`、`Container/syslog-watch/state`、`Container/login-watch/state` 及其子路徑只提醒。掛載或 compose 資料夾底下名稱是 `backup-八位日期` 開頭的舊備份也只提醒，它本身被容器掛載時仍算失敗。其他路徑會顯示 `<容器> 的 <路徑> 會被篩選條件略過`，檢查失敗。
+- Docker volume 只提醒一次，不算失敗。
+- 通過時顯示 `備份範圍完整，共 N 個容器`，有提醒時加上 `，另有 M 個提醒`。
 
 ### 工作設定
 
@@ -189,10 +195,11 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 1. 還原系統設定。
 2. 還原 LDAP 資料庫，步驟見 [ldap/WORKFLOW](../ldap/WORKFLOW.md)。帳號恢復後，其他服務才能登入。
 3. 重新安裝 App。清單在還原出來的 `nas-backup/qpkg-list-*.txt`。
-4. 把 `Container/` 底下各服務的設定放回 `/share/Container/`,私鑰和密碼檔的權限重設成 600。
-5. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `zabbix-https` → `log-forwarder` → `syslog-watch` → `login-watch` → `welcome-mail`。
-6. 重新建立 HBS3 備份工作。
-7. 確認 DNS 查得到名稱、Wi-Fi 能登入、節點能用 LDAP 帳號登入、監控收得到資料。
+4. 把 `nas-backup` 放回 `/share/nas-backup`。將 `vault` 資料夾權限設成 700，裡面的檔案設成 600。
+5. 把 `Container/` 底下各服務的設定放回 `/share/Container/`，私鑰和密碼檔的權限重設成 600。
+6. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `zabbix-https` → `log-forwarder` → `syslog-watch` → `login-watch` → `welcome-mail`。
+7. 重新建立 HBS3 備份工作。
+8. 確認 DNS 查得到名稱、Wi-Fi 能登入、節點能用 LDAP 帳號登入、監控收得到資料。
 
 ## 每季還原演練
 
@@ -227,7 +234,7 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 ### 看結果
 
 - `演練通過`:LDAP 能匯入，備份沒有過舊，NAS 系統設定檔和檢查清單上的容器設定都在。
-- `缺少 <路徑>`:這個設定沒有備份到。到 HBS3 工作檢查來源和篩選條件。
+- `缺少 <路徑>` 表示檔案不存在或為空。歡迎信需要 `nas-backup/vault/secrets/` 下的 `mail-app-pw` 和 `mail-sender`。請檢查 HBS3 工作的來源和篩選條件。
 - `備份缺少 N`:有 N 個帳號或群組在備份之前就存在，備份裡卻沒有。不要用這份備份還原，先查原因。
 - `備份後新增 N`:備份之後才建立的，屬於正常。
 - `超過 8 天`:LDAP 或系統設定的每週備份停了，或還原時選到舊的版本。

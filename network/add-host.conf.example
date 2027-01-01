@@ -24,7 +24,6 @@ DOMAIN=lab.example
 POOLS=node-*=20-29 rpi-*=30-44 jetson-*=45-139 gpu-*=140-149 *=45-139
 EXCLUDE=3
 
-HOSTS_FILE=~/.config/hosts/hosts.d/02-lab.hosts
 HOSTS_PREFIX=ip.lab
 SSH_CONF=~/.ssh/config.d/02-lab.conf
 SSH_PREFIX=lab

@@ -64,6 +64,8 @@ DELEGATE="$DELEGATE_DIR/rootless-docker-delegate.conf"
 PROFILE=/etc/profile.d/rootless-docker.sh
 PAM_PROFILE=/usr/share/pam-configs/rootless-docker
 PREPARE="$DELEGATE_DIR/rootless-docker-prepare.conf"
+BOOT_UNIT=lab-rootless-linger.service
+BOOT="/etc/systemd/system/$BOOT_UNIT"
 STATE=/etc/rootless-docker
 AUTO_LINGER="$STATE/auto-linger"
 DATA=/var/lib/rootless-docker
@@ -305,7 +307,20 @@ subid_main() {
     manager_hint "$USER_NAME"
 }
 
+UI_LANG=en
+t() { if [ "$UI_LANG" = zh ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+say() { t "$1" "$2"; echo; }
+detect_lang() {
+    local lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$lang" in
+        ''|C|C.*|POSIX) ;;
+        *) [ -z "${LANGUAGE:-}" ] || lang="${LANGUAGE%%:*}" ;;
+    esac
+    case "$lang" in [zZ][hH]*) UI_LANG=zh ;; esac
+}
+
 wrap_main() {
+    detect_lang
     local uid sock; uid="$(id -u)"; sock="/run/user/${uid}/docker.sock"
     if [ -z "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ] && eligible_uid "$uid"; then
         export DOCKER_HOST="unix://${sock}"
@@ -313,11 +328,11 @@ wrap_main() {
     case "${1:-}" in ""|--version|-v|--help|-h|help) exec "$REAL_DOCKER" "$@" ;; esac
     if [ "${DOCKER_HOST:-}" = "unix://${sock}" ] && [ ! -S "$sock" ]; then
         [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/${uid}"
-        echo "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
+        say "==> First use: starting your rootless docker daemon (systemctl --user enable --now docker)" "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
         if systemctl --user --no-block enable --now docker.service >/dev/null 2>&1; then
             local _; for _ in $(seq 1 40); do [ -S "$sock" ] && break; sleep 0.5; done
         else
-            echo "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
+            say "Warning: the rootless docker daemon did not start. See systemctl --user status docker, journalctl --user -u docker" "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
         fi
     fi
     exec "$REAL_DOCKER" "$@"
@@ -406,6 +421,7 @@ expected_text() {
         "$PROFILE") profile_text ;;
         "$DELEGATE") delegate_text ;;
         "$PREPARE") prepare_text ;;
+        "$BOOT") boot_text ;;
         *) return 1 ;;
     esac
 }
@@ -416,6 +432,7 @@ current_text() {
         "$PROFILE") profile_text ;;
         "$DELEGATE") delegate_text ;;
         "$PREPARE") prepare_text ;;
+        "$BOOT") boot_text ;;
         *) return 1 ;;
     esac
 }
@@ -450,7 +467,7 @@ ours_file() {
 
 foreign_files() {
     local f
-    for f in "$UNIT" "$PROFILE" "$DELEGATE" "$PREPARE"; do ours_file "$f" || echo "$f"; done
+    for f in "$UNIT" "$PROFILE" "$DELEGATE" "$PREPARE" "$BOOT"; do ours_file "$f" || echo "$f"; done
     ours "$SELF_DST" "lab-rootless-docker" || echo "$SELF_DST"
     if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] || echo "$WRAP"; fi
 }
@@ -504,6 +521,54 @@ prepare_text() {
     printf '[Service]\nExecStartPre=+-/bin/bash -p %s prepare %%i' "$SELF_DST"
 }
 
+boot_text() {
+    cat <<EOF
+[Unit]
+Description=Start rootless docker user managers that could not start at boot
+After=sssd.service systemd-logind.service
+
+[Service]
+Type=exec
+ExecStart=/bin/bash -p ${SELF_DST} linger-boot
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+linger_boot_main() {
+    local n=0 f name uid left
+    local -A tries=()
+    while :; do
+        left=()
+        for f in "$LINGER_DIR"/*; do
+            [ -e "$f" ] || continue
+            name="${f##*/}"
+            ! grep -qxF "$name" "$NO_LINGER" 2>/dev/null || continue
+            uid="$(id -u "$name" 2>/dev/null)" && [ "$(id -nu "$name" 2>/dev/null)" = "$name" ] || { left+=("$name"); unset "tries[$name]"; continue; }
+            in_range "$uid" || continue
+            ! systemctl is-active --quiet "user@${uid}.service" || continue
+            if [ "${tries[$name]:-0}" -ge 5 ]; then
+                [ "${tries[$name]}" -gt 5 ] || log "${name}:試了 5 次還是沒有啟動,不再試"
+                tries[$name]=6
+                continue
+            fi
+            left+=("$name")
+            lock_linger || continue
+            ! systemctl is-active --quiet sssd || tries[$name]=$((${tries[$name]:-0} + 1))
+            if [ -e "$f" ] && ! grep -qxF "$name" "$NO_LINGER" 2>/dev/null; then
+                loginctl enable-linger "$name" 8>&- || true
+                systemctl start --no-block "user@${uid}.service" 8>&- || true
+            fi
+            exec 8>&-
+        done
+        [ ${#left[@]} -gt 0 ] || return 0
+        if [ "$n" -ge 1440 ]; then log "試了一天仍沒有啟動:${left[*]}"; return 0; fi
+        n=$((n + 1))
+        sleep 60
+    done
+}
+
 here_main() {
     need_root
     command -v apt-get >/dev/null || die "不是 Debian/Ubuntu(沒有 apt-get)"
@@ -543,8 +608,10 @@ here_main() {
     write_if_changed "$DELEGATE" 644 "$(delegate_text)" || true
     write_if_changed "$PREPARE" 644 "$(prepare_text)" || true
     write_if_changed "$PROFILE" 644 "$(profile_text)" || true
-    for f in "$UNIT" "$DELEGATE" "$PREPARE" "$PROFILE"; do record_hash "$f" || die "無法記錄 $f 的雜湊($MANAGED)"; done
+    write_if_changed "$BOOT" 644 "$(boot_text)" || true
+    for f in "$UNIT" "$DELEGATE" "$PREPARE" "$PROFILE" "$BOOT"; do record_hash "$f" || die "無法記錄 $f 的雜湊($MANAGED)"; done
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
+    systemctl enable "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 沒有啟用"
     refresh_running "$unit_changed"
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
@@ -559,7 +626,10 @@ remove_main() {
     remove_old_pam
     pkg="$(docker_pkg 2>/dev/null || true)"
     [ -z "$pkg" ] || CUR_SH="$(rootless_sh "$pkg" 2>/dev/null || true)"
-    for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE"; do
+    if [ -e "$BOOT" ] && ours_file "$BOOT"; then
+        systemctl disable --now "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 停用失敗,沒有移除任何檔案"
+    fi
+    for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE" "$BOOT"; do
         if ! ours_file "$f"; then
             warn "$f 不是這支腳本裝的(內容和這支腳本產生的不同),保留"
             continue
@@ -712,6 +782,7 @@ check_main() {
     fi
     [ -x "$SELF_DST" ] && [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] && r_ok "docker 指令 $WRAP -> $SELF_DST" || r_ng "沒有 $SELF_DST 或 $WRAP"
     [ -f "$PROFILE" ] && r_ok "有 $PROFILE" || r_ng "沒有 $PROFILE"
+    systemctl is-enabled --quiet "$BOOT_UNIT" 2>/dev/null && r_ok "開機時沒起來的 rootless 使用者服務會補啟動($BOOT_UNIT)" || r_ng "$BOOT_UNIT 沒有啟用,重跑 here"
     grep -qF "${SELF_DST} prepare" "$PREPARE" 2>/dev/null && r_ok "user manager 啟動前會配 subuid/subgid($PREPARE)" || r_ng "沒有 $PREPARE"
     grep -qx 'Delegate=cpu cpuset io memory pids' "$DELEGATE" 2>/dev/null && r_ok "cgroup 委派 cpu cpuset io memory pids" || r_ng "沒有 $DELEGATE"
     [ -d "$DATA" ] && [ "$(stat -c '%a %U' "$DATA")" = "711 root" ] && r_ok "$DATA 是 root 0711" || r_ng "$DATA 不存在或不是 root 0711"
@@ -861,6 +932,7 @@ case "$cmd" in
     subid)    parse "$@"; subid_main ;;
     linger)   parse "$@"; linger_main ;;
     prepare)  prepare_main "$@" ;;
+    linger-boot) linger_boot_main ;;
     eligible) eligible_uid "$(id -u)" ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
