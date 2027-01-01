@@ -24,6 +24,8 @@ setup() {
             "enable --now apt-daily-upgrade.timer")
                 echo enabled > "$T/enabled"
                 echo active > "$T/active" ;;
+            "enable apt-daily-upgrade.timer") echo enabled > "$T/enabled" ;;
+            "start apt-daily-upgrade.timer") echo active > "$T/active" ;;
             *is-enabled*apt-daily-upgrade.timer*)
                 cat "$T/enabled"
                 grep -qx enabled "$T/enabled" ;;
@@ -39,9 +41,14 @@ setup() {
                 cat "$T/hold" ;;
             "refresh --hold") echo "hold: forever" > "$T/hold" ;;
             "refresh --unhold") : > "$T/hold" ;;
+            "set system refresh.hold="*) echo "hold: ${3#*=}" > "$T/hold" ;;
             *) exit 1 ;;
         esac'
-    stub apt-config 'echo "APT::Periodic::Unattended-Upgrade \"${EFFECTIVE:-0}\";"'
+    stub apt-config '
+        case "$2" in
+            APT::Periodic::Unattended-Upgrade) echo "$2 \"${EFFECTIVE:-0}\";" ;;
+            APT::Periodic::Update-Package-Lists) echo "$2 \"${LISTS:-1}\";" ;;
+        esac'
     setup_done
 }
 teardown() {
@@ -194,7 +201,7 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
 @test "apt-hold:設定檔相同仍停用升級 timer 與 snap,只記一次,remove 可重跑" {
     cp "$T/expected" "$f"
     s here
-    [ "$(cat "$state/timer")" = enabled ]
+    [ "$(cat "$state/timer")" = "enabled active" ]
     [ -f "$state/snap" ]
     touch -d @1000000000 "$state/timer" "$state/snap"
     s here
@@ -209,14 +216,14 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     [ ! -e "$state/timer" ]
     [ ! -e "$state/snap" ]
     s remove
-    [ "$(grep -cx 'systemctl enable --now apt-daily-upgrade.timer' "$T/log/calls")" = 1 ]
+    [ "$(grep -cx 'systemctl enable apt-daily-upgrade.timer' "$T/log/calls")" = 1 ]
     [ "$(grep -cx 'snap refresh --unhold' "$T/log/calls")" = 1 ]
     ! calls | grep -E 'mask|apt-daily\.timer' || false
 }
 
-@test "apt-hold:timer 只有 enabled 或只有 active 都要停用,不動已無限期暫停的 snap" {
+@test "apt-hold:timer 只有 enabled 或只有 active 都要停用並照原狀還原,不動已無限期暫停的 snap" {
     cp "$T/expected" "$f"
-    echo 'hold: 2318-04-12T00:00:00Z' > "$T/hold"
+    echo 'hold: forever' > "$T/hold"
     for mode in enabled active; do
         echo disabled > "$T/enabled"
         echo inactive > "$T/active"
@@ -224,13 +231,12 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
         run s check
         [ "$status" -eq 1 ]
         [[ "$output" == *apt-daily-upgrade.timer* ]]
+        before="$(cat "$T/enabled" "$T/active")"
         s here
-        [ "$(cat "$state/timer")" = enabled ]
         [ ! -e "$state/snap" ]
         s check
         s remove
-        [ "$(cat "$T/enabled")" = enabled ]
-        [ "$(cat "$T/active")" = active ]
+        [ "$(cat "$T/enabled" "$T/active")" = "$before" ]
     done
     ! calls | grep -E 'snap refresh --(un)?hold' || false
 }
@@ -252,11 +258,44 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     [ "$status" -eq 1 ]
     [[ "$output" == *Unattended-Upgrade* ]]
     calls | grep -Fxq 'apt-config dump APT::Periodic::Unattended-Upgrade'
+    LISTS=0 run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *Update-Package-Lists* ]]
 }
 
-@test "apt-hold:沒有 hold、過期或距今不到十年皆不通過,here 改為無限期" {
+@test "apt-hold:從舊版設定直接重跑,保留原有備份,remove 還原" {
+    printf 'APT::Periodic::Unattended-Upgrade "1";\nUnattended-Upgrade::Package-Blacklist {\n    "nvidia-";\n};\n' > "$T/old"
+    printf 'APT::Periodic::Unattended-Upgrade "0";' > "$T/before"
+    for kind in absent orig; do
+        mkdir -p "$state"
+        cp "$T/old" "$f"
+        if [ "$kind" = absent ]; then : > "$absent"; else cp "$T/before" "$orig"; fi
+        s here
+        s check
+        cmp "$T/expected" "$f"
+        [ "$kind" = absent ] || cmp "$T/before" "$orig"
+        s remove
+        if [ "$kind" = absent ]; then [ ! -e "$f" ]; else cmp "$T/before" "$f"; fi
+        rm -f "$f"
+    done
+}
+
+@test "apt-hold:remove 還原原本有期限的 snap 暫停,已過期的改為解除" {
+    later="$(date -u -d '+30 days' +%FT%TZ)"
+    echo "hold: $later" > "$T/hold"
     s here
-    for when in '' '2026-12-14T12:57:00Z' '+3 days' '+90 days' '+10 years -1 day'; do
+    s check
+    s remove
+    [ "$(cat "$T/hold")" = "hold: $later" ]
+    echo 'hold: 2026-12-14T12:57:00Z' > "$T/hold"
+    s here
+    s remove
+    [ ! -s "$T/hold" ]
+}
+
+@test "apt-hold:沒有 hold、過期或有期限皆不通過,here 改為無限期" {
+    s here
+    for when in '' '2026-12-14T12:57:00Z' '+3 days' '+90 days' '+20 years'; do
         : > "$T/hold"
         if [ -n "$when" ]; then
             echo "hold: $(date -u -d "$when" +%FT%TZ)" > "$T/hold"
@@ -267,8 +306,6 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
         s here
         s check
     done
-    echo "hold: $(date -u -d '+10 years +1 day' +%FT%TZ)" > "$T/hold"
-    s check
     calls | grep -qx 'snap refresh --time --abs-time'
 }
 
