@@ -129,7 +129,6 @@ services|log-forwarder/test/run.sh|${{ !cancelled() && steps.diff.outputs.log-fo
 services|log-forwarder/test/parallel-test.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
 services|log-forwarder/test/deploy-test.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
 services|dns/test/run.sh|${{ !cancelled() && steps.diff.outputs.dns != 'false' }}
-services|test/run.sh|${{ !cancelled() && steps.diff.outputs.dns != 'false' }}
 services|jump/test/run.sh|${{ !cancelled() && steps.diff.outputs.jump != 'false' }}
 services|gateway/test/run.sh|${{ !cancelled() && steps.diff.outputs.gateway != 'false' }}
 services|tools/test/run.sh|${{ !cancelled() && steps.diff.outputs.tools != 'false' }}
