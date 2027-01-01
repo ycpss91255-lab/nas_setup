@@ -50,10 +50,12 @@ teardown() { lab_teardown; rm -f "$CONF"; }
 }
 
 @test "安裝:後面的主機拒絕密碼時,還沒試的不再試" { rejected_later $ADD; }
+@test "安裝:登入成功但不能 sudo 時,其他主機照常執行" { no_sudo_keeps_others $ADD; }
 @test "安裝:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $ADD; }
 @test "安裝:密碼不會匯出到子程序" { no_exported_password $ADD; }
 @test "安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $ADD; }
 @test "移除:後面的主機拒絕密碼時,還沒試的不再試" { rejected_later $RM; }
+@test "移除:登入成功但不能 sudo 時,其他主機照常執行" { no_sudo_keeps_others $RM; }
 @test "移除:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $RM; }
 @test "移除:密碼不會匯出到子程序" { no_exported_password $RM; }
 @test "移除:中斷時等遠端子程序結束才清暫存" { waits_for_children $RM; }

@@ -194,12 +194,31 @@ wrong_password() {
 
 rejected_later() {
     lab_passwords right
-    touch "$S"/{a,b,c}.nokey "$S/b.nosudo"
+    touch "$S"/{a,b,c}.nokey "$S/b.toomany"
     lab_run "$@" --host a,b,c --jobs 1
     [ "$status" -ne 0 ]
     [ -e "$S/finished.a" ]; [ ! -e "$S/started.b" ]
     ! grep -q ' c$' "$S/tries" || false
     [[ "$output" == *"成功 1 台，失敗 0 台，未執行 2 台"* ]]
+    grep -rq 沒有再試 "$S/state" --include=c.log
+}
+
+no_sudo_keeps_others() {
+    lab_passwords right
+    touch "$S"/{a,b,c}.nokey "$S/b.nosudo"
+    lab_run "$@" --host a,b,c --jobs 1
+    [ "$status" -ne 0 ]
+    [ -e "$S/finished.a" ]; [ ! -e "$S/started.b" ]; [ -e "$S/finished.c" ]
+    [[ "$output" == *"成功 2 台，失敗 0 台，未執行 1 台"* ]]
+}
+
+key_login_rejected_later() {
+    lab_passwords right
+    touch "$S/b.nosudo"
+    lab_run "$@" --host a,b,c --jobs 1
+    [ "$status" -ne 0 ]
+    [ ! -e "$S/started.b" ]
+    ! grep -q ' c$' "$S/tries" || false
 }
 
 rejected_keeps_others() {

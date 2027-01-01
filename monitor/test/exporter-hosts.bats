@@ -87,10 +87,14 @@ gpu_lab() {
 @test "gpu 移除:中斷時停下遠端工作並清掉暫存" { interrupted $GPU_RM; }
 
 @test "gpu 安裝:後面的主機拒絕密碼時,還沒試的不再試" { rejected_later $GPU; }
+@test "gpu 安裝:登入成功但不能 sudo 時,其他主機照常執行" { no_sudo_keeps_others $GPU; }
+@test "gpu 安裝:用金鑰登入後 sudo 拒絕密碼時,還沒試的不再試" { key_login_rejected_later $GPU; }
 @test "gpu 安裝:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $GPU; }
 @test "gpu 安裝:密碼不會匯出到子程序" { no_exported_password $GPU; }
 @test "gpu 安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $GPU; }
 @test "gpu 移除:後面的主機拒絕密碼時,還沒試的不再試" { rejected_later $GPU_RM; }
+@test "gpu 移除:登入成功但不能 sudo 時,其他主機照常執行" { no_sudo_keeps_others $GPU_RM; }
+@test "gpu 移除:用金鑰登入後 sudo 拒絕密碼時,還沒試的不再試" { key_login_rejected_later $GPU_RM; }
 @test "gpu 移除:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $GPU_RM; }
 @test "gpu 移除:密碼不會匯出到子程序" { no_exported_password $GPU_RM; }
 @test "gpu 移除:中斷時等遠端子程序結束才清暫存" { waits_for_children $GPU_RM; }
