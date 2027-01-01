@@ -255,6 +255,79 @@ docker exec "$target" cat /work/stats > "$work/stats"
 check '管線關閉時仍執行到壞資料' test "$(grep -c ' ADD dn="cn=broken,' "$work/stats")" = 2
 check '管線關閉時仍回復原有資料' same_as "$work/empty"
 
+stage='DN 逸出逗號超出搜尋基底'
+escaped='cn=sample\,dc=example,dc=com'
+for form in plain base64; do
+    {
+        cat "$ldif"
+        if [[ $form == plain ]]; then
+            printf '\ndn: %s\n' "$escaped"
+        else
+            printf '\ndn:: %s\n' "$(printf %s "$escaped" | base64 -w0)"
+        fi
+        printf 'objectClass: organizationalRole\ncn: sample\n'
+    } > "$work/escaped.ldif"
+    docker exec "$target" cat /work/stats > "$work/before"
+    run_restore here --ldif "$work/escaped.ldif" "${target_args[@]}"
+    check "$form 逸出逗號的 DN 使 here 失敗" test "$status" = 1
+    docker exec "$target" cat /work/stats > "$work/after"
+    check "$form 逸出逗號的 DN 沒有寫入請求" awk '
+        NR==FNR {before=NR; next}
+        FNR>before && / op=[0-9]+ (ADD|DEL|MOD|MODRDN) / {exit 1}
+    ' "$work/before" "$work/after"
+done
+
+stage='匯入期間其他程序新增同名項目'
+docker exec -i "$target" bash -c 'cat > /usr/local/bin/ldapadd; chmod 755 /usr/local/bin/ldapadd' <<'WRAP'
+#!/usr/bin/env bash
+file=${!#}
+if grep -qx 'dn: ou=race,dc=example,dc=com' "$file"; then
+    for name in race later; do
+        printf 'dn: ou=%s,dc=example,dc=com\nobjectClass: organizationalUnit\nou: %s\ndescription: other\n' "$name" "$name" |
+            /usr/bin/ldapadd -x -H ldapi:/// -D cn=admin,dc=example,dc=com -y /work/root.pw >/dev/null
+    done
+fi
+if grep -qx 'dn: ou=lost,dc=example,dc=com' "$file"; then
+    /usr/bin/ldapadd "$@"
+    exit 255
+fi
+exec /usr/bin/ldapadd "$@"
+WRAP
+units() {
+    local name
+    for name in "$@"; do
+        printf '\ndn: ou=%s,dc=example,dc=com\nobjectClass: organizationalUnit\nou: %s\n' "$name" "$name"
+    done
+}
+has_unit() {
+    docker exec "$target" ldapsearch "${auth[@]}" -LLL -s base -b "ou=$1,$base" 1.1 >/dev/null
+}
+drop_unit() {
+    docker exec "$target" ldapdelete "${auth[@]}" "ou=$1,$base" >/dev/null
+}
+mkdir "$work/race-tmp"
+{ cat "$ldif"; units first race later; } > "$work/race.ldif"
+TMPDIR="$work/race-tmp" run_restore here --ldif "$work/race.ldif" "${target_args[@]}"
+check '同名項目使 here 失敗' test "$status" = 1
+check '失敗時保留其他程序新增的同名項目' has_unit race
+check '失敗時保留尚未匯入就出現的項目' has_unit later
+check '本次新增的項目有退回' test "$(has_unit first && echo yes || echo no)" = no
+check '要求人工處理' grep -q '回復失敗' "$work/output"
+drop_unit race
+drop_unit later
+check '移除其他程序的項目後與原本相同' same_as "$work/empty"
+
+stage='新增結果無法確認'
+{ cat "$ldif"; units lost; } > "$work/lost.ldif"
+TMPDIR="$work/race-tmp" run_restore here --ldif "$work/lost.ldif" "${target_args[@]}"
+check '結果不明使 here 失敗' test "$status" = 1
+check '結果不明的項目保留' has_unit lost
+check '結果不明時要求人工處理' grep -q '回復失敗' "$work/output"
+drop_unit lost
+check '移除不明項目後與原本相同' same_as "$work/empty"
+docker exec "$target" rm /usr/local/bin/ldapadd
+rm -rf "$work/race-tmp"
+
 stage='匯入途中送出 INT'
 awk 'BEGIN {RS=""} /^dn: ou=people,/ {print}' "$ldif" |
     docker exec -i "$target" ldapadd "${auth[@]}" >/dev/null
