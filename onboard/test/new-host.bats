@@ -1336,6 +1336,15 @@ esac'
     [[ "$output" == *"類別用 gpu"* ]]
 }
 
+@test "new-host:auto 機型名稱存在但讀不到時停止，不當成其他主機" {
+    auto_setup
+    mkdir "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/log/probes")" = probe ]
+    [ -z "$(steps)" ]
+}
+
 @test "new-host:auto 的 AUTO_CLASS_RPI 無效時不登入" {
     auto_setup
     echo AUTO_CLASS_RPI=missing >> "$T/onboard.conf"

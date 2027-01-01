@@ -652,7 +652,7 @@ stage_monitor() {
     [ "$status" -eq 0 ]
     grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-users '
     grep 'install-sssd-ldap.sh' <<< "$output" | grep -Eq -- '--sudo-groups group-admins( |$)'
-    [[ "$output" == *"install-rootless-docker.sh here"*"server-mode.sh here"*"install-node-exporter.sh"* ]]
+    [[ "$output" == *"install-rootless-docker.sh here"*"install-syslog.sh here"*"server-mode.sh here"*"install-node-exporter.sh"* ]]
     [[ "$output" != *"install-gpu-exporter.sh"* ]]
     grep -q '^AUTO_CLASS_RPI=rpi$' /repo/onboard/onboard.conf.example
     grep -q '^| `rpi` |' /repo/onboard/README.md
