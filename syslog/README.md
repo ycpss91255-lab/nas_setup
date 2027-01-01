@@ -257,23 +257,33 @@ NAS 每天 09:00 檢查一次本機設定的到期項目，到期前 30 天、15
 - NAS 關機漏跑時，下次執行若已在區間內(例如剩 29 天、30 天那筆還沒送)就補送一筆;第一次設定時已剩 15 天以內，只送 15 天那筆。
 - 到期日改了會重新計算。
 - 已過期或剩超過 30 天不送。格式錯誤的行會略過，不影響其他項目。
+- 清單讀不到、連結失效或沒有任何有效項目時，只送一筆 Err，訊息為 `Expiry reminder: the item list is missing or empty.`。新安裝的空清單也會觸發。排程讀到有效項目後不寄恢復通知，之後再發生才會重送。
 - 送不出去(NAS syslog 沒回應)時不記錄，隔天再送。
 - 執行時間落在 [`mail-pause.sh`](mail-pause.sh) 暫停期間時，紀錄照常保存但不會寄信，也不會補寄。
 
 ### 安裝(只做一次，重跑不會產生重複排程)
 
 1. 把 `syslog/expiry-reminder.sh`、`syslog/install-expiry-reminder.sh` 複製到 NAS。
-2. 在 NAS 上執行，第一個參數是安裝目錄(要在 `/share/` 底下的磁碟區，重開機才不會消失),第二個是 NAS 的 Syslog 伺服器位址(NAS 的區網 IP,不能用 `127.0.0.1`,NAS 會丟掉本機送進來的紀錄):
+2. 安裝目錄要放在 `/share/` 底下的磁碟區，重開機才不會消失。第二個參數填 NAS 的區網位址，使用迴送位址會讓 NAS 丟掉紀錄。
+3. 第三個參數選填，建議填已納入備份的共用資料夾內的清單絕對路徑。先確認上層目錄已存在，再替換範例中的路徑與位址，在 NAS 上執行以下指令。
 
 ```bash
-sudo bash install-expiry-reminder.sh /share/<磁碟區>/expiry-reminder <NAS 區網 IP>
+sudo bash install-expiry-reminder.sh '/share/<磁碟區>/expiry-reminder' 192.0.2.10 '/share/<共用資料夾>/expiry-items.conf'
 ```
 
 安裝會複製腳本、寫入 `expiry-reminder.conf`、在 `/etc/config/crontab` 加入帶 `#nas_setup-expiry-reminder` 標記的排程。已存在的到期項目與送出紀錄不會被覆蓋。
 
+指定第三個參數後，安裝目錄的 `expiry-items.conf` 會成為指向共用資料夾清單的符號連結。兩處都沒有清單時會在共用資料夾建立空檔。省略第三個參數時沿用安裝目錄的清單，已有的連結即使失效也會保留。
+
+### 搬移舊清單與還原
+
+- 搬移時沿用原安裝目錄，加上第三個參數重跑安裝指令。若目標檔不存在，安裝程式會先把舊清單內容寫入目標檔，權限設為 `600`，再將原檔換成連結。
+- 若兩處的一般檔案內容不同，安裝會停止，所有檔案維持原樣。請先合併項目，將合併結果存回兩處，確認內容一致後再重跑。
+- NAS 重建後，先從備份還原 `/share/<共用資料夾>/expiry-items.conf`，再用相同的第三個參數重新安裝。若只有連結失效，將清單還原到連結指向的位置即可。
+
 ### 新增到期項目
 
-到期項目只放在 NAS 本機，不進 repo。編輯安裝目錄裡的 `expiry-items.conf`,每行一筆 `名稱|到期日`,日期格式 `YYYY-MM-DD`,空行與 `#` 開頭的行會略過。格式參考 [`expiry-items.conf.example`](expiry-items.conf.example):
+直接編輯 `/share/<共用資料夾>/expiry-items.conf`。若清單仍放在安裝目錄，就編輯該目錄的 `expiry-items.conf`。清單不放入版本庫。每行一筆 `名稱|到期日`，日期格式為 `YYYY-MM-DD`，空行與 `#` 開頭的行會略過。格式可參考 [`expiry-items.conf.example`](expiry-items.conf.example)。
 
 ```text
 example-item|2030-01-01

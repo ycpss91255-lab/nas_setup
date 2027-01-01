@@ -32,12 +32,21 @@ py=/usr/local/Python3/bin/python3
 exec 9>>expiry-reminder.lock
 "$py" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 
+marker=expiry-reminder.empty
+valid=0
+if [[ ! -f expiry-items.conf ]] || ! exec 8< expiry-items.conf; then
+    exec 8< /dev/null
+fi
 while IFS= read -r line || [[ -n $line ]]; do
     [[ $line == \#* || $line != *'|'* ]] && continue
     name=${line%%|*}
     expiry=${line#*|}
     [[ $name =~ [^[:space:]] ]] || continue
     seconds=$(date_seconds "$expiry") || continue
+    if (( ! valid )); then
+        valid=1
+        rm -f "$marker"
+    fi
     days=$(( (seconds - today) / 86400 ))
 
     for threshold in 30 15; do
@@ -68,4 +77,10 @@ PY
             fi
         fi
     done
-done < expiry-items.conf
+done <&8
+
+if [[ $valid == 0 && ! -e $marker ]]; then
+    if send_reminder 'Expiry reminder: the item list is missing or empty.'; then
+        : > "$marker"
+    fi
+fi
