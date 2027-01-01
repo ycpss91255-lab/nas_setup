@@ -27,10 +27,10 @@ usage() {
   --rootless yes|no    yes(預設)= 用 ../ldap/install-rootless-docker.sh check 檢查(有 --ldap-user 時也檢查該帳號),
                        no = 這台不該有 rootless 設定
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
-  --device-group NAME  設備用的 LDAP 群組，預設留空不檢查。設定後出現在任何主機權限都列為問題
+  --device-group NAME  設備用的 LDAP 群組，預設留空不檢查。設定後檢查外接設備授權，且群組出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,devices,syslog,hostaudit,servermode,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -515,6 +515,7 @@ here() {
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
     skipped rootless || check_rootless
+    [ -z "$DEVICE_GROUP" ] || skipped devices || { r="$(result bash "$DIR/device-access.sh" check --group "$DEVICE_GROUP")" && ok "$r" || ng "$r"; }
     skipped syslog  || check_syslog
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }
     [ "$SERVER_MODE" -eq 0 ] || skipped servermode || { r="$(result bash "$DIR/server-mode.sh" check)" && ok "$r" || ng "$r"; }
