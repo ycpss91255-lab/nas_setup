@@ -393,6 +393,10 @@ has() { [[ $output == *"$1"* ]]; }
 0|ssh,-R,1:localhost:2,-o,ClearAllForwardings=yes,secret-host
 0|ssh,-oclearallforwardings yes,secret-host,-R,1:localhost:2
 0|ssh,-o,Tunnel=no,secret-host
+0|ssh,-oTunnel=no,-oTunnel=yes,secret-host
+1|ssh,-oClearAllForwardings=no,-oClearAllForwardings=yes,-R,1:localhost:2,secret-host
+0|ssh,-W,localhost:22,-R,1:localhost:2,secret-host
+1|ssh,-W,localhost:22,-oClearAllForwardings=no,-R,1:localhost:2,secret-host
 0|ssh,secret-host,ls,-R,/tmp
 0|ssh,-L,80:localhost:80,secret-host
 0|ssh,-i,-R,secret-host
@@ -414,7 +418,10 @@ LINES
 
 @test "autossh 服務不寫出連到哪裡" {
     tool systemctl 'case $1 in list-units) echo "autossh@secret-host.service loaded active running x";; *) echo "autossh@secret-host.service enabled enabled";; esac'
+    mkdir -p a/home/user-a/.config/systemd/user
+    : > a/home/user-a/.config/systemd/user/autossh@secret-host.service
     scan a
+    has $'INST\t檔名\troot\tautossh@.service\t/home/user-a/.config/systemd/user/autossh@.service'
     has $'RUN\t服務\troot\tautossh@.service'
     has $'INST\t服務\troot\tautossh@.service'
     [[ $output != *secret-host* ]]
