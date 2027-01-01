@@ -51,6 +51,14 @@ batch_sudo() {
     grep -q nas-ask "$WORK/ask.$1" || : > "$WORK/unused.$1"
 }
 
+batch_docker() {
+    batch_sudo "$1" -v || { REASON="${T_SHOW[$1]%@*} 不能 sudo"; return 1; }
+    if r_ssh_in "$1" "sudo -S -p nas-ask docker info" < "$WORK/pw.$1" 2> "$WORK/ask.$1" >/dev/null; then return 0; fi
+    REASON="docker 服務沒有回應,或 sudo 不允許執行 docker"
+    [ ! -e "$WORK/unused.$1" ] || ! grep -q nas-ask "$WORK/ask.$1" || REASON="${T_SHOW[$1]%@*} 不能 sudo"
+    return 1
+}
+
 batch_rejected() {
     [ -s "$WORK/pw.$1" ] || return 1
     case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*)

@@ -193,7 +193,7 @@ add_host() {
 
 # T_SUDO:none = 直接用 docker;nopw = sudo 不用密碼;pw = sudo 要密碼
 precheck() {
-    local i="$1" bad="${T_SHOW[$1]%@*} 無法使用 docker(不在 docker 群組,sudo 也失敗)"
+    local i="$1"
     REASON=""
     r_open "$i" || { REASON="SSH 登入失敗"; return 1; }
     r_ssh "$i" 'command -v docker' >/dev/null 2>&1 || { REASON="沒有 docker"; return 1; }
@@ -202,12 +202,11 @@ precheck() {
     else
         get_pw "$i" || { REASON="沒有密碼"; return 1; }
         if [ -n "${MH_OUT:-}" ]; then
-            r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1 \
-                || { REASON="$bad"; return 1; }
-            bad="docker 服務沒有回應,或 sudo 不允許執行 docker"
+            batch_docker "$i" || return 1
+        else
+            r_ssh_in "$i" "sudo -S -p '' docker info" < "${WORK}/pw.$i" >/dev/null 2>&1 \
+                || { REASON="${T_SHOW[$i]%@*} 無法使用 docker(不在 docker 群組,sudo 也失敗)"; return 1; }
         fi
-        r_ssh_in "$i" "sudo -S -p '' docker info" < "${WORK}/pw.$i" >/dev/null 2>&1 \
-            || { REASON="$bad"; return 1; }
         T_SUDO[i]=pw
     fi
 }
