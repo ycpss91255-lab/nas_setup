@@ -369,7 +369,7 @@ has() { [[ $output == *"$1"* ]]; }
     local n=100 want line
     while IFS='|' read -r want line; do
         process a "$n" ssh /usr/bin/ssh [1]
-        printf '%b' "${line//,/\\0}" > "a/proc/$n/cmdline"
+        printf '%s,' "$line" | tr ',' '\0' > "a/proc/$n/cmdline"
         scan a
         if [ "$want" = 1 ]; then
             [[ $output == *$'RUN\t反向 SSH\troot\tssh\t'* ]] || { echo "漏報 $line"; return 1; }
@@ -395,6 +395,17 @@ has() { [[ $output == *"$1"* ]]; }
 LINES
 }
 
+@test "看不出轉送設定的 SSH 列為沒讀到" {
+    process a 30 ssh /usr/bin/ssh [1]
+    printf 'ssh: /home/user-a/secret-host [mux]\0\0\0' > a/proc/30/cmdline
+    process a 31 ssh /usr/bin/ssh [1]
+    printf 'ssh\0-%s\0secret-host\0' "$(printf 'v%.0s' {1..5000})" > a/proc/31/cmdline
+    check --hosts host-a
+    [ "$status" = 1 ]
+    [[ $output == *'反向 SSH'*'共用連線'* && $output == *'反向 SSH'*'參數太長'* ]]
+    [[ $output != *secret-host* ]]
+}
+
 @test "同名的開發工具不算打洞程式" {
     process a 30 node /usr/bin/node [1]
     printf 'node\0/home/user-a/app/node_modules/.bin/nps\0build\0' > a/proc/30/cmdline
@@ -404,18 +415,24 @@ LINES
 
 @test "遠端桌面分開列，不算例外" {
     process a 21 anydesk /usr/bin/anydesk [1]
-    process a 22 rustdesk /usr/bin/rustdesk [1]
+    process a 22 rustdesk /usr/bin/RustDesk.AppImage [1]
+    echo other > a/proc/22/comm
     echo 'installed teamviewer' > a/pkgs
     mkdir -p a/home/user-a
     printf x > a/home/user-a/AnyDesk
     printf x > a/home/user-a/RustDesk.AppImage
     printf x > a/home/user-a/ToDesk.exe
     chmod 755 a/home/user-a/*
+    mkdir -p a/opt/teamviewer a/opt/easytier
+    printf x > a/opt/teamviewer/helper
+    printf x > a/opt/easytier/helper
+    chmod 755 a/opt/*/helper
     check --hosts host-a
     [ "$status" = 0 ]
     report=${output#*## 遠端桌面}
     report=${report%%'## 已允許'*}
-    [[ $report == *anydesk*rustdesk*teamviewer* ]]
+    [[ $report == *anydesk*RustDesk.AppImage*執行中*teamviewer* ]]
+    [[ $output != *helper* ]]
     [[ $report == *AnyDesk* && $report == *RustDesk.AppImage* && $report == *ToDesk.exe* ]]
     report=${output#*## 執行中}
     [[ ${report%%'## 遠端桌面'*} != *desk* ]]
