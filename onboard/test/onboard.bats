@@ -2092,6 +2092,41 @@ personal() {
     [[ "$(steps)" == *admin-account.sh* && "$(steps)" != *remove-account.sh* ]]
 }
 
+resume_as_admin() {
+    personal
+    reboot_ssh
+    sed -i '3i if [[ "$*" == *PubkeyAuthentication=no* ]]; then echo "Permission denied (publickey)" >&2; exit 255; fi' "$T/bin/ssh"
+    admin="$(sed -n 's/^ADMIN_USER=//p' "$T/onboard.conf")"
+    session="$(sed -n 's/^SESSION_USER=//p' "$T/onboard.conf")"
+    printf '0\n0\n' > "$T/results"
+    run reboot_remote --from tailscale --until verify --one-session --login "$admin" "$@"
+    [ "$status" -eq 0 ]
+    [[ "$(calls)" != *--remove-account* ]]
+}
+
+@test "備援帳號從 tailscale 續跑，從 reboot 起改用個人帳號" {
+    resume_as_admin
+    calls | grep -q "$admin@.*sudo bash.*--from tailscale --until monitor"
+    calls | grep -q "$session@.*sudo bash.*--from reboot --until verify"
+}
+
+check_cleanup_session() {
+    resume_as_admin "$@"
+    calls | grep -q "$admin@.*sudo bash.*--from tailscale --until gpu-exporter"
+    mapfile -t checks < <(calls | grep "$session@" | grep -E ' true$|sudo bash.*onboard/onboard.sh here')
+    [[ "${checks[0]}" == *"PreferredAuthentications=publickey"*"$session@"*" true" ]]
+    [[ "${checks[1]}" == *"sudo bash"*"--from cleanup --until verify"* ]]
+}
+
+@test "備援帳號指定 --skip reboot，從 cleanup 起確認個人金鑰並改用個人帳號" {
+    check_cleanup_session --skip reboot
+}
+
+@test "備援帳號依類別跳過 reboot，從 cleanup 起確認個人金鑰並改用個人帳號" {
+    echo CLASS_cluster_SKIP=reboot >> "$T/onboard.conf"
+    check_cleanup_session
+}
+
 @test "上線、重開、清理與驗證全程只對備援帳號檢查拒絕密碼" {
     personal
     reboot_ssh

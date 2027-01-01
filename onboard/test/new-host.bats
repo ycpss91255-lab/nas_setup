@@ -1165,7 +1165,8 @@ personal() { printf 'SESSION_USER=ldapuser\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/o
 INPUT
     [ "$status" -eq 1 ]
     [[ "$output" == *"管理帳號 opsadmin"*"個人管理帳號 ldapuser 的密碼"* ]]
-    [[ "$output$(steps)$(calls)" != *s3cret* && ! -e "$T/log/leak" ]]
+    [[ "$output$(steps)$(calls)" != *s3cret* ]]
+    [ ! -e "$T/log/leak" ]
     grep -q -- '--session-pw-file .*session.pw' "$T/log/steps"
     retry="$(grep 'new-host.sh .*--from admin' <<< "$output")"
     [[ "$retry" != *"$XDG_RUNTIME_DIR"* && "$retry" != *--session-pw-file* ]]
@@ -1199,6 +1200,19 @@ INPUT
         retry="$(grep 'new-host.sh .*--from' <<< "$output")"
         [[ "$retry" == *"--login installer"*"--session-pw-file $T/default.pw"* ]]
     done
+}
+
+@test "備援帳號在 tailscale 失敗，續跑指令保留 --login 且不帶 --remove-account" {
+    personal
+    admin="$(sed -n 's/^ADMIN_USER=//p' "$T/onboard.conf")"
+    echo 'tailscale 1' > "$T/onboard-rc"
+    run no_tty --login "$admin" --from tailscale --skip ldap,monitor --reboot manual --login-pw-file "$T/default.pw" --session-pw-file "$T/default.pw"
+    [ "$status" -eq 1 ]
+    [[ "$(steps)" == *"--from tailscale"*"--login $admin"* ]]
+    [[ "$(steps)" != *--remove-account* ]]
+    retry="$(grep 'new-host.sh .*--from tailscale' <<< "$output")"
+    [[ "$retry" == *"--login $admin"* ]]
+    [[ "$retry" != *--remove-account* ]]
 }
 
 @test "個人密碼檔拒絕寬鬆權限與 repo 路徑，說明列出無人操作參數" {
