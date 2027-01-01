@@ -455,7 +455,12 @@ def listing():
     with patch.object(os, "access", return_value=True):
         assert all(("可讀寫" in out) == zh and ("read and write" in out) != zh for zh, out in outputs())
     with patch.object(os, "access", return_value=False):
-        assert all(("無讀寫權限" in out) == zh and ("no access" in out) != zh for zh, out in outputs())
+        assert all(("無讀寫權限" in out) == zh and ("cannot read and write" in out) != zh for zh, out in outputs())
+    for env, text in (({"LANG": "en_US.UTF-8"}, "Failed: boom"), ({"LANG": "zh_TW.UTF-8"}, "執行失敗：boom")):
+        with patch.dict(os.environ, env), patch.object(os, "access", side_effect=OSError("boom")):
+            for key in ("LANGUAGE", "LC_ALL", "LC_MESSAGES"):
+                os.environ.pop(key, None)
+            assert call("list", result=1, uid=1201).strip() == text
 
 
 def ldap():

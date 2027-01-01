@@ -320,3 +320,11 @@ no_zh() { local rc=0; LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef
     for a in --check --remove; do run s $a; [ "$status" -ne 0 ]; no_zh "$output"; done
     run bash /repo/ldap/trust-lab-ca-browser.sh --check; [ "$status" -ne 0 ]; no_zh "$output"
 }
+
+@test "trust-ca:--ca 後面的值不當成 --lang" {
+    browsers
+    LANG=C run s --ca --lang --yes
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Cannot read --lang"* ]]
+}

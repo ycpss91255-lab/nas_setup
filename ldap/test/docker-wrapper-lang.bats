@@ -26,6 +26,9 @@ first_use() {
     echo "$output"
     [ "$status" -eq 0 ]
     [ "${lines[-1]}" = 'real-docker ps' ]
+    run runuser -u dwl1 -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" DOCKER_HOST=unix:///run/user/4201/docker.sock "$@" sh -c 'docker ps 2>/dev/null'
+    [ "$output" = 'real-docker ps' ]
+    run runuser -u dwl1 -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" DOCKER_HOST=unix:///run/user/4201/docker.sock "$@" docker ps
 }
 
 @test "docker 包裝指令:第一次啟動與啟動失敗的提示依系統語言顯示" {
