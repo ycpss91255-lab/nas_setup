@@ -45,13 +45,15 @@ batch_save() {
 
 batch_rejected() {
     [ -s "$WORK/pw.$1" ] || return 1
-    case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*) r_ssh "$1" true >/dev/null 2>&1; return ;; esac
+    case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*) [ "$B_SSH" -ne 255 ]; return ;; esac
     [ ! -S "$WORK/cm-$1" ] && grep -Eq "$B_DENIED" "$WORK/err.$1"
 }
 
 batch_check_one() {
     local rc=0
-    B_I="${B_INDEX[$1]}"; B_OUT="$MH_OUT"; REASON=""
+    B_I="${B_INDEX[$1]}"; B_OUT="$MH_OUT"; REASON=""; B_SSH=0
+    eval "batch_$(declare -f r_ssh_in)"
+    r_ssh_in() { B_SSH=0; batch_r_ssh_in "$@" || B_SSH=$?; return "$B_SSH"; }
     exec 2> "$WORK/err.$B_I"
     trap batch_save EXIT
     precheck "$B_I" || rc=$?
@@ -144,7 +146,8 @@ batch_script() {
 
 batch_stop() {
     local rdir="${T_RDIR[$B_I]:-}" left="$WORK/left.$B_I" match groups
-    if [ "$B_DONE" -eq 1 ] || ! [[ "$rdir" =~ ^/tmp/[A-Za-z0-9.-]+$ ]]; then rm -f "$left"; return 0; fi
+    if [ "$B_DONE" -eq 1 ]; then rm -f "$left"; return 0; fi
+    [[ "$rdir" =~ ^/tmp/[A-Za-z0-9.-]+$ ]] || return 0
     echo "$rdir" > "$left"
     match="[/]${rdir#/}"
     groups="$(batch_root "$B_I" "bash -c 'p=\$(pgrep -d, -f \"$match\") || { [ \$? -eq 1 ]; exit; }; g=\$(ps -o pgid= -p \$p) || exit 3; echo \$g'")" || return 0
@@ -159,7 +162,7 @@ batch_stop() {
 batch_run_one() {
     local rc=0
     B_I="${B_INDEX[$1]}"; B_DONE=0
-    echo "遠端暫存目錄" > "$WORK/left.$B_I"
+    echo "名稱不明的 /tmp/nas-* 暫存目錄" > "$WORK/left.$B_I"
     trap batch_stop EXIT
     run_on "$B_I" || rc=$?
     B_DONE=1
