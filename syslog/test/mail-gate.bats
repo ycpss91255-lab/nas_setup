@@ -333,7 +333,9 @@ prepare_upgrade() {
     receiver_start
     install_syslog
     [[ $output != *"重跑"* ]]
-    for i in $(seq -w 2 5); do wait_mark "MARK-RB-$i"; done
+    for i in $(seq 5); do wait_mark "MARK-RB-$i"; done
+    sleep 1
+    [ "$(grep -ac MARK-RB- "$S/received")" = 5 ]
     [ "$(pri_of MARK-RB-5)" = 12 ]
 }
 

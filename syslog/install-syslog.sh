@@ -483,7 +483,7 @@ remote_main() {
  目標機器 :${names[*]}
  送到     :${NAS_HOST}:${PORT}(TCP)
  送出內容 :auth、authpriv 全部;其他程式(含 kern)warning 以上
- 斷線時   :暫存在 ${SPOOL}(兩段各約 ${QUEUE_MAX}),連回來後補送
+ 斷線時   :暫存在 ${SPOOL}(最多 ${QUEUE_MAX}),連回來後補送
  時區     :${TZONE}
  會修改   :${CONF}、${DROPIN}(沒有 rsyslog 會先安裝)、時區
 ======================================
