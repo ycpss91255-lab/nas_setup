@@ -44,6 +44,22 @@ case "${!#}" in
         bash -c "${cmd//\/share\/dns\/hosts/$T/hosts}" ;;
     *"hosts.bak-"*) cmd=${!#}; bash -c "${cmd//\/share\/dns\/hosts/$T/hosts}" ;;
     'ip -4 route show default') echo "default via $gw dev eth0" ;;
+    "curl -q -sk --noproxy '*' --max-time 60 -w '%{http_code}' -K -")
+        [[ "$1" == -T && "$*" == *" nas.example.net curl "* ]]
+        IFS= read -r url
+        [[ "$url" == 'url = "https://127.0.0.1:443/'* ]] || exit 1
+        drop=$(cat "$T/drop" 2>/dev/null || true)
+        if [[ "$drop" == asd* && "$url" == */asd\?* ]]; then
+            echo asd >> "$T/dropped"
+            [ "$drop" != asd ] || rm "$T/drop"
+            echo 'ssh: 連線中斷' >&2
+            exit 255
+        fi
+        { printf 'url = "http://127.0.0.1:%s/%s\n' "$(cat "$T/port")" "${url#*443/}"; cat; } | bash -c "${!#}"
+        if [ "$drop" = combo ] && [[ "$url" == */combo\?* ]]; then
+            echo 'ssh: 連線中斷' >&2
+            exit 255
+        fi ;;
     curl*) echo OK ;;
     'cat /etc/config/nm_dhcpd.conf') cat "$T/nm_dhcpd.conf" ;;
     'cat /etc/config/nm.conf') cat "$T/nm.conf" ;;

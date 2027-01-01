@@ -26,10 +26,10 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 
 - 名稱用小寫英數字和 `-`,例如 `node-05`;MAC 用 `:` 或 `-` 分隔都可以。
 - 腳本會先列出挑到的 IP 和要做的事，確認後才改。用 DHCP 小幫手(預設)時不問任何密碼;DHCP 保留交給小幫手後最多等 `HELPER_WAIT` 秒(小幫手每分鐘執行，通常幾秒內完成)。
-- 設定檔改成 `DHCP_MODE=api` 時改走 NAS 網頁 API,過程中依序問 NAS 帳號、密碼、兩步驟驗證碼:
+- 設定檔改成 `DHCP_MODE=api` 時透過 SSH 在 NAS 上呼叫網頁 API，只詢問管理員帳號和密碼。
   - 帳號：會顯示設定檔 `NAS_USER` 的值，例如 `NAS 帳號 [admin1]: `,直接按 Enter 就用它，要換帳號就輸入別的。
   - 密碼：輸入時看不到(也可以在設定檔的 `NAS_PW_FILE` 指定權限 600 的密碼檔)。
-  - 兩步驟驗證碼：帳號有開才會問，輸入時看得到;不在終端機執行時用 `--otp-stdin` 從標準輸入給(例如 `printf '%s\n' 123456 | bash network/add-host.sh ... --otp-stdin`)。驗證碼不接受放在命令列參數，因為會留在 `ps` 與 shell 歷史。
+  - 如果 NAS 仍要求兩步驟驗證，腳本會停止，不接受驗證碼、不重試，也不呼叫登出 API。
 - 想先看會做什麼:加 `--dry-run`,不會改任何東西，也不用密碼。
 - 一次加多台：`add 名稱1 MAC1 名稱2 MAC2 ...`,或和其他腳本一樣用逗號分隔的 `--hosts 名稱1=MAC1,名稱2=MAC2`。只確認一次(`api` 模式只登入 NAS 一次),IP 依序挑，每台各自驗證;有一台名稱或 MAC 不合規則就全部不做，中途某台失敗就停，後面的不做。不能和 `--ip` 一起用。
 - 要指定 IP:加 `--ip 192.0.2.30`(一樣會檢查有沒有人用)。
@@ -51,10 +51,10 @@ bash network/add-host.sh remove node-05
 | 項目 | 說明 |
 |---|---|
 | `NAS_SSH` | 連 NAS 用的 ssh 名稱(讀設定、改 DNS、交請求給 DHCP 小幫手用，不需要 root) |
-| `DHCP_MODE` | `helper`(預設，交給 DHCP 小幫手)或 `api`(NAS 網頁 API,要密碼與兩步驟驗證碼) |
+| `DHCP_MODE` | `helper`(預設，交給 DHCP 小幫手)或 `api`(NAS 網頁 API,只需管理員帳號和密碼) |
 | `HELPER_DIR`、`HELPER_WAIT` | DHCP 小幫手在 NAS 上的資料夾、等它回報的秒數(預設 150)。`HELPER_NET`、`HELPER_RANGE` 是安裝小幫手用的，見 [nas-dhcp-helper.md](nas-dhcp-helper.md) |
-| `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | 只有 `api` 模式用:NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、登入時帳號提示的預設值(沒有終端機時直接用它)、密碼檔(空白就當場輸入) |
-| `NAS_CACERT`、`NAS_PIN` | 只有 `api` 模式用。驗證 NAS 網頁憑證用的 CA 檔，或憑證公鑰指紋(`sha256//...`)。都沒填時用系統的 CA 正常驗證;NAS 是自簽憑證時要填其中一個，否則連不上。只填 `NAS_PIN` 時不看 CA,只認這個公鑰 |
+| `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | `NAS_WEB` 只用於移除時的基礎設施名稱比對。後兩項為 `api` 模式的預設帳號（沒有終端機時直接使用）和密碼檔（空白就當場輸入） |
+| `NAS_CACERT`、`NAS_PIN` | 舊設定可保留，腳本會忽略這兩項 |
 | `DHCP_IF` | NAS 上發實驗室 IP 的網卡，例如 `eth0` |
 | `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、dhcpd 的 PID 檔、ARP 表;沒填就用 QNAP 的預設位置 |
 | `DNS_HOSTS`、`DNS_SERVER`、`DOMAIN` | CoreDNS 的 hosts 檔、DNS 伺服器 IP、網域 |
@@ -96,7 +96,7 @@ NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_uti
 ## 限制
 
 - 只支援 /24 網段。`helper` 模式的名稱最多 32 字，IP 要在小幫手安裝時設定的範圍內。
-- `api` 模式一定驗證 NAS 網頁的憑證;NAS 目前是自簽憑證，要填 `NAS_PIN`(或 `NAS_CACERT`)才連得上。curl 不讀 `~/.curlrc`、不走 proxy。
+- `api` 模式透過 `NAS_SSH` 在 NAS 上執行 curl，連到 `https://127.0.0.1:443`，略過本機 HTTPS 憑證驗證。curl 不讀 `~/.curlrc`、不走 proxy。
 - 判斷 IP 有沒有人用是靠 ping 和 ARP;關機中、又沒有登記的固定 IP 設備偵測不到。這台電腦經 VPN 這類沒有 ARP 的介面連到實驗室時會停下。
 - 這台電腦的鎖只擋同一台電腦;兩台管理電腦同時執行時:NAS DNS 在 NAS 上用 `<DNS_HOSTS>.add-host.lock` 鎖住，鎖內比對內容和一開始讀到的相同才寫入;本機 ssh 設定也在寫入前再比對一次。等 DHCP 小幫手期間有人改過就停下、不覆蓋，DHCP 已完成的部分重跑會補完。鎖資料夾因為斷電之類原因留下來時，30 秒後會報錯，確認沒有人在跑就刪掉它。
 - NAS 內建 DHCP 的 API 不是 QNAP 公開文件的介面，是從 NAS 網頁的程式讀出來的;NAS 韌體更新後若失敗，腳本會在讀回比對時停下並報錯，不會只靠 API 的回應判斷成功。

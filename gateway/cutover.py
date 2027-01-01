@@ -3,14 +3,12 @@ import hashlib
 import renew_leases as leases
 import configparser
 import getpass
-import http.client
 import ipaddress
 import json
 import os
 import re
 import shlex
 import signal
-import ssl
 import stat
 import subprocess
 import sys
@@ -18,10 +16,14 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 
 class Failure(Exception):
+    pass
+
+
+class SSHFailure(Failure):
     pass
 
 
@@ -54,25 +56,20 @@ def read_kv(path, restore=False):
     check(int(cfg["LEASE_SEC"]) <= 2147483647, "LEASE_SEC 過大")
     if restore:
         check(re.fullmatch(r"/[A-Za-z0-9._/-]+", cfg["HELPER_DIR"]), "HELPER_DIR 須為 NAS 上的絕對路徑")
-        return cfg
-    web = cfg["NAS_WEB"].rstrip("/")
-    if "://" not in web:
-        web = "https://" + web
-    check(re.fullmatch(r"(?:https://[a-zA-Z0-9_.-]+|http://127\.0\.0\.1)(?::[0-9]+)?", web),
-          "NAS_WEB 設定錯誤")
-    cfg["NAS_WEB"] = urlsplit(web)
-    check(cfg["NAS_WEB"].port != 0, "NAS_WEB 連接埠錯誤")
-    if cfg["NAS_WEB"].scheme == "https":
-        check(Path(cfg["NAS_CACERT"]).is_file(), "需要 NAS_CACERT 檔案")
     return cfg
 
 
-def remote(cfg, cmd, mail=False):
-    timeout = 30
+def remote(cfg, cmd, mail=False, data=None):
+    timeout = 30 if data is None else 70
     if "_deadline" in cfg:
         timeout = max(0.1, min(timeout, cfg["_deadline"] - time.monotonic()))
-    result = subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                             cfg["NAS_SSH"], cmd], stdout=subprocess.PIPE, timeout=timeout)
+    result = subprocess.run(["ssh", "-n" if data is None else "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                             cfg["NAS_SSH"], cmd], input=data, stdout=subprocess.PIPE,
+                            timeout=timeout)
+    if data is not None:
+        if result.returncode:
+            raise SSHFailure("經 SSH 呼叫 NAS API 失敗")
+        return result.stdout
     if mail:
         check(result.returncode == 0, "NAS 測試信寄送失敗")
         return
@@ -164,28 +161,20 @@ class NAS:
     def __init__(self, cfg):
         self.cfg = cfg
         self.sid = ""
-        self.web = cfg["NAS_WEB"]
-        if self.web.scheme == "https":
-            ca = cfg["NAS_CACERT"]
-            check(Path(ca).is_file(), "需要 NAS_CACERT 檔案")
-            self.context = ssl.create_default_context(cafile=ca)
+        self.tried = False
 
     def request(self, path, body=None, content_type="application/x-www-form-urlencoded"):
-        host = self.web.hostname
-        port = self.web.port
-        if self.web.scheme == "https":
-            conn = http.client.HTTPSConnection(host, port, timeout=60, context=self.context)
-        else:
-            conn = http.client.HTTPConnection(host, port, timeout=60)
-        try:
-            conn.request("GET" if body is None else "POST", path, body, {"Content-Type": content_type})
-            response = conn.getresponse()
-            check(response.status == 200, f"NAS HTTP 錯誤 {response.status}")
-            return response.read().decode().strip()
-        finally:
-            conn.close()
+        config = f'url = "https://127.0.0.1:443{path}"\nheader = "Content-Type: {content_type}"\n'
+        if body is not None:
+            config += f'data-binary = {json.dumps(body)}\n'
+        cmd = "curl -q -sk --noproxy '*' --max-time 60 -w '%{http_code}' -K -"
+        response = remote(self.cfg, cmd, data=config.encode())
+        check(response[-3:] == b"200", "NAS API 未回傳 HTTP 200")
+        return response[:-3].decode().strip()
 
     def login(self):
+        check(not self.tried, "NAS 登入已失敗，不重試")
+        self.tried = True
         default = self.cfg["NAS_USER"]
         prompt = f"NAS 帳號 [{default}]: " if default else "NAS 帳號: "
         try:
@@ -198,28 +187,14 @@ class NAS:
         check(pw and "\n" not in pw, "密碼必須為非空單行")
         form = dict(user=self.user, pwd=base64.b64encode(pw.encode()).decode(), remme=0, serviceKey=1)
 
-        def auth():
-            xml = ET.fromstring(self.request("/cgi-bin/authLogin.cgi", urlencode(form)))
-            return {node.tag: (node.text or "").strip() for node in xml.iter()}
-
-        result = auth()
-        if result.get("authPassed") != "1" and "1" in (result.get("need_2sv"), result.get("need_2_step_verification")):
-            code = tty_read("請輸入兩步驟驗證碼：", False)
-            check(re.fullmatch(r"[0-9]+", code), "驗證碼格式錯誤")
-            form["security_code"] = code
-            result = auth()
+        xml = ET.fromstring(self.request("/cgi-bin/authLogin.cgi", urlencode(form)))
+        result = {node.tag: (node.text or "").strip() for node in xml.iter()}
+        if "1" in (result.get("need_2sv"), result.get("need_2_step_verification")):
+            raise Failure("NAS 仍要求兩步驟驗證，腳本不支援，已停止")
         check(result.get("authPassed") == "1" and re.fullmatch("[a-zA-Z0-9]+", result.get("authSid", "")),
               "登入 NAS 失敗")
         self.sid = result["authSid"]
         check(result.get("isAdmin") == "1", "需要 NAS 管理員權限")
-
-    def logout(self):
-        if self.sid:
-            body = urlencode(dict(logout=1, del_client=1, user=self.user, sid=self.sid))
-            try:
-                self.request("/cgi-bin/authLogout.cgi", body)
-            except Exception:
-                print("警告：NAS 登出失敗", file=sys.stderr)
 
     def apply(self, payload):
         api = "/netmgr/api.fcgi/api/"
@@ -228,8 +203,16 @@ class NAS:
         if isinstance(reply, dict):
             reply = reply.get("issue_no", reply.get("data", reply))
         if re.fullmatch("[0-9]+", str(reply)):
+            lost = 0
             for _ in range(30):
-                raw = self.request(f"{api}asd?sid={self.sid}&issue_no={reply}")
+                try:
+                    raw = self.request(f"{api}asd?sid={self.sid}&issue_no={reply}")
+                    lost = 0
+                except (SSHFailure, subprocess.TimeoutExpired):
+                    lost += 1
+                    if lost > 3:
+                        raise
+                    raw = ""
                 if raw in ("timeout", '"timeout"'):
                     return
                 if raw not in ("", "0", '"0"'):
@@ -662,8 +645,6 @@ def operate(cfg, config, action, dry_run, yes, start=None):
     except BaseException:
         print("還原指令", shlex.join([str(Path(__file__).with_name("cutover.sh")), "--config", str(config), "rollback"]), file=sys.stderr)
         raise
-    finally:
-        nas.logout()
 
 
 
@@ -753,36 +734,32 @@ def main():
               "dhcpd 的 option routers、default-lease-time、max-lease-time、host 數及程序")
         return
     nas = None if restore else NAS(cfg)
+    if nas:
+        nas.login()
+    check(interface(remote(cfg, "cat /etc/config/nm_dhcpd.conf").decode(), name) == before,
+          "寫入前設定已變動，停止寫入")
     try:
-        if nas:
-            nas.login()
-        check(interface(remote(cfg, "cat /etc/config/nm_dhcpd.conf").decode(), name) == before,
-              "寫入前設定已變動，停止寫入")
-        try:
-            record_pid(backup, "before", pid(cfg))
-            if restore:
-                client = here.parent / "network" / "nas-dhcp-client.sh"
-                result = subprocess.Popen(["bash", str(client), cfg["NAS_SSH"], cfg["HELPER_DIR"],
-                                           cfg["LEASE_SEC"]])
-                try:
-                    result.wait(timeout=200)
-                except (subprocess.TimeoutExpired, KeyboardInterrupt):
-                    result.terminate()
-                    result.wait()
-                    raise
-                check(result.returncode == 0, "DHCP 小幫手未成功還原租期")
-            else:
-                nas.apply(payload)
-            record_pid(backup, "after", wait_verify(cfg, before, hosts))
-        except (Exception, KeyboardInterrupt):
-            print(f"請先依備份 {backup} 核對其他欄位。僅還原原租期可執行", file=sys.stderr)
-            print(f"{shlex.quote(str(here / 'cutover.sh'))} --config {shlex.quote(str(config))} "
-                  f"restore-lease --seconds {old['max_lease_time']}",
-                  file=sys.stderr)
-            raise
-    finally:
-        if nas:
-            nas.logout()
+        record_pid(backup, "before", pid(cfg))
+        if restore:
+            client = here.parent / "network" / "nas-dhcp-client.sh"
+            result = subprocess.Popen(["bash", str(client), cfg["NAS_SSH"], cfg["HELPER_DIR"],
+                                       cfg["LEASE_SEC"]])
+            try:
+                result.wait(timeout=200)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                result.terminate()
+                result.wait()
+                raise
+            check(result.returncode == 0, "DHCP 小幫手未成功還原租期")
+        else:
+            nas.apply(payload)
+        record_pid(backup, "after", wait_verify(cfg, before, hosts))
+    except (Exception, KeyboardInterrupt):
+        print(f"請先依備份 {backup} 核對其他欄位。僅還原原租期可執行", file=sys.stderr)
+        print(f"{shlex.quote(str(here / 'cutover.sh'))} --config {shlex.quote(str(config))} "
+              f"restore-lease --seconds {old['max_lease_time']}",
+              file=sys.stderr)
+        raise
     print(f"讀回驗證通過，租期 {cfg['LEASE_SEC']} 秒，閘道維持 {router}")
 
 

@@ -55,10 +55,12 @@ if [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
     }
     export -f sleep
 fi
+export FAKE_NAS_SSH=1
 exec bash -c "$*"
 EOF
     cat > "$T/bin/curl" <<'EOF'
 #!/bin/bash
+[ "${FAKE_NAS_SSH:-}" = 1 ] || exit 1
 echo "curl $*" >> "$T/log/calls"
 exec python3 /repo/network/test/fake-qts.py "$@"
 EOF
@@ -316,7 +318,9 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     grep -q '"Device_name": *"box-02", *"IP_address": *"192.0.2.47", *"MAC_address": *"02:00:00:00:00:01"' "$T/nas/nm_dhcpd.conf"
     grep -qx 'combo POST eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
     ! grep -q 'combo-unexpected' "$T/log/qts" || false
-    grep -qx 'logout' "$T/log/qts"
+    ! grep -qx 'logout' "$T/log/qts" || false
+    ! grep -Eq 'secret|c2VjcmV0|sid0001|interface_setting|pwd=' "$T/log/calls" || false
+    [[ "$output" != *secret* && "$output" != *sid0001* && "$output" != *c2VjcmV0* ]]
     [ "$(sed -n 6p "$T/nas/lab.hosts")" = "192.0.2.47     box-02.lab.example  ip.lab.box-02" ]
     [ "$(stat -c %a "$T/nas/lab.hosts")" = 644 ]
     ! grep -q "$(printf '\t')" "$T/nas/lab.hosts" || false
@@ -716,25 +720,31 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     grep -qx 'login user=admin2 ok' "$T/log/qts"
 }
 
-@test "add-host:兩步驟驗證碼輸入時看得到，密碼看不到" {
-    export FAKE_QTS_2SV=246810
-    run tty_ah 'NAS 帳號 [admin1]: ' '\r' '密碼' 'secret\r' '驗證碼' '246810\r'
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"驗證碼"*"246810"* ]]
-    [[ "$output" != *secret* ]]
-    grep -qx 'login user=admin1 ok' "$T/log/qts"
+@test "add-host:終端機遇到兩步驟驗證就停，不重試也不寫入" {
+    before="$(snapshot)"
+    export FAKE_QTS_2SV=need_2sv
+    run tty_ah 'NAS 帳號 [admin1]: ' '\r' '密碼' 'secret\r'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *兩步驟驗證* && "$output" != *secret* && "$output" != *驗證碼* ]]
+    [ "$(cat "$T/log/qts")" = "login user=admin1 ok" ]
+    [ "$(snapshot)" = "$before" ]
 }
 
-@test "add-host:沒有終端機時用設定檔的帳號，需要驗證碼就提示加 --otp-stdin" {
-    export FAKE_QTS_2SV=246810
+@test "add-host:沒有終端機時用設定檔帳號，遇到兩步驟驗證就停" {
+    before="$(snapshot)"
+    export FAKE_QTS_2SV=need_2_step_verification
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -ne 0 ]
-    [[ "$output" == *"--otp-stdin"* ]]
+    [[ "$output" == *兩步驟驗證* && "$output" != *--otp* ]]
+    [ "$(cat "$T/log/qts")" = "login user=admin1 ok" ]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:拒絕 --otp-stdin" {
     run ah add box-02 02:00:00:00:00:01 --otp-stdin <<< 246810
-    echo "$output"
-    [ "$status" -eq 0 ]
-    grep -qx 'login user=admin1 ok' "$T/log/qts"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *不再使用* && "$output" != *246810* ]]
+    [ ! -s "$T/log/qts" ]
 }
 
 @test "add-host:一次加多台，只登入一次，IP 依序分配並逐台驗證" {
@@ -744,7 +754,7 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     grep -q '"Device_name": *"box-02", *"IP_address": *"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
     grep -q '"Device_name": *"box-03", *"IP_address": *"192.0.2.48"' "$T/nas/nm_dhcpd.conf"
     [ "$(grep -c '^login ' "$T/log/qts")" -eq 1 ]
-    [ "$(grep -cx 'logout' "$T/log/qts")" -eq 1 ]
+    ! grep -qx 'logout' "$T/log/qts" || false
     grep -q 'box-03.lab.example' "$T/nas/lab.hosts"
     ssh -G box-03 | grep -qx 'hostkeyalias ip.lab.box-03'
 }
@@ -771,7 +781,7 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     [ "$status" -ne 0 ]
     grep -q '"Device_name": *"box-02"' "$T/nas/nm_dhcpd.conf"
     ! grep -q 'box-04' "$T/nas/nm_dhcpd.conf" || false
-    [ "$(grep -cx 'logout' "$T/log/qts")" -eq 1 ]
+    ! grep -qx 'logout' "$T/log/qts" || false
 }
 
 @test "add-host:DHCP 保留用 JSON 送出(和 cutover 一樣的 Content-Type)" {
@@ -1032,24 +1042,46 @@ withlist() {
     grep -q box-02.lab.example "$T/nas/lab.hosts"
 }
 
-@test "add-host:api 模式預設驗證憑證;只設 NAS_PIN 才用 -k 加公鑰指紋;有 CA 用 --cacert" {
-    run ah add box-02 02:00:00:00:00:01 --dry-run
+@test "add-host:api 經 SSH 呼叫 NAS 本機 curl，忽略舊憑證設定" {
+    printf 'NAS_PIN=obsolete\nNAS_CACERT=/missing/ca.pem\n' >> "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^ssh -T .*nas-test curl -q -sk ' "$T/log/calls")" -eq 3 ]
+    [ "$(grep -c '^curl -q -sk .* -K -$' "$T/log/calls")" -eq 3 ]
+    ! grep -Eq -- '--cacert|--pinnedpubkey' "$T/log/calls" || false
+}
+
+@test "add-host:api 的每次 SSH 都有整體時限" {
+    cat > "$T/bin/timeout" <<'EOF'
+#!/bin/bash
+echo "timeout $*" >> "$T/log/timeout"
+exec /usr/bin/timeout "$@"
+EOF
+    chmod 755 "$T/bin/timeout"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
-    grep '^curl' "$T/log/calls" | grep -q .
-    ! grep '^curl' "$T/log/calls" | grep -qE '(^| )-k( |$)' || false
-    run ah remove box-02
-    : > "$T/log/calls"
-    echo 'NAS_PIN=sha256//AAAA' >> "$T/add-host.conf"
-    run ah add box-03 02:00:00:00:00:03
+    [ "$status" -eq 0 ]
+    [ "$(grep -Ec '^timeout [0-9]+ ssh -T ' "$T/log/timeout")" -eq 3 ]
+    ! grep -Eq 'secret|c2VjcmV0|sid0001|pwd=' "$T/log/timeout" || false
+}
+
+@test "add-host:寫入後 SSH 斷線時不重送，讀回確認並顯示原因" {
+    export FAKE_QTS_COMBO_LOST=1
+    run ah add box-02 02:00:00:00:00:01
     echo "$output"
-    grep '^curl' "$T/log/calls" | grep -qE ' -k --pinnedpubkey sha256//AAAA'
-    : > "$T/log/calls"
-    sed -i '/^NAS_PIN=/d' "$T/add-host.conf"
-    : > "$T/ca.pem"; echo "NAS_CACERT=$T/ca.pem" >> "$T/add-host.conf"
-    run ah remove box-03
-    grep '^curl' "$T/log/calls" | grep -q -- "--cacert $T/ca.pem"
-    ! grep '^curl' "$T/log/calls" | grep -qE '(^| )-k( |$)' || false
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"改用讀回"* ]]
+    [[ "$output" == *"connection lost"* ]]
+    [ "$(grep -c '^combo ' "$T/log/qts")" -eq 1 ]
+}
+
+@test "add-host:輪詢時 SSH 斷一次會繼續等結果，不採信傳到一半的回應" {
+    touch "$T/asd-lost"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^combo ' "$T/log/qts")" -eq 1 ]
+    [ "$(grep -c '^asd' "$T/log/qts")" -eq 2 ]
 }
 
 @test "add-host:curl 不讀 ~/.curlrc、不走 proxy" {
@@ -1062,7 +1094,7 @@ withlist() {
 @test "add-host:--otp 不接受命令列上的驗證碼" {
     run ah add box-02 02:00:00:00:00:01 --otp 246810
     [ "$status" -ne 0 ]
-    [[ "$output" == *"--otp-stdin"* ]]
+    [[ "$output" == *不再使用* && "$output" != *246810* ]]
     ! grep -q '^curl' "$T/log/calls" || false
 }
 

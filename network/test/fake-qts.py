@@ -119,7 +119,7 @@ def main():
                 elif m.group(1) == "header":
                     headers.append(m.group(2).lower())
                 elif m.group(1) in ("data-binary", "data"):
-                    data = m.group(2)
+                    data = json.loads(m.group(0).split("=", 1)[1])
                     method = "POST" if method == "GET" else method
             i += 2
             continue
@@ -133,9 +133,10 @@ def main():
         if a.startswith("http"):
             url = a
         i += 1
-    if data.startswith("@"):
-        data = open(data[1:]).read()
-    path = re.sub(r"^https?://[^/]+", "", url)
+    assert url.startswith("https://127.0.0.1:443/")
+    assert not data.startswith("@")
+    assert not any(value in os.environ.values() for value in ("secret", "sid0001", "c2VjcmV0"))
+    path = url[len("https://127.0.0.1:443"):]
     if path.startswith("/cgi-bin/authLogin.cgi"):
         pw_ok = os.environ.get("FAKE_QTS_PW", "secret")
         m = re.search(r"pwd=([^&]*)", data)
@@ -144,14 +145,10 @@ def main():
         got = base64.b64decode(urllib.parse.unquote(m.group(1))).decode() if m else ""
         u = re.search(r"user=([^&]*)", data)
         log("login user=%s %s" % (u.group(1) if u else "", "ok" if got == pw_ok else "bad"))
-        otp = os.environ.get("FAKE_QTS_2SV", "")
-        c = re.search(r"security_code=([^&]*)", data)
-        if got == pw_ok and otp and not c:
-            print("<QDocRoot><authPassed><![CDATA[0]]></authPassed><need_2sv><![CDATA[1]]></need_2sv></QDocRoot>")
-            return
-        if got == pw_ok and otp and c.group(1) != otp:
-            log("login otp-bad")
-            print("<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>")
+        assert "security_code" not in data
+        tag = os.environ.get("FAKE_QTS_2SV")
+        if got == pw_ok and tag:
+            print(f"<QDocRoot><authPassed><![CDATA[0]]></authPassed><{tag}><![CDATA[1]]></{tag}></QDocRoot>")
             return
         if got == pw_ok:
             print("<QDocRoot><authPassed><![CDATA[1]]></authPassed><authSid><![CDATA[sid0001]]></authSid>"
@@ -175,12 +172,22 @@ def main():
             print(os.environ["FAKE_QTS_COMBO"])
             return
         combo(data)
+        if os.environ.get("FAKE_QTS_COMBO_LOST"):
+            print("ssh: connection lost", file=sys.stderr)
+            sys.exit(255)
         return
     if path.startswith("/netmgr/api.fcgi/api/asd"):
+        assert method == "GET" and path.endswith("?sid=sid0001&issue_no=4242")
         log("asd")
+        lost = os.path.join(T, "asd-lost")
+        if os.path.exists(lost):
+            os.remove(lost)
+            print('[{"err_code": "1"')
+            print("ssh: connection lost", file=sys.stderr)
+            sys.exit(255)
         asd()
         return
-    log("unknown %s %s" % (method, path))
+    log("unknown")
     sys.exit(22)
 
 
