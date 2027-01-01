@@ -83,3 +83,9 @@ teardown() { common_teardown; }
     [ "$status" -eq 1 ]
     [[ "$output" == *nvidia-ctk* ]]
 }
+
+@test "toolkit 安裝禁止移除其他套件" {
+    run bash "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    calls | grep '^apt-get .*install .*nvidia-container-toolkit' | grep -w -- --no-remove
+}

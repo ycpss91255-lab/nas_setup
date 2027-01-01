@@ -2020,7 +2020,9 @@ personal() {
 
 @test "沒有可用 ACL 時只有個人帳號可讀記錄與結束碼" {
     one_host_stubs
-    printf 'SESSION_USER=nobody\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/onboard.conf"
+    personal
+    stub getent 'echo ldapuser:x:65534:65534::/home/ldapuser:/bin/bash'
+    stub chown '[ "$1" = ldapuser ] && /usr/bin/chown nobody "$2"'
     stub setfacl 'exit 1'
     run one_here --session-id fallback --from timesync --until timesync
     [ "$status" -eq 0 ]
@@ -2098,4 +2100,50 @@ personal() {
     [ "$(cat "$T/stdin-1")" = $'personal-s3cret\n--onboard-secrets--' ]
     [[ "$output$(calls)$(cat "$T/log/env")" != *s3cret* ]]
     [[ "$(calls)" != *opsadmin@* ]]
+}
+
+@test "onboard 在連線前拒絕與 SESSION_USER 同名的安裝帳號" {
+    personal
+    stub ssh
+    run one_remote --login ldapuser
+    [ "$status" -ne 0 ]
+    [[ "$output" == *安裝帳號請另外取名* ]]
+    [ -z "$(calls)" ]
+}
+
+@test "遠端連線前拒絕無效、多行或含 PRIVATE KEY 的個人公鑰" {
+    personal
+    stub ssh
+    stub ssh-keyscan
+    key="$(cat "$T/personal.pub")"
+    for value in 'ssh-ed25519 bad' "host $key" "$key"$'\n'"$key" "$key PRIVATE KEY"; do
+        echo "$value" > "$T/personal.pub"
+        run one_remote --login installer
+        [ "$status" -ne 0 ]
+        [[ "$output" == *personal.pub* ]]
+        [ -z "$(calls)" ]
+    done
+}
+
+@test "SESSION_USER 與本機帳號同名時不授權記錄與結束碼" {
+    one_host_stubs
+    printf 'SESSION_USER=nobody\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/onboard.conf"
+    stub setfacl 'exit 1'
+    run one_here --session-id localuser --from timesync --until timesync
+    [ "$status" -eq 0 ]
+    [[ "$(calls)" != *setfacl* ]]
+    for ext in log rc; do
+        [ "$(stat -c %U:%a /var/log/onboard/localuser."$ext")" = root:600 ]
+    done
+    rm -f /var/log/onboard/localuser.*
+}
+
+@test "個人帳號重連多等 900 秒並提示用安裝帳號查看記錄" {
+    personal
+    stub sleep
+    stub ssh 'case "$*" in *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*|*"test -r /var/log/onboard/"*) exit 255 ;; *) cat >/dev/null ;; esac'
+    run one_remote --from timesync --until timesync --login installer --session-id waiting --renew-wait 5
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"sessionkey 完成前連不上是預期的"*"905 秒"*"installer@node-01"*"sudo tail /var/log/onboard/waiting.log"* ]]
+    [ "$(calls | grep -c 'ldapuser@node-01 test -r /var/log/onboard/waiting.log')" -eq 181 ]
 }

@@ -1225,3 +1225,11 @@ INPUT
     run bash /repo/onboard/new-host.sh --help
     [[ "$output" == *"homes sessionkey"*"不用人在旁邊"*"--session-pw-file"* ]]
 }
+
+@test "new-host 在執行步驟前拒絕與 SESSION_USER 同名的安裝帳號" {
+    personal
+    run no_tty --login ldapuser
+    [ "$status" -ne 0 ]
+    [[ "$output" == *安裝帳號請另外取名* ]]
+    [ -z "$(steps)" ]
+}

@@ -188,3 +188,25 @@ check_ng() {
     calls | grep -E '^apt-get .*(remove|purge) ' | grep -w "$modules"
     refute_calls '^apt-get .*linux-(image|headers|generic)'
 }
+
+@test "模擬移除含額外 Purg 時不解鎖也不移除" {
+    install_driver
+    echo 'Purg unrelated [1]' > "$T/simulation"
+    run bash "$SCRIPT" remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *unrelated* ]]
+    refute_calls '^apt-mark unhold|^apt-get -y remove'
+}
+
+@test "移除失敗保留 holds，重試成功才刪除" {
+    install_driver
+    cp "$state/holds" "$T/original"
+    stub apt-get '[[ "$1" = -s || -f "$T/retry" ]]'
+    run bash "$SCRIPT" remove
+    [ "$status" -ne 0 ]
+    cmp "$T/original" "$state/holds"
+    touch "$T/retry"
+    run bash "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$state/holds" ]
+}

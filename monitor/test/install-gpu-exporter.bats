@@ -26,6 +26,7 @@ teardown() {
 
 @test "Jetson 容器提供 GPU 資料時驗證 9101，不建立 systemd 服務" {
     echo 'jetson_gpu_usage_percent 0' > "$T/metrics"
+    echo 'jetson_cpu_freq_hertz{cpu="0"} 1200000' >> "$T/metrics"
     run bash "$SCRIPT" here
     [ "$status" -eq 0 ]
     [[ "$output" == *"GPU 資料由 nas-jetson-stats 容器提供"* ]]
@@ -40,4 +41,11 @@ teardown() {
     [ "$status" -ne 0 ]
     calls | grep -F 'http://127.0.0.1:9101/metrics'
     [ ! -e /etc/systemd/system/nas-gpu-exporter.service ]
+}
+
+@test "Jetson 容器只有 GPU 指標時安裝失敗" {
+    echo 'jetson_gpu_usage_percent 0' > "$T/metrics"
+    run bash "$SCRIPT" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *9101* ]]
 }

@@ -10,6 +10,7 @@ setup() {
     mkdir -p "$T/src"
     echo 'print("測試")' > "$T/src/jetson_exporter.py"
     echo 'jetson_gpu_usage_percent 12' > "$T/metrics"
+    echo 'jetson_cpu_freq_hertz{cpu="0"} 1200000' >> "$T/metrics"
     stub systemctl '[[ "$*" == *is-active*jtop.service* && -e "$T/jtop" ]]'
     stub sleep
     stub pip 'exit 1'
@@ -28,7 +29,7 @@ setup() {
             cp -a "${!#}/." "$T/context/" ;;
         run)
             printf "%s\n" "$@" > "$T/run"
-            touch "$T/running" ;;
+            [ -f "$T/exited" ] || touch "$T/running" ;;
         inspect|container)
             [ -f "$T/running" ] || exit 1
             case "$*" in
@@ -59,6 +60,7 @@ start_stats() { bash "$SCRIPT" here --src "$T/src"; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"使用主機的 jtop"* ]]
     refute_calls '^(docker (build|run)|pip3? |curl|python3)'
+    echo 'jetson_gpu_usage_percent 12' > "$T/metrics"
     run bash "$SCRIPT" check
     [ "$status" -eq 0 ]
     echo 'other_metric 1' > "$T/metrics"
@@ -133,4 +135,25 @@ start_stats() { bash "$SCRIPT" here --src "$T/src"; }
     calls | grep -E '^docker (container )?rm .*nas-jetson-stats'
     calls | grep -E '^docker (rmi|image rm) .*local/jetson-stats:7.3.0'
     refute_calls '^systemctl (stop|disable|restart)'
+}
+
+@test "容器已結束時即使 9101 有資料也啟動失敗" {
+    touch "$T/exited"
+    run start_stats
+    [ "$status" -eq 1 ]
+    [[ "$output" == *容器啟動失敗* ]]
+}
+
+@test "start.sh 啟動 jtop 前清除舊 socket" {
+    run start_stats
+    [ "$status" -eq 0 ]
+    awk '/^rm -f \/run\/jtop\.sock$/ {clean=1} /jtop --force/ {ready=clean} END {exit !ready}' "$T/context/start.sh"
+}
+
+@test "Jetson 容器只有 GPU 指標時啟動與檢查都失敗" {
+    echo 'jetson_gpu_usage_percent 0' > "$T/metrics"
+    run start_stats
+    [ "$status" -eq 1 ]
+    run bash "$SCRIPT" check
+    [ "$status" -eq 1 ]
 }
