@@ -11,6 +11,7 @@ usage() {
   3. NAS DNS(CoreDNS 的 lab.hosts)同一行加 <名稱>.<網域> 和 <HOSTS_PREFIX>.<名稱>
   4. 這台電腦的 ssh 設定照現有格式加上
   5. 設定檔有 HOSTS_LIST 時，批次工具用的主機清單加一行「<名稱> <SSH_PREFIX>.<名稱>」(remove 時拿掉)
+  6. 設定檔有 INVENTORY_REPO 時，在私有 repo 開 PR 更新正本(inventory-pr.sh);沒設定時列出要補的行
 做完會逐項驗證:名稱查得到、dhcpd 設定檢查通過、ssh -G 讀得懂。
 
 用法:
@@ -761,6 +762,21 @@ report_fails() {
 
 has() { [[ " ${NEED[*]} " == *" $1 "* ]]; }
 
+inventory() {
+    bash "$HERE/inventory-pr.sh" "$@" --config "$CONFIG" || warn "NAS 已經改好，私有 repo 的正本還沒更新，請照上面列出的內容補上"
+}
+
+inventory_add() {
+    if [ -n "${ADD_HOST_DONE:-}" ]; then echo "$NAME $MAC $IP" >> "$ADD_HOST_DONE"; else inventory add "$NAME" "$MAC" "$IP"; fi
+}
+
+inventory_all() {
+    local added
+    read -ra added <<< "$(tr '\n' ' ' < "$ADD_HOST_DONE")"
+    rm -f "$ADD_HOST_DONE"
+    [ ${#added[@]} -eq 0 ] || inventory add "${added[@]}"
+}
+
 if [ ${#MULTI[@]} -gt 0 ]; then
     sub=(--config "$CONFIG" --yes)
     [ "$DRY" = 0 ] || sub+=(--dry-run)
@@ -772,6 +788,8 @@ if [ ${#MULTI[@]} -gt 0 ]; then
         confirm
         login
     fi
+    ADD_HOST_DONE="$(mktemp)"
+    export ADD_HOST_DONE
     for ((i=0; i<${#MULTI[@]}; i+=2)); do
         echo
         log "[$(( i / 2 + 1 ))/$(( ${#MULTI[@]} / 2 ))] ${MULTI[i]}"
@@ -781,9 +799,10 @@ if [ ${#MULTI[@]} -gt 0 ]; then
         else
             bash "$0" add "${MULTI[i]}" "${MULTI[i+1]}" "${sub[@]}" || rc=$?
         fi
-        [ "$rc" = 0 ] || { echo "錯誤:${MULTI[i]} 沒有完成，後面的主機沒有處理" >&2; exit 1; }
+        [ "$rc" = 0 ] || { inventory_all; echo "錯誤:${MULTI[i]} 沒有完成，後面的主機沒有處理" >&2; exit 1; }
     done
     log "全部完成"
+    inventory_all
     exit 0
 fi
 
@@ -846,6 +865,7 @@ if [ "$ACTION" = add ]; then
         wait_dns present "$IP"; wait_hosts present "$IP"; check_ssh present; check_list present
         report_fails "$NAME 每個地方都有設定，但驗證沒過"
         log "$NAME 每個地方都已經設定好並驗證過，沒有變更"
+        inventory_add
         exit 0
     fi
     echo "要做的事:"
@@ -875,6 +895,7 @@ if [ "$ACTION" = add ]; then
     report_fails "add $NAME $MAC $IP 已寫入，但驗證沒過(備份在 $BK)"
     notify "add $NAME $MAC $IP 完成(${NEED[*]})"
     log "完成:$NAME $MAC $IP。主機重新取得 IP(重開機或重新連線)後就會用這個位址"
+    inventory_add
     exit 0
 fi
 
@@ -904,6 +925,7 @@ if [ ${#NEED[@]} -eq 0 ]; then
     wait_dns absent "$IP"; wait_hosts absent "$IP"; check_ssh absent; check_list absent
     report_fails "$NAME 已經沒有設定，但驗證沒過"
     log "沒有 $NAME 的設定，沒有變更"
+    inventory remove "$NAME"
     exit 0
 fi
 echo "名稱:$NAME($FQDN)"
@@ -934,3 +956,4 @@ check_list absent
 report_fails "remove $NAME 已寫入，但驗證沒過(備份在 $BK)"
 notify "remove $NAME ${M:-} ${IP:-} 完成(${NEED[*]})"
 log "完成:已拿掉 $NAME"
+inventory remove "$NAME"

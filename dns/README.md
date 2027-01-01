@@ -87,11 +87,13 @@
 
 **新增機器**
 
+平常用 [`network/add-host.sh`](../network/add-host.md)，它會一次改好 DHCP 保留和 `lab.hosts`，並在私有 repo 開 PR 更新正本。以下是手動做法。
+
 1. DHCP 伺服器：保留 IP(見 [`dhcp/`](../dhcp/))。機器自己設固定 IP 的話跳過。
 2. File Station 用 Text Editor 開 `Container/dns/lab.hosts`,加一行 `IP 名稱.lab.internal`,存檔。約 10 秒後生效，不用重啟。
 3. 把同一行補到私有 repo。
 
-移除機器時，DHCP 保留、NAS 的 `lab.hosts`、私有 repo 三處都要刪。改 IP 或移除後，最慢約 70 秒後用戶端才會換(重讀檔案約 10 秒，加上用戶端記住的 60 秒)。
+移除機器時，DHCP 保留、NAS 的 `lab.hosts`、私有 repo 三處都要刪。用 `add-host.sh remove` 會一起處理。執行 `bash network/inventory-pr.sh check` 可比對 NAS 使用中的 DNS 和正本。改 IP 或移除後，最慢約 70 秒後用戶端才會換(重讀檔案約 10 秒，加上用戶端記住的 60 秒)。
 
 格式錯誤的那一行會被忽略，不影響其他行，紀錄裡也不會有警告，所以改完要用 `dig` 查一次。
 

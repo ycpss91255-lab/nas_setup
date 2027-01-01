@@ -10,6 +10,7 @@ DHCP 保留預設交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(先用 `
 - [移除主機](#移除主機)
 - [設定檔](#設定檔)
 - [會改哪些地方](#會改哪些地方)
+- [更新私有 repo 的正本](#更新私有-repo-的正本)
 - [安全機制](#安全機制)
 - [限制](#限制)
 - [測試](#測試)
@@ -63,6 +64,7 @@ bash network/add-host.sh remove node-05
 | `HOSTS_PREFIX` | 不帶網域的名稱前綴，例如 `ip.lab`。NAS DNS 那一行同時寫 `<前綴>.<名稱>`,這台電腦的 ssh 用它當 `HostKeyAlias`。舊設定檔的 `HOSTS_FILE` 已經不用(這台電腦不再放 hosts 檔),留著也不影響 |
 | `SSH_CONF`、`SSH_PREFIX` | 這台電腦的 ssh 站點設定檔與名稱前綴，例如 `lab` |
 | `HOSTS_LIST` | 選填。批次工具(續租、部署)用的主機清單，一行 `<名稱> <SSH 前綴>.<名稱>`。有設定時 add 加一行、remove 拿掉那一行;沒設定就不碰 |
+| `INVENTORY_REPO` | 選填。私有 repo 在這台電腦的位置，用來[更新正本](#更新私有-repo-的正本) |
 | `BACKUP_DIR` | 改之前的備份位置 |
 | `SYSLOG_HOST`、`SYSLOG_PORT` | NAS syslog(TCP)。NAS 的 rsyslog 會丟掉 127.0.0.1 來的紀錄，所以由管理用電腦直接送 |
 | `WAIT_SECONDS` | 等 NAS 套用、DNS 重新載入的秒數，預設 30 |
@@ -77,6 +79,35 @@ bash network/add-host.sh remove node-05
 | 主機清單(有設 `HOSTS_LIST` 時) | 沒有這個名稱就在最後加一行 `<名稱> <SSH 前綴>.<名稱>`;已經有同名但 ssh 目標不同就停，什麼都不改 | 讀回清單，確認那一行在(或已拿掉) |
 
 NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_util`)改。直接改設定檔會和 NAS 自己的狀態不同步，所以腳本與小幫手都不直接改檔。
+
+## 更新私有 repo 的正本
+
+`add`、`remove` 完成後會執行 [`inventory-pr.sh`](inventory-pr.sh)。它在私有 repo 開新分支和 PR，不動主分支，也不動你的工作目錄。
+
+| 檔案 | 新增 | 改名 | 移除 |
+|---|---|---|---|
+| `dns/lab.hosts` | 依 IP 順序加一行 | 換名稱 | 刪掉那一行 |
+| `network/README.md` 的設備表 | 加一列，「設備」欄寫「待補」 | 換名稱 | 刪掉那一列 |
+| `access/hosts.csv` | 不改，PR 會提醒要補 | 換名稱 | 刪掉那一行 |
+
+- 一次加多台只開一個 PR。正本已經有，或更新的 PR 還開著時，不會再開。
+- 沒設定 `INVENTORY_REPO`、私有 repo 有未提交的改動、連不到 GitHub 時不改正本，只列出還缺的行。NAS 的設定仍算完成。
+- 正本的 IP 或 MAC 和要寫的不同、同一行還有其他名稱時會停下，請手動處理。
+- 改名目前要自己執行 `rename`。
+
+單獨執行：
+
+```bash
+bash network/inventory-pr.sh add node-05 02:00:00:00:00:05 192.0.2.25
+bash network/inventory-pr.sh rename node-05 node-06
+bash network/inventory-pr.sh remove node-06
+```
+
+比對 NAS 使用中的 DNS 和正本，只讀取：
+
+```bash
+bash network/inventory-pr.sh check
+```
 
 ## 安全機制
 
@@ -100,12 +131,11 @@ NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_uti
 - 判斷 IP 有沒有人用是靠 ping 和 ARP;關機中、又沒有登記的固定 IP 設備偵測不到。這台電腦經 VPN 這類沒有 ARP 的介面連到實驗室時會停下。
 - 這台電腦的鎖只擋同一台電腦;兩台管理電腦同時執行時:NAS DNS 在 NAS 上用 `<DNS_HOSTS>.add-host.lock` 鎖住，鎖內比對內容和一開始讀到的相同才寫入;本機 ssh 設定也在寫入前再比對一次。等 DHCP 小幫手期間有人改過就停下、不覆蓋，DHCP 已完成的部分重跑會補完。鎖資料夾因為斷電之類原因留下來時，30 秒後會報錯，確認沒有人在跑就刪掉它。
 - NAS 內建 DHCP 的 API 不是 QNAP 公開文件的介面，是從 NAS 網頁的程式讀出來的;NAS 韌體更新後若失敗，腳本會在讀回比對時停下並報錯，不會只靠 API 的回應判斷成功。
-- 實驗室資源 repo 的 IP 表要另外更新。
 
 ## 測試
 
 ```bash
-test/run.sh network/test/add-host.bats network/test/nas-dhcp-helper.bats network/test/nas-dhcp-helper-install.bats
+test/run.sh network/test/add-host.bats network/test/inventory-pr.bats network/test/nas-dhcp-helper.bats network/test/nas-dhcp-helper-install.bats
 ```
 
 ssh、sudo、NAS 網頁 API、`qs_util`、dig、ping 都用假指令代替，不會連到 NAS。
