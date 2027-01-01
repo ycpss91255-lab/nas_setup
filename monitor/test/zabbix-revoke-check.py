@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import http.cookiejar
 import json
 import os
@@ -60,7 +61,7 @@ def access(auth):
 
 
 def users(name):
-    rows = api("user.get", {"output": ["userid", "username"], "selectUsrgrps": ["name"]}, admin)
+    rows = api("user.get", {"output": ["userid", "username", "userdirectoryid", "roleid"], "selectUsrgrps": ["name"]}, admin)
     return [r for r in rows if r["username"].strip().casefold() == name.casefold()]
 
 
@@ -69,8 +70,8 @@ def groups():
     return {g["name"] for g in row["usrgrps"]}
 
 
-def token(session, label):
-    tokenid, = api("token.create", {"name": label, "userid": users("cat")[0]["userid"]}, session)["tokenids"]
+def token(session, label, owner="cat"):
+    tokenid, = api("token.create", {"name": label, "userid": users(owner)[0]["userid"]}, session)["tokenids"]
     return api("token.generate", [tokenid], session)[0]["token"]
 
 
@@ -101,23 +102,33 @@ def check(label, condition):
     print("ok   -", label)
 
 
-def revoke(*args, rc=0):
+def run_cli(*args):
     result = subprocess.run([sys.executable, "/z/zabbix-revoke.py", "--yes", *args],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, timeout=120)
     if PASSWORD.read_text().strip() in result.stdout:
         raise AssertionError("輸出含管理者密碼")
+    return result
+
+
+def revoke(*args, rc=0):
+    result = run_cli(*args)
     if result.returncode != rc:
         raise AssertionError(f"{args} 預期 rc {rc}，得到 {result.returncode}，{result.stdout[-500:]}")
 
 
-def sync():
+def setup():
     env = dict(os.environ, ACCESS_FILE="/z/access", NODES_FILE="/z/nodes.yml", SECRETS_DIR="/z/secrets",
                LDAP_HOST="ldap.example.test", LDAP_BASE_DN="dc=example,dc=com", LDAP_BIND_USER="ldap-reader",
                TOKEN_FILE="/z/secrets/provision/token", PROVISION_INTERVAL="3600")
     result = subprocess.run([sys.executable, "/z/zabbix-setup.py"], env=env, capture_output=True, timeout=180)
-    check("重新執行 setup 後仍停權", result.returncode == 0 and b"setup done" in result.stdout
-          and denied(login, "cat") and not users("cat"))
+    check("重新執行 setup", result.returncode == 0 and b"setup done" in result.stdout)
+    return env
+
+
+def sync():
+    env = setup()
+    check("重新執行 setup 後仍停權", denied(login, "cat") and not users("cat"))
     log = Path("/tmp/provision.log")
     with log.open("wb") as out, subprocess.Popen([sys.executable, "-u", "/z/zabbix-provision.py"],
                                                 env=env, stdout=out, stderr=subprocess.STDOUT) as process:
@@ -133,6 +144,102 @@ def sync():
     check("同步後仍停權", denied(login, "cat") and not users("cat"))
 
 
+def directory():
+    row, = api("userdirectory.get", {"filter": {"name": "LDAP"},
+                                     "output": ["userdirectoryid", "search_filter", "user_ref_attr", "group_filter"]}, admin)
+    return row
+
+
+def disabled(uid):
+    row, = users("cat")
+    return row["userid"] == uid and row["roleid"] == "0" and [g["name"] for g in row["usrgrps"]] == ["Disabled"]
+
+
+def recipient(session):
+    uid = users("cat")[0]["userid"]
+    web, untouched = Browser(), Browser()
+    reserve = login("cat")
+    key = token(session, "example-recipient")
+    check("收件人停權前各種存取有效", web.active() and untouched.active() and all(access(a) for a in (session, reserve, key)))
+    operation = {"operationtype": "0", "esc_step_from": "1", "esc_step_to": "1",
+                 "opmessage": {"default_msg": "1", "mediatypeid": "0"}, "opmessage_usr": [{"userid": uid}]}
+    action, = api("action.create", {"name": "ExampleRecipient", "eventsource": "0", "status": "1",
+                                    "filter": {"evaltype": "0", "conditions": []}, "operations": [operation]},
+                  admin)["actionids"]
+    revoke("suspend", "cat", rc=1)
+    check("action 收件人未刪除但已切斷網頁、API 與 token",
+          disabled(uid) and not web.active() and denied(access, session) and denied(access, key))
+    check("收件人仍在排除清單", "(uid=cat)" in directory()["search_filter"])
+    revoke("restore", "cat", rc=1)
+    check("刪除失敗不得恢復授權", disabled(uid) and "(uid=cat)" in directory()["search_filter"])
+    api("userdirectory.update", {"userdirectoryid": directory()["userdirectoryid"],
+                                 "user_ref_attr": "", "group_filter": "(memberUid=%{user})"}, admin)
+    setup()
+    config = directory()
+    check("setup 更新目錄仍保留排除及 uid 比對", "(uid=cat)" in config["search_filter"]
+          and config["user_ref_attr"] == "uid" and config["group_filter"] == "(memberUid=%{ref})")
+    api("user.provision", [uid], admin)
+    other, = users("example")
+    api("user.provision", [other["userid"]], admin)
+    other, = users("example")
+    check("其他管理者仍在原群組", other["roleid"] == "3" and [g["name"] for g in other["usrgrps"]] == ["LDAP admins"])
+    check("重跑 setup 與 provision 後收件人仍無權限", disabled(uid) and denied(login, "cat"))
+    api("action.delete", [action], admin)
+    revoke("suspend", "cat")
+    check("移除 action 後重跑清除收件人", not users("cat"))
+    revoke("restore", "cat")
+    fresh = login("cat")
+    check("重新授權後未用過的舊工作階段仍失效", access(fresh) and denied(access, reserve) and not untouched.active())
+    return fresh
+
+
+def collision():
+    original, = users("cat")
+    group, = api("usergroup.create", {"name": "ExampleInternal", "gui_access": "1"}, admin)["usrgrpids"]
+    local, = api("user.create", {"username": "CAT", "passwd": "Example-Local-927!", "roleid": "1",
+                                 "usrgrps": [{"usrgrpid": group}]}, admin)["userids"]
+    before, = [row for row in users("cat") if row["userid"] == local]
+    check("同名本機與 LDAP 帳號並存", before["userdirectoryid"] == "0"
+          and original["userdirectoryid"] == directory()["userdirectoryid"] and len(users("cat")) == 2)
+    revoke("suspend", "cat", rc=1)
+    check("停權只留下原本的本機帳號", users("cat") == [before] and "(uid=cat)" in directory()["search_filter"])
+    api("user.delete", [local], admin)
+    api("usergroup.delete", [group], admin)
+    revoke("restore", "cat")
+    check("重建 LDAP 帳號", access(login("cat")) and groups() == {"LDAP admins"})
+
+
+def concurrent():
+    names = ("example", "unseen")
+    barrier = threading.Barrier(2)
+
+    def suspend(name):
+        barrier.wait(timeout=10)
+        return run_cli("suspend", name)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(suspend, names))
+    check("至少一次並行停權成功", any(r.returncode == 0 for r in results))
+    for name, result in zip(names, results):
+        if result.returncode:
+            check("只允許因鎖衝突重試", result.returncode == 1 and "--break-lock" in result.stdout)
+            revoke("suspend", name)
+    value = directory()["search_filter"]
+    for name in names:
+        check(f"並行停權後 {name} 已排除", f"(uid={name})" in value and not users(name) and denied(login, name))
+        revoke("check", name)
+    check("並行停權後沒有殘鎖", not api("usergroup.get", {"filter": {"name": "zabbix-revoke lock"}}, admin))
+
+
+def offline():
+    global admin
+    admin = login("Admin")
+    row, = users("cat")
+    check("停機測試前帳號仍有權限", groups() == {"LDAP admins"})
+    revoke("remove", "cat", "--groups", "lab", rc=1)
+    check("LDAP 停機時同步為 Disabled 仍保留帳號", disabled(row["userid"]))
+
+
 def exercise():
     global admin
     admin = login("Admin")
@@ -142,6 +249,8 @@ def exercise():
     key, spare = token(current, "example-current"), token(current, "example-spare")
     check("停權前兩組工作階段、網頁和 token 都有效",
           all(access(a) for a in (current, reserve, key, spare)) and web.active() and untouched.active())
+    delegated = token(current, "example-delegated", "Admin")
+    check("代建給超級管理者的 token 有效", access(delegated))
     expected = {"LDAP admins", "LDAP lab"}
     check("LDAP 初始群組", groups() == expected)
     board, = api("dashboard.create", {"name": "ExampleBoard", "private": "1", "pages": [{}]}, current)["dashboardids"]
@@ -160,6 +269,7 @@ def exercise():
     started = time.monotonic()
     revoke("suspend", "cat")
     check("工作階段、網頁 cookie、token 失效", denied(access, current) and not web.active() and denied(access, key))
+    check("預設撤銷代建給超級管理者的 token", denied(access, delegated))
     print(f"ok   - 停權至確認失效耗時 {time.monotonic() - started:.3f} 秒")
     for name in ("cat", "CAT", " cat", "cat "):
         check(f"{name!r} 無法重新登入", denied(login, name))
@@ -173,6 +283,7 @@ def exercise():
     check("重新授權後依 LDAP 重建群組", access(current) and groups() == expected)
     check("停權期間未用過的工作階段、cookie、token 仍失效",
           denied(access, reserve) and not untouched.active() and denied(access, spare))
+    current = recipient(current)
     revoke("remove", "cat", "--groups", "lab", rc=1)
     check("LDAP 尚未移除時保留工作階段", access(current) and groups() == expected)
     subprocess.run(["ldapmodify", "-x", "-H", "ldap://ldap", "-D", "cn=admin,dc=example,dc=com", "-w", "example-root"],
@@ -188,6 +299,8 @@ def exercise():
     check("未登入者解除後能正常登入", access(login("unseen")))
     revoke("suspend", "Admin", rc=1)
     check("拒絕停權操作者", access(admin) and access(login("Admin")))
+    collision()
+    concurrent()
     check("收到撤權 syslog", any(b"zabbix-revoke: action=suspend target=cat " in line for line in MESSAGES))
     check("所有紀錄為 auth.notice，沒有 severity 0 到 3",
           all(line.startswith(b"<37>") and PASSWORD.read_bytes().strip() not in line for line in MESSAGES))
@@ -197,7 +310,10 @@ with socketserver.ThreadingTCPServer(("127.0.0.1", 514), Receiver) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     os.environ.update(SYSLOG_HOST="127.0.0.1", ZBX_PASSWORD_FILE=str(PASSWORD))
     try:
-        exercise()
+        if sys.argv[1:] == ["offline"]:
+            offline()
+        else:
+            exercise()
     except Exception as exc:
         print("FAIL -", str(exc).replace(PASSWORD.read_text().strip(), "***"))
         sys.exit(1)

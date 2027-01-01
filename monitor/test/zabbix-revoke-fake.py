@@ -70,7 +70,7 @@ def get_rows(d, table, p):
                 item["usrgrps"] = [project(g, p["selectUsrgrps"]) for g in d["usergroup"]
                                    if g["usrgrpid"] in row["groups"]]
             if "selectRole" in p:
-                role = next(r for r in d["role"] if r["roleid"] == row["roleid"])
+                role = next((r for r in d["role"] if r["roleid"] == row["roleid"]), {})
                 item["role"] = project(role, p["selectRole"])
         result.append(item)
     return result
@@ -80,8 +80,17 @@ def dispatch(d, method, p, auth):
     safe = dict(p, password="hidden") if method == "user.login" else p
     d["calls"].append([method, safe])
     count = sum(m == method for m, _ in d["calls"])
-    if d["fail"].get(method) == count:
-        raise ValueError("injected " + method + " " + secret)
+    if d["fail"].get(method) == count or d.get("fail_next") == method:
+        if d.get("fail_next") == method:
+            del d["fail_next"]
+        reason = "injected " + method
+        if method == "user.login":
+            reason += " " + secret
+        raise ValueError(d.get("reason", reason))
+    if method == "userdirectory.get" and d.get("change_after_preflight"):
+        d["locked_reads"] = d.get("locked_reads", 0) + 1
+        if d["locked_reads"] == 2:
+            d["userdirectory"][0]["search_filter"] = d["change_after_preflight"]
     if method == "apiinfo.version":
         return "8.0.0"
     if method == "user.login":
@@ -98,6 +107,20 @@ def dispatch(d, method, p, auth):
         d["sessions"].remove(auth)
         return True
     table, action = method.split(".")
+    if method == "usergroup.create":
+        group, = many(p)
+        if any(g["name"] == group["name"] for g in d["usergroup"]):
+            raise ValueError("duplicate group")
+        uid = str(d.get("next_group", 80))
+        d["next_group"] = int(uid) + 1
+        d["usergroup"].append(dict(usrgrpid=uid, name=group["name"], users_status="0", gui_access="0"))
+        d.update(d.pop("on_lock", {}))
+        return {"usrgrpids": [uid]}
+    if method == "usergroup.delete":
+        uid, = map(str, p)
+        group = next(g for g in d["usergroup"] if g["usrgrpid"] == uid)
+        d["usergroup"].remove(group)
+        return {"usrgrpids": [uid]}
     if action == "get":
         return get_rows(d, table, p)
     if action == "update" and table in ("userdirectory", "dashboard", "map"):
@@ -106,7 +129,7 @@ def dispatch(d, method, p, auth):
         for change in many(p):
             row = next(r for r in d[table] if r[key] == str(change[key]))
             if table == "userdirectory":
-                if len(change["search_filter"]) > 255 or "bind_password" in change:
+                if len(change.get("search_filter", "")) > 255 or "bind_password" in change:
                     raise ValueError("invalid directory update")
             if table != "userdirectory" or not d.get("ignore_filter"):
                 row.update(change)
@@ -119,7 +142,15 @@ def dispatch(d, method, p, auth):
     if method == "user.provision":
         for u in d["user"]:
             if u["userid"] in ids:
-                u["groups"] = d["after"].get(u["userid"], u["groups"])
+                directory = d["userdirectory"][0]
+                blocked = (u["userdirectoryid"] == directory["userdirectoryid"]
+                           and directory.get("user_ref_attr") == "uid"
+                           and directory.get("group_filter") == "(memberUid=%{ref})"
+                           and "(uid=" + u["username"].strip().casefold() + ")" in directory["search_filter"])
+                u["groups"] = d["after"].get(u["userid"], ["4"] if blocked else u["groups"])
+                if u["groups"] == ["4"]:
+                    u["roleid"] = "0"
+        d.update(d.pop("on_provision", {}))
         return {"userids": ids}
     if method == "user.delete":
         if any(r["userid"] in ids for t in ("map", "dashboard") for r in d[t]):

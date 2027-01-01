@@ -46,7 +46,29 @@ def block(*names):
     return '(&(%{attr}=%{user})(!(|' + ''.join('(uid='+n+')' for n in names) + ')))'
 def logged_out():
     assert methods.count('user.login') == methods.count('user.logout') > 0 and not d['sessions'], methods
+lock = "zabbix-revoke lock"
+refs = dict(user_ref_attr="uid", group_filter="(memberUid=%{ref})")
+def locked():
+    assert writes[0]=="usergroup.create" and writes[-1]=="usergroup.delete", writes
+    assert not any(g["name"]==lock for g in d["usergroup"])
+    assert ids("usergroup.delete")==[str(80+i) for i in range(len(params("usergroup.create")))]
+    for p in params("usergroup.create"):
+        assert (p if isinstance(p,dict) else p[0])["name"]==lock
+    return [m for m in writes if not m.startswith("usergroup.")]
+def cutoff():
+    changes=params("userdirectory.update")
+    assert refs.items() <= changes[0].items()
+    assert writes.index("userdirectory.update") < writes.index("user.provision")
+    assert set(ids("user.provision"))==set("456")
+    start=len(methods)-methods[::-1].index("user.provision")
+    end=methods.index("token.delete")
+    start=methods.index("user.get",start,end)+1
+    for table in ("token","dashboard","map"):
+        assert table+".get" in methods[start:end], methods
+def stale_lock():
+    d["usergroup"].append(dict(name=lock,usrgrpid="75",users_status="0",gui_access="0"))
 def clean():
+    locked()
     assert not cats and all(str(r['userid']) == '1' for t in ('dashboard','map') for r in d[t])
     assert {'11','12','13'} <= set(ids('token.delete'))
     assert {'4','5','6'} <= set(ids('user.delete'))
@@ -104,7 +126,7 @@ failed_step() {
 }
 
 @test "帳號拒絕空白、注入、非 ASCII、非法開頭與超長輸入" {
-    for name in '' ' cat' 'cat ' 'cat)(uid=*' '貓' '.example' '_example' "$(printf '%065d' 1)"; do
+    for name in '' ' cat' 'cat ' 'cat)(uid=*' '貓' '.example' '-example' "$(printf '%065d' 1)"; do
         change 2 suspend "$name"
     done
     readonly_calls
@@ -140,11 +162,11 @@ logged_out()"
     readonly_calls
 }
 
-@test "接受預設 filter 且只更新目標目錄的 search_filter" {
+@test "接受預設 filter 且同時修正目標目錄的群組比對" {
     q 'directory["search_filter"]="(%{attr}=%{user})"'
     change 0 suspend cat
     q 'assert f==block("cat")
-assert params("userdirectory.update")==[{"userdirectoryid":"8","search_filter":f}]
+assert params("userdirectory.update")==[{"userdirectoryid":"8","search_filter":f,**refs}]
 assert d["userdirectory"][1]["search_filter"]=="custom"'
 }
 
@@ -162,14 +184,19 @@ assert d["userdirectory"][1]["search_filter"]=="custom"'
     readonly_calls
 }
 
-@test "內建 Admin、佈建服務帳號及任何本機同名變體拒絕" {
-    q 'users["5"]["userdirectoryid"]="0"'
-    for name in ADMIN Zbx-Provision cat; do
+@test "操作者另有其人仍拒絕內建 Admin、guest 與佈建帳號" {
+    export ZBX_ADMIN=example
+    q 'd["operator"]="example"
+users["7"]["roleid"]="3"
+directory["search_filter"]=block("admin","guest","zbx-provision")'
+    for name in ADMIN GuEst Zbx-Provision; do
         change 1 suspend "$name"
+        change 1 restore "$name"
     done
-    change 1 remove cat --groups team
-    q 'directory["search_filter"]=block("cat")'
-    change 1 restore cat
+    q 'directory["search_filter"]=""'
+    for name in ADMIN GuEst Zbx-Provision; do
+        change 1 remove "$name" --groups team
+    done
     readonly_calls
 }
 
@@ -193,9 +220,10 @@ users["1"]["groups"]=["0","4"]'
 }
 
 @test "LDAP 管理者仍能登入時計入剩餘人數" {
-    q 'users["7"]["roleid"]="3"'
+    q 'd["user"].append(dict(users["7"],userid="8",username="SecondOperator",roleid="19"))'
     invoke 0 preview suspend cat
-    [[ "$output" =~ 管理者[^0-9]*2 ]]
+    [[ "$output" =~ 管理者[^0-9]*2 && "$output" == *Admin* && "$output" == *SecondOperator* ]]
+    [[ "$output" =~ 不認得|陌生|不熟悉|不明|不認識 ]]
 }
 
 fill_filter() {
@@ -246,14 +274,15 @@ PY
     done
 }
 
-@test "缺 SYSLOG_HOST 會阻擋所有寫入，--no-syslog 可略過" {
+@test "缺 SYSLOG_HOST 會阻擋所有寫入，--no-syslog 顯示全部紀錄並回傳 4" {
     unset SYSLOG_HOST
     change 2 suspend cat
     [[ "$output" == *SYSLOG_HOST* ]]
     change 2 remove cat --groups team
     change 2 restore cat
     readonly_calls
-    invoke 0 --yes --no-syslog suspend cat
+    invoke 4 --yes --no-syslog suspend cat
+    audit_screen created_tokens=keep
     q 'clean()'
     [ ! -s "$D/messages" ]
 }
@@ -275,6 +304,7 @@ PY
     q 'd["fail"]["user.login"]=1'
     change 1 suspend cat
     q 'assert methods.count("user.login")==1'
+    [[ "$output" == *登入失敗* && "$output" != *injected* ]]
     readonly_calls
 }
 
@@ -292,8 +322,9 @@ PY
     q 'clean()
 assert f==block("cat") and tokens=={"delegated","protected","unrelated"}
 assert set(ids("token.delete"))=={"11","12","13"}
-assert writes[0]=="userdirectory.update"
-assert set(writes)=={"userdirectory.update","token.delete","dashboard.update","map.update","user.delete"}
+cutoff()
+assert locked()[0]=="userdirectory.update"
+assert set(locked())=={"user.provision","userdirectory.update","token.delete","dashboard.update","map.update","user.delete"}
 for m in ("map.update","dashboard.update"):
     assert max(i for i,v in enumerate(writes) if v=="token.delete") < writes.index(m) < writes.index("user.delete")
 tail=methods[len(methods)-methods[::-1].index("user.delete"):]
@@ -303,7 +334,7 @@ assert "userdirectory.get" in tail and "user.get" in tail'
 assert f==block("cat") and "delegated" in tokens'
 }
 
-@test "明確要求才刪代建 token，保留 zbx-provision 和無關 token" {
+@test "明確要求也刪一般使用者的代建 token，保留 zbx-provision 和無關 token" {
     change 0 suspend cat --revoke-created-tokens
     q 'clean()
 assert tokens=={"protected","unrelated"} and set(ids("token.delete"))=={"11","12","13","14"}'
@@ -313,7 +344,7 @@ assert tokens=={"protected","unrelated"} and set(ids("token.delete"))=={"11","12
     q 'd["fail"]["userdirectory.update"]=1'
     change 1 suspend cat
     failed_step
-    q 'assert writes==["userdirectory.update"] and not f
+    q 'assert locked()==["userdirectory.update"] and not f
 logged_out()'
 }
 
@@ -321,7 +352,7 @@ logged_out()'
     q 'd["fail"]["map.update"]=1'
     change 1 suspend cat
     failed_step
-    q 'assert f==block("cat") and cats and "user.delete" not in writes
+    q 'assert f==block("cat") and cats and "user.delete" in locked() and "dashboard.update" in writes
 logged_out()'
     change 0 suspend cat
     q 'clean()'
@@ -331,7 +362,8 @@ logged_out()'
     q 'd["disconnect"]="token.delete"'
     change 1 suspend cat
     failed_step
-    q 'assert f==block("cat") and cats
+    q 'assert f==block("cat") and not cats and "user.delete" in locked()
+assert all(r["userid"]=="1" for t in ("dashboard","map") for r in d[t])
 logged_out()
 del d["disconnect"]'
     change 0 suspend cat
@@ -342,13 +374,14 @@ del d["disconnect"]'
     q 'd["fail"]["userdirectory.get"]=2'
     change 1 suspend cat
     failed_step
-    q 'logged_out()'
+    q 'assert not locked()
+logged_out()'
 }
 
 @test "排除寫入未生效時驗證失敗" {
     q 'd["ignore_filter"]=True'
     change 1 suspend cat
-    q 'assert not f and "userdirectory.update" in writes
+    q 'assert not f and locked()==["userdirectory.update"]
 logged_out()'
 }
 
@@ -356,13 +389,16 @@ logged_out()'
     q 'd["races"]=2'
     change 0 suspend cat
     q 'clean()
-assert {"101","102"} <= set(ids("token.delete")) and d["races"]==0'
+assert {"101","102"} <= set(ids("token.delete")) and d["races"]==0
+assert {"101","102"} <= set(ids("user.provision"))'
 }
 
 @test "連續同時登入最多三輪，仍有帳號則失敗" {
     q 'd["races"]=4'
     change 1 suspend cat
     q 'assert f==block("cat") and cats and d["races"]==1
+assert set(ids("user.provision"))=={"4","5","6","104","103"}
+locked()
 logged_out()'
 }
 
@@ -373,8 +409,9 @@ logged_out()'
     readonly_calls
 }
 
-@test "remove 拒絕未登入或正在停權者" {
-    change 1 remove unseen --groups lab
+@test "remove 未登入時無事可做，正在停權者拒絕" {
+    change 0 remove unseen --groups lab
+    [[ "$output" == *帳號* && "$output" == *工作階段* && "$output" == *下次登入* && "$output" == *LDAP* ]]
     q 'directory["search_filter"]=block("cat")'
     change 1 remove cat --groups team
     readonly_calls
@@ -384,7 +421,7 @@ logged_out()'
     q 'd["after"]={"4":["1"],"5":["1","2"],"6":["1"]}'
     change 1 remove cat --groups team
     [[ "$output" == *LDAP* && "$output" == *suspend* && "$output" == *team* ]]
-    q 'assert set(writes)=={"user.provision"} and set(ids("user.provision"))=={"4","5","6"}
+    q 'assert set(locked())=={"user.provision"} and set(ids("user.provision"))=={"4","5","6"}
 assert len(cats)==3 and len(tokens)==6
 logged_out()'
 }
@@ -400,15 +437,14 @@ assert "user.get" in methods[start:methods.index("token.delete")]
 assert methods.index("token.delete") < methods.index("map.update") < methods.index("user.delete")'
 }
 
-@test "remove provision 後只剩 Disabled 要警告但繼續刪除" {
-    q 'd["after"]={i:["4"] for i in "456"}'
-    change 0 remove cat --groups team
-    [[ "$output" == *警告* && "$output" == *LDAP* && "$output" == *連* ]]
-    q 'clean()'
+@test "remove 任一變體只剩 Disabled 時不再清除" {
+    q 'd["after"]={"4":["1"],"5":["4"],"6":["1"]}'
+    remove_blocked
 }
 
-@test "restore 不在清單拒絕" {
-    change 1 restore cat
+@test "restore 不在清單時本來就沒有停權" {
+    change 0 restore cat
+    [[ "$output" =~ 沒有停權|未停權|未被停權|不在停權 ]]
     readonly_calls
 }
 
@@ -417,13 +453,19 @@ assert methods.index("token.delete") < methods.index("map.update") < methods.ind
 d["fail"]["user.delete"]=1'
     change 1 restore CAT
     failed_step
-    q 'assert cats and f==block("cat","other") and "userdirectory.update" not in writes
+    q 'assert cats and f==block("cat","other") and locked()[0]=="userdirectory.update"
+assert len(params("userdirectory.update"))==1
+assert all(u["groups"]==["4"] for u in cats)
+cutoff()
 logged_out()'
     change 0 restore cat
     [[ "$output" == *LDAP* && "$output" == *登入* && "$output" == *個人設定* && "$output" == *token* ]]
     q 'clean()
-assert f==block("other") and writes[-1]=="userdirectory.update"
-assert "userdirectory.get" in methods[methods.index("userdirectory.update")+1:]'
+assert f==block("other") and locked()[-1]=="userdirectory.update"
+last=len(methods)-methods[::-1].index("userdirectory.update")
+assert "userdirectory.get" in methods[last:]
+deleted=methods.index("user.delete",methods.index("usergroup.delete"))
+assert "user.get" in methods[deleted+1:last-1] and "userdirectory.get" in methods[deleted+1:last-1]'
 }
 
 @test "restore 最後一人寫空字串，重讀發現未生效要失敗" {
@@ -470,7 +512,7 @@ lines=data.split(b"\n")
 assert lines.pop()==b"" and len(lines)==len(steps)+2
 for line in lines:
     assert len(line)<=900 and not re.search(rb"[\x00-\x1f\x7f]",line)
-    assert re.fullmatch(rb"<37>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-revoke: action=suspend target=cat operator=Example Admin x{80} step=.+ result=ok",line),line'
+    assert re.fullmatch(rb"<37>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-revoke: action=suspend target=cat operator=Example Admin x{80} created_tokens=keep step=.+ result=ok",line),line'
 }
 
 @test "失敗的步驟及結束紀錄都標示 failed" {
@@ -481,14 +523,14 @@ for line in lines:
         [ "$(grep -c 'result=failed' "$D/messages" || true)" -lt 2 ] || break
         sleep .01
     done
-    [ "$(grep -c '^<37>.*action=suspend target=cat operator=Admin step=.* result=failed' "$D/messages")" -ge 2 ]
+    [ "$(grep -c '^<37>.*action=suspend target=cat operator=Admin created_tokens=keep step=.* result=failed' "$D/messages")" -ge 2 ]
 }
 
 @test "syslog TCP 送不出去仍完成撤權，rc 4 並列印未送達紀錄" {
     export SYSLOG_PORT="$closed"
     change 4 suspend cat
     [[ "$output" == *警告* && "$output" == *syslog* ]]
-    [ "$(grep -c 'action=suspend target=cat operator=Admin step=.*result=ok' <<<"$output")" -ge 3 ]
+    [ "$(grep -c 'action=suspend target=cat operator=Admin created_tokens=keep step=.*result=ok' <<<"$output")" -ge 3 ]
     q 'clean()
 assert f==block("cat")'
 }
@@ -538,11 +580,9 @@ logged_out()'
 assert f==block("unseen") and "userdirectory.update" not in writes'
 }
 
-@test "所有變體 provision 後都無群組時也繼續清除" {
+@test "所有變體 provision 後都無群組時停止清除" {
     q 'd["after"]={i:[] for i in "456"}'
-    change 0 remove cat --groups team
-    [[ "$output" == *警告* && "$output" == *LDAP* ]]
-    q 'clean()'
+    remove_blocked
 }
 
 @test "預覽不可略過本機帳號及自訂 filter 的保護" {
@@ -565,6 +605,367 @@ logged_out()'
     q 'd["fail"]["user.provision"]=1'
     change 1 remove cat --groups team
     failed_step
-    q 'assert writes==["user.provision"] and len(cats)==3 and len(tokens)==6
+    q 'assert locked()==["user.provision"] and len(cats)==3 and len(tokens)==6
 logged_out()'
+}
+
+remove_blocked() {
+    change 1 remove cat --groups team
+    [[ "$output" == *LDAP* && "$output" == *連* && "$output" == *群組* && "$output" == *重跑* && "$output" == *suspend* ]]
+    q 'assert set(locked())=={"user.provision"} and set(ids("user.provision"))==set("456")
+assert len(cats)==3 and len(tokens)==6
+logged_out()'
+}
+
+audit_screen() {
+    printf '%s\n' "$output" > "$D/output"
+    q "data=(root/'output').read_text()
+lines=[line for line in data.splitlines() if 'zabbix-revoke: action=' in line]
+steps=re.findall(r'\\[(\\d+)/(\\d+)\\][^\\n]*ok',data)
+assert steps and len(lines)==int(steps[0][1])+2
+assert all(' $1 ' in line and line.endswith(' result=ok') for line in lines)
+assert [line.split(' step=')[1].split()[0] for line in lines]==['start']+[i for i,n in steps]+['end']"
+}
+
+@test "底線可開頭，也能讀回排除清單" {
+    change 0 suspend _Example
+    q 'assert f==block("_example")'
+    invoke 0 check _example
+    change 0 restore _Example
+    q 'assert not f'
+}
+
+@test "群組逐項驗證，拒絕時不回印原值" {
+    for bad in 'bad value' 'bad*' 'bad/abc' 'bad貓' 'bad)' $'bad\nvalue' ' bad' 'bad '; do
+        change 2 remove cat --groups "team,$bad"
+        [[ "$output" != *bad* ]]
+    done
+    change 2 remove cat --groups team,,lab
+    readonly_calls
+}
+
+@test "合法群組名稱與原本就不在群組的提示" {
+    q 'd["usergroup"].append(dict(d["usergroup"][1],usrgrpid="20",name="LDAP _A.0-x"))
+d["after"]={i:["1"] for i in "456"}'
+    change 0 remove cat --groups _A.0-x,team
+    [[ "$output" == *_A.0-x* && "$output" =~ 原本|本來|已不在|原先 ]]
+    q 'clean()'
+    for i in {1..100}; do
+        grep -q 'step=end ' "$D/messages" && break
+        sleep .01
+    done
+    q 'lines=(root/"messages").read_text().splitlines()
+assert lines and any("step=end " in l for l in lines)
+assert all("action=remove " in l and " groups=_A.0-x,team " in l for l in lines)'
+}
+
+fresh_inventory() {
+    q 'd["on_provision"]={"token":[t for t in d["token"] if t["userid"] not in set("456")]+[dict(tokenid="31",name="later",userid="4",creator_userid="4",status="0")]}
+for table,key in (("dashboard","dashboardid"),("map","sysmapid")):
+    d["on_provision"][table]=[dict(r,userid="7") for r in d[table]]+[{key:"31","name":"later","userid":"5"}]'
+    change 0 "$1" cat
+    q 'cutoff()
+locked()
+assert not cats and "later" not in tokens
+assert ids("token.delete")==["31"]
+for table,key in (("dashboard","dashboardid"),("map","sysmapid")):
+    assert all(r["userid"]==("1" if r[key]=="31" else "7") for r in d[table])
+    updates=[r for p in params(table+".update") for r in (p if isinstance(p,list) else [p])]
+    assert [r[key] for r in updates]==["31"]
+logged_out()'
+}
+
+@test "停權以切斷存取後重新清點的資料為準" {
+    fresh_inventory suspend
+    q 'assert f==block("cat")'
+}
+
+@test "恢復前清除殘留以切斷存取後重新清點的資料為準" {
+    q 'directory["search_filter"]=block("cat")'
+    fresh_inventory restore
+    q 'assert not f'
+}
+
+@test "切斷存取 API 錯誤只警告，最後刪除成功" {
+    q 'd["fail"]["user.provision"]=1'
+    change 0 suspend cat
+    [[ "$output" == *警告* && "$output" == *"injected user.provision"* ]]
+    q 'clean()
+assert f==block("cat") and "user.provision" in writes'
+}
+
+@test "切斷存取連線中斷仍清除" {
+    q 'd["disconnect"]="user.provision"'
+    change 0 suspend cat
+    [[ "$output" == *警告* ]]
+    q 'clean()
+assert "user.provision" in writes'
+}
+
+@test "刪除遭 action 拒絕，重讀確認已切斷並指示移除引用" {
+    q 'd["fail"]["user.delete"]=1
+d["reason"]="recipient of ExampleAction"'
+    change 1 suspend cat
+    failed_step
+    [[ "$output" == *"recipient of ExampleAction"* && "$output" =~ 已切斷|已經切斷|存取已中斷 && "$output" == *引用* ]]
+    q 'cutoff()
+assert len(cats)==3 and all(u["groups"]==["4"] for u in cats)
+assert f==block("cat") and locked()[-1]=="user.delete"
+assert "user.get" in methods[methods.index("user.delete")+1:]
+logged_out()'
+    change 0 suspend cat
+    q 'clean()'
+}
+
+@test "仍有變體可存取且刪除遭報表拒絕不可誤報已切斷" {
+    q 'd["after"]={"5":["1","4"]}
+d["fail"]["user.delete"]=1
+d["reason"]="recipient of ExampleReport"'
+    change 1 suspend cat
+    [[ "$output" == *警告* && "$output" == *ExampleReport* && "$output" =~ 未.*切斷|無法.*切斷|尚可存取|仍可存取|尚未.*中斷 ]]
+    q 'cutoff()
+assert locked()[-1]=="user.delete" and users["5"]["groups"]==["1","4"]'
+}
+
+@test "刪 token 和轉移儀表板失敗仍嘗試地圖及刪除，列出所有原因" {
+    q 'd["fail"]={"token.delete":1,"dashboard.update":1}'
+    change 1 suspend cat
+    for reason in "injected token.delete" "injected dashboard.update" "object owner"; do
+        [[ "$output" == *"$reason"* ]]
+    done
+    q 'assert locked()[-1]=="user.delete" and d["map"][0]["userid"]=="1"
+assert f==block("cat") and cats
+logged_out()'
+}
+
+@test "API 原因清除控制字元，最多顯示前三百字" {
+    q 'd["fail"]["map.get"]=1
+d["reason"]="故障\tA\nB\rC\x1bD\x7fE\x85F"+"例"*310+"END"'
+    change 1 suspend cat
+    printf '%s\n' "$output" > "$D/output"
+    q 'data=(root/"output").read_text()
+assert re.search("故障 *A *B *C *D *E *F例{280}",data) and "END" not in data
+assert len(data.split("故障",1)[1].rsplit("例",1)[0])+3<=300'
+    readonly_calls
+}
+
+@test "登出失敗只警告並保留成功或未停權回傳碼" {
+    q 'd["fail"]["user.logout"]=1'
+    invoke 3 check cat
+    [[ "$output" == *警告* && "$output" == *登出* ]]
+    q 'd["fail"]["user.logout"]=2'
+    change 0 suspend cat
+    [[ "$output" == *警告* && "$output" == *登出* ]]
+    q 'assert methods.count("user.logout")==2 and not cats and f==block("cat")
+locked()'
+}
+
+@test "ASCII 終端機的標準輸出與錯誤都能跳脫中文" {
+    export PYTHONIOENCODING=ascii:strict
+    invoke 0 preview suspend cat
+    [[ "$output" == *'\u'* && "$output" == *ExampleBoard* ]]
+    invoke 2 --unknown
+    [[ "$output" == *'\u'* ]]
+    readonly_calls
+}
+
+collisions() {
+    q 'for uid,name,did,role in (("30","cAT","0","19"),("31","CaT","9","1")):
+    d["user"].append(dict(userid=uid,username=name,userdirectoryid=did,roleid=role,groups=["1"]))
+    d["token"].append(dict(tokenid=uid,name=name,userid=uid,creator_userid=uid,status="0"))
+    d["dashboard"].append(dict(dashboardid=uid,name=name,userid=uid))
+    d["map"].append(dict(sysmapid=uid,name=name,userid=uid))'
+}
+
+untouched() {
+    q 'assert {u["userid"] for u in cats}=={"30","31"}
+for uid in ("30","31"):
+    assert users[uid]["groups"]==["1"]
+    for table in ("token","dashboard","map"):
+        assert any(r["userid"]==uid for r in d[table])
+assert set(ids("user.delete"))==set(ids("user.provision"))==set("456")
+assert set(ids("token.delete"))=={"11","12","13"}
+locked()
+logged_out()'
+}
+
+@test "同名本機及其他目錄留待人工確認，仍完成 LDAP 停權" {
+    collisions
+    change 1 suspend cat
+    [[ "$output" == *需要人工確認* ]]
+    grep 'cAT' <<<"$output" | grep -vE '非超級管理者|不是超級管理者|超級管理者.*否' | grep -q '超級管理者'
+    grep 'CaT' <<<"$output" | grep -Eq '非超級管理者|不是超級管理者|超級管理者.*否|一般'
+    untouched
+    q 'assert f==block("cat")'
+}
+
+@test "remove 同名本機與其他目錄僅警告" {
+    collisions
+    q 'd["after"]={i:["1"] for i in "456"}'
+    change 0 remove cat --groups team
+    [[ "$output" == *警告* && "$output" == *cAT* && "$output" == *CaT* ]]
+    untouched
+    q 'assert not f'
+}
+
+@test "restore 同名本機與其他目錄僅警告" {
+    collisions
+    q 'directory["search_filter"]=block("cat")'
+    change 0 restore cat
+    [[ "$output" == *警告* && "$output" == *cAT* && "$output" == *CaT* ]]
+    untouched
+    q 'assert not f'
+}
+
+admin_token() {
+    q 'd["token"].append(dict(tokenid="17",name="power",userid="1",creator_userid="6",status="0"))'
+}
+
+@test "預設撤銷代建給角色類型 3 的 token，保留一般與服務帳號並提醒輪替" {
+    admin_token
+    invoke 0 preview suspend cat
+    grep power <<<"$output" | grep -Eq '刪除|撤銷'
+    grep delegated <<<"$output" | grep -Eq '警告.*保留|保留.*警告'
+    [[ "$output" == *zbx-provision* && "$output" == *輪替* ]]
+    readonly_calls
+    change 0 suspend cat
+    [[ "$output" == *輪替* ]]
+    q 'clean()
+assert set(ids("token.delete"))=={"11","12","13","17"} and tokens=={"protected","delegated","unrelated"}'
+}
+
+@test "預覽與實際明確撤銷代建 token 仍保留服務 token，紀錄選項" {
+    admin_token
+    invoke 0 preview suspend cat --revoke-created-tokens
+    grep delegated <<<"$output" | grep -Eq '刪除|撤銷'
+    grep protected <<<"$output" | grep -q '保留'
+    [[ "$output" == *輪替* ]]
+    readonly_calls
+    invoke 4 --yes --no-syslog suspend cat --revoke-created-tokens
+    audit_screen created_tokens=revoke
+    q 'clean()
+assert set(ids("token.delete"))=={"11","12","13","14","17"} and tokens=={"protected","unrelated"}'
+}
+
+@test "鎖存在時 preview 和 check 提示，包含指定 break-lock 也不寫入" {
+    q 'stale_lock()'
+    invoke 0 preview suspend cat
+    [[ "$output" =~ 鎖|zabbix-revoke\ lock|執行中 ]]
+    invoke 3 check cat
+    [[ "$output" =~ 鎖|zabbix-revoke\ lock|執行中 ]]
+    invoke 0 --break-lock check
+    [[ "$output" =~ 鎖|zabbix-revoke\ lock|執行中 ]]
+    readonly_calls
+}
+
+@test "鎖名稱衝突只嘗試建立，確認無人執行後才能強制換鎖" {
+    q 'stale_lock()'
+    change 1 suspend cat
+    [[ "$output" == *--break-lock* && "$output" == *確認* && "$output" == *執行* ]]
+    q 'assert writes==["usergroup.create"] and not f and len(cats)==3
+logged_out()
+d["calls"]=[]'
+    invoke 0 --break-lock --yes suspend cat
+    q 'assert writes[:2]==["usergroup.delete","usergroup.create"]
+assert ids("usergroup.delete")==["75","80"] and writes[-1]=="usergroup.delete"
+assert not cats and f==block("cat") and not any(g["name"]==lock for g in d["usergroup"])
+logged_out()'
+}
+
+@test "建立鎖 API 失敗一律停止，零其他寫入" {
+    q 'd["fail"]["usergroup.create"]=1'
+    change 1 suspend cat
+    [[ "$output" == *--break-lock* && "$output" == *確認* && "$output" == *執行* ]]
+    q 'assert writes==["usergroup.create"] and not f
+logged_out()'
+}
+
+@test "釋放鎖失敗只警告且提示 break-lock" {
+    q 'd["fail"]["usergroup.delete"]=1'
+    change 0 suspend cat
+    [[ "$output" == *警告* && "$output" == *--break-lock* ]]
+    q 'assert not cats and f==block("cat") and ids("usergroup.delete")==["80"]
+assert any(g["name"]==lock for g in d["usergroup"])
+logged_out()'
+}
+
+@test "取得鎖後少了最後管理者，停止並釋放鎖" {
+    q 'users["1"]["groups"]=["4"]
+d["on_lock"]={"user":json.loads(json.dumps(d["user"]))}
+users["1"]["groups"]=["0"]'
+    change 1 suspend cat
+    [[ "$output" == *管理者* ]]
+    q 'assert not locked() and not f
+logged_out()'
+}
+
+@test "鎖內重新讀取排除名單與新變體，寫入前再讀一次" {
+    q 'd["on_lock"]={"userdirectory":[dict(directory,search_filter=block("other"))],
+"user":d["user"]+[dict(users["4"],userid="41",username="cat ")]}'
+    change 0 suspend cat
+    q 'clean()
+assert set(ids("user.provision"))==set(ids("user.delete"))=={"4","5","6","41"}
+assert set(re.findall(r"\(uid=([a-z]+)\)",f))=={"cat","other"}
+i=methods.index("usergroup.create")
+for m in ("user.get","usergroup.get","userdirectory.get","token.get","dashboard.get","map.get"):
+    assert m in methods[:i] and m in methods[i+1:methods.index("userdirectory.update")]
+assert methods[i+1:methods.index("userdirectory.update")].count("userdirectory.get")>=2'
+}
+
+@test "鎖內預查後 filter 再變動，禁止覆寫並解鎖" {
+    q 'd["on_lock"]={"change_after_preflight":block("other")}'
+    change 1 suspend cat
+    q 'assert f==block("other") and not locked()
+logged_out()'
+}
+
+@test "restore 清除後解除排除前重讀 filter，不能覆寫別人的停權" {
+    q 'directory["search_filter"]=block("cat")
+d["on_provision"]={"userdirectory":[dict(directory,search_filter=block("cat","other"),**refs)]}'
+    change 1 restore cat
+    q 'assert f==block("cat","other") and locked().count("userdirectory.update")==1
+assert "userdirectory.get" in methods[methods.index("user.provision")+1:]
+logged_out()'
+}
+
+@test "切斷存取逾時仍會清除並驗證" {
+    run python3 - "$CLI" --yes suspend cat <<'PY'
+import json, runpy, sys, urllib.request
+original = urllib.request.urlopen
+def request(req, *args, **kwargs):
+    if json.loads(req.data)["method"] == "user.provision":
+        print("TimeoutExample")
+        raise TimeoutError()
+    return original(req, *args, **kwargs)
+urllib.request.urlopen = request
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+    [ "$status" -eq 0 ]
+    [[ "$output" == *TimeoutExample* && "$output" == *警告* && "$output" != *Example-secret-927* && "$output" != *Traceback* ]]
+    q 'clean()
+assert f==block("cat") and "user.get" in methods[methods.index("user.delete")+1:]'
+}
+
+@test "所有變體都只剩 Disabled 時也不得清除" {
+    q 'd["after"]={i:["4"] for i in "456"}'
+    remove_blocked
+}
+
+@test "切斷存取後重讀失敗，仍警告並完成清除" {
+    q 'd["on_provision"]={"fail_next":"user.get"}'
+    change 0 suspend cat
+    [[ "$output" == *警告* && "$output" == *"injected user.get"* ]]
+    q 'clean()
+assert f==block("cat")'
+}
+
+@test "收到非登入 API 的三百字原因只截掉超出部分" {
+    q 'd["fail"]["map.get"]=1
+d["reason"]="字"*299+"末尾"'
+    change 1 suspend cat
+    printf '%s\n' "$output" > "$D/output"
+    q 'data=(root/"output").read_text()
+assert "字"*299+"末" in data and "末尾" not in data'
+    readonly_calls
 }

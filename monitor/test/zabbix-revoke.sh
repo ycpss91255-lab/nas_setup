@@ -114,5 +114,11 @@ done
 docker logs "$P-setup" 2>&1 | grep 'setup done'
 echo "ok   - $phase"
 phase="Zabbix 緊急撤權"
-compose run --rm --no-deps -T -v "$Z:/z" -v "$REPO/monitor/test/zabbix-revoke-check.py:/check.py:ro" \
-    ldap python3 -u /check.py
+run_check() {
+    compose run --rm --no-deps -T -v "$Z:/z" -v "$REPO/monitor/test/zabbix-revoke-check.py:/check.py:ro" \
+        ldap python3 -u /check.py "$@"
+}
+run_check
+phase="LDAP 停機時部分移除"
+compose stop ldap
+run_check offline

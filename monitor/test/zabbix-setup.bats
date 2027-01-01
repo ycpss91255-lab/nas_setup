@@ -34,6 +34,15 @@ write_team() {
 YML
 }
 
+@test "LDAP 群組依搜尋結果的 uid 比對 memberUid" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q "directory,=find('userdirectory.create')
+assert directory['user_ref_attr']=='uid'
+assert directory['group_filter']=='(memberUid=%{ref})'"
+}
+
 @test "LDAP_PORT 改成 10636 仍用 LDAPS,不開 StartTLS" {
     write_team
     export LDAP_PORT=10636
