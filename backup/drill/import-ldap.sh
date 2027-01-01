@@ -88,6 +88,11 @@ for class in posixAccount posixGroup; do
     [ "$actual" = "$expected" ]
 done
 
+if [[ ${1:-} == --ldif ]]; then
+    step=輸出LDIF
+    cat dump.ldif >&3
+    exit 0
+fi
 step=輸出統計
 echo "T $epoch" >&3
 tail -1 counts >&3
