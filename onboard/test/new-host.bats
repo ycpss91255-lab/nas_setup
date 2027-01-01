@@ -1351,11 +1351,28 @@ esac'
     run nh "${auto[@]}"
     [ "$status" -ne 0 ]
     [ -z "$(steps)" ]
+    printf ' \t\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
     rm "$T/model"
+    ln -s "$T/missing/base" "$T/dt"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+    rm "$T/dt"
     touch "$T/dt"
     run nh "${auto[@]}"
     [ "$status" -ne 0 ]
     [ -z "$(steps)" ]
+}
+
+@test "new-host:auto 裝置樹目錄是空的時照常看 PCI" {
+    auto_setup
+    mkdir "$T/dt"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 gpu"* ]]
 }
 
 @test "new-host:auto 的 AUTO_CLASS_RPI 無效時不登入" {
