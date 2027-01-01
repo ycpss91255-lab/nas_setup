@@ -55,8 +55,7 @@ batch_check_one() {
     [ "$rc" -eq 1 ] || return 0
     case "$REASON" in
         "SSH 密碼登入失敗")
-            if [ -e "$WORK/pw.$i.asked" ] || grep -qE 'Permission denied|Too many authentication failures' "$WORK/check.$i"; then return 77; fi
-            return 69 ;;
+            [ -e "$WORK/pw.$i.asked" ] && return 77 || return 69 ;;
         *"無法使用 sudo("*) return 77 ;;
     esac
 }
@@ -110,10 +109,10 @@ batch_check() {
                     mapfile -d '' -t data < "$(mh_out "$h")"
                     BATCH_CODE[i]="${data[0]}"; BATCH_REASON[i]="${data[1]}"
                     for j in "${!BATCH_VARS[@]}"; do printf -v "${BATCH_VARS[j]}[$i]" '%s' "${data[j+2]}"; done
-                    [ "${data[0]}" != 2 ] || batch_done "$i"
-                    sed "s/^/  $h/" "$WORK/check.$i" >&2 || true ;;
+                    [ "${data[0]}" != 2 ] || batch_done "$i" ;;
                 *) BATCH_REASON[i]="檢查失敗,看 $MH_LOG_DIR/$h.log" ;;
             esac
+            [ ! -s "$WORK/check.$i" ] || { echo "檢查 ${T_SHOW[i]}"; cat "$WORK/check.$i"; } >&2
         done
         if [ ${#waiting[@]} -ge ${#pending[@]} ]; then
             echo "無法開始檢查,沒有修改任何東西" >&2
@@ -143,7 +142,7 @@ batch_run() {
     echo; log "$note,每台的輸出在 $MH_LOG_DIR"
     mh_run "${mode[@]}" --jobs "$JOBS" --progress '^==> ' -- batch_run_one "${names[@]}" || rc=$?
     # shellcheck disable=SC2034
-    [ "$rc" -le 1 ] || BATCH_SIGNAL="$rc"
+    [ "$rc" -le 1 ] || { BATCH_SIGNAL="$rc"; warn "已中斷。遠端正在做的那一步可能會做完,重跑前請先確認"; }
     for i in "$@"; do
         h="${T_HOST[i]}"
         case "${MH_STATE[$h]}" in

@@ -24,8 +24,9 @@ event() { echo "$*" >> "$T/events"; }
 r_open() {
     event "登入 ${T_HOST[$1]}"
     case " $KEYONLY " in *" ${T_HOST[$1]} "*) echo 'u@host: Permission denied (publickey).' >&2; return 255 ;; esac
-    case " $WRONG " in *" ${T_HOST[$1]} "*) : > "$WORK/pw.$1.asked"; echo 'u@host: Permission denied (password).' >&2; return 255 ;; esac
     case " $OFFLINE " in *" ${T_HOST[$1]} "*) echo 'ssh: connect to host: Connection refused' >&2; return 255 ;; esac
+    : > "$WORK/pw.$1.asked"
+    case " $WRONG " in *" ${T_HOST[$1]} "*) echo 'u@host: Permission denied (password).' >&2; return 255 ;; esac
 }
 r_scp() { :; }
 r_ssh() {
@@ -181,6 +182,7 @@ retry_line() { grep -A1 '^只重跑這些主機:$' <<< "$output" | tail -1; }
         [ -z "$(ls -A "$T/remote")" ]
         [ -z "$(find /tmp -maxdepth 1 \( -name 'nas-folders*' -o -name 'docker-access*' \))" ]
         grep -q '已中斷' "$T/out"
+        grep -q '重跑前請先確認' "$T/out"
         grep -A1 '^只重跑這些主機' "$T/out" | grep -q 'u@a,u@b,u@c'
     done
 }

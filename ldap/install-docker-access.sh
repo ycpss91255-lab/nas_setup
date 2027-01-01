@@ -126,7 +126,7 @@ parse_opts() {
         case "$1" in
             --group)       ARG_GROUP="${2:?}"; GROUP_SET=1; shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
-            --hosts-file)  source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; ONE_PASSWORD=1; shift 2 ;;
+            --hosts-file)  source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; ONE_PASSWORD=1; log "目標機器共用一次輸入的密碼"; shift 2 ;;
             --jobs)        JOBS="${2:?}"; [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"; shift 2 ;;
             --remove)      REMOVE=1; shift ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
@@ -464,7 +464,7 @@ deploy_tool() {
 
     ask_hosts
 
-    local i ok=() bad=() results=() names=() failed=0
+    local i ok=() bad=() results=() names=()
     echo
     if [ ${#T_HOST[@]} -gt 1 ]; then
         # shellcheck source-path=SCRIPTDIR source=batch.sh
