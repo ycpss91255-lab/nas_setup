@@ -3,9 +3,17 @@
 setup() {
     TMP="$(mktemp -d)"
     mkdir -p "$TMP/bin"
-    printf '/%s\n' 'dns /share/Container/dns' 'welcome-mail /share/Container/welcome-mail/state' \
-        'zabbix-https /share/Container/monitor/zabbix-https/certs' 'zabbix-db /share/monitor-data/zabbix/postgres' > "$TMP/mounts"
-    printf '%s\n' '{"name":"job","backup.source":["nas-backup","Container/dns","Container/welcome-mail","Container/monitor/zabbix-https"],"encrypt.enable":true}' > "$TMP/jobs"
+    cat > "$TMP/mounts" <<'EOF'
+/dns bind /share/Container/dns
+/dns compose /share/ZFS1_DATA/Container/container-station-data/application/dns
+/welcome-mail bind /share/Container/welcome-mail/state
+/welcome-mail bind /share/ZFS2_DATA/nas-backup/vault/secrets/a
+/welcome-mail compose /share/ZFS1_DATA/Container/welcome-mail
+/zabbix-db bind /share/monitor-data/zabbix/postgres
+/zabbix-db bind /etc/localtime
+/zabbix-db compose /share/ZFS1_DATA/Container/container-station-data/application/zabbix
+EOF
+    printf '%s\n' '{"name":"job","job_type":"backup","enable":true,"schedule":[{"type":"cron","cron_start":"30 2 * * *"}],"backup.source":["nas-backup","Container/dns","Container/welcome-mail","Container/container-station-data/application"],"encrypt.enable":true}' > "$TMP/jobs"
     cat > "$TMP/bin/ssh" <<EOF
 #!/bin/bash
 [ ! -e "$TMP/ssh.fail" ] || exit 255
@@ -29,8 +37,8 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
 }
 
 @test "check-scope:新服務沒有加進備份時列出來" {
-    echo '/new-service /share/Container/new-service/data' >> "$TMP/mounts"
-    echo '/other /share/Container/monitor/other' >> "$TMP/mounts"
+    echo '/new-service bind /share/Container/new-service/data' >> "$TMP/mounts"
+    echo '/other bind /share/Container/monitor/other' >> "$TMP/mounts"
     scope --nas nas
     [ "$status" -eq 1 ]
     [[ "$output" == *"沒有備份 new-service：/share/Container/new-service/data"* ]]
@@ -39,14 +47,14 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
 }
 
 @test "check-scope:名稱開頭相同的服務不算已備份" {
-    echo '/dns-new /share/Container/dns-new' >> "$TMP/mounts"
+    echo '/dns-new bind /share/Container/dns-new' >> "$TMP/mounts"
     scope --nas nas
     [ "$status" -eq 1 ]
     [[ "$output" == *"沒有備份 dns-new"* ]]
 }
 
 @test "check-scope:透過儲存區真實路徑掛載的服務也要檢查" {
-    echo '/new-service /share/ZFS1_DATA/Container/new-service' >> "$TMP/mounts"
+    echo '/new-service bind /share/ZFS1_DATA/Container/new-service' >> "$TMP/mounts"
     scope --nas nas
     [ "$status" -eq 1 ]
     [[ "$output" == *"沒有備份 new-service"* ]]
@@ -58,8 +66,50 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
     [ "$status" -eq 1 ]
 }
 
+@test "check-scope:備份工作停用或沒有排程時不通過" {
+    sed -i 's/"enable":true/"enable":false/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"停用或沒有排程"* ]]
+    sed -i 's/"enable":false/"enable":true/; s/"schedule":\[[^]]*\]/"schedule":[]/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"停用或沒有排程"* ]]
+}
+
+@test "check-scope:來源少了 nas-backup 時不通過" {
+    sed -i 's/"nas-backup",//' "$TMP/jobs"
+    sed -i '/vault/d' "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"沒有備份 nas-backup"* ]]
+}
+
+@test "check-scope:掛載 Container 以外的共用資料夾也要檢查" {
+    echo '/new-service bind /share/newsvc/data' >> "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"沒有備份 new-service：/share/newsvc/data"* ]]
+}
+
+@test "check-scope:只用 volume 的服務要檢查 compose 資料夾" {
+    echo '/new-service volume /share/ZFS3_DATA/.qpkg/x/_data' >> "$TMP/mounts"
+    echo '/new-service compose /share/ZFS1_DATA/Container/new-service' >> "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"提醒 new-service 使用 Docker volume"* ]]
+    [[ "$output" == *"沒有備份 new-service：/share/ZFS1_DATA/Container/new-service"* ]]
+}
+
+@test "check-scope:找不到 compose 資料夾時不通過" {
+    echo '/new-service compose ' >> "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"找不到 new-service 的 compose 資料夾"* ]]
+}
+
 @test "check-scope:沒有加密時不通過" {
-    sed -i 's/true/false/' "$TMP/jobs"
+    sed -i 's/"encrypt.enable":true/"encrypt.enable":false/' "$TMP/jobs"
     scope --nas nas
     [ "$status" -eq 1 ]
     [[ "$output" == *"沒有開啟加密"* ]]
