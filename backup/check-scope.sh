@@ -172,7 +172,7 @@ def relative(path):
 skipped = set()
 
 
-def check_filter(label, path, parts, filters):
+def check_filter(label, path, parts, filters, nested=False):
     if not any(filters):
         return
     folder = relative(path)
@@ -181,7 +181,7 @@ def check_filter(label, path, parts, filters):
     if any(fnmatch(part, pattern) for patterns in filters for pattern in patterns for part in parts):
         skipped.add(folder)
         message = f"{label} 的 {path} 會被篩選條件略過"
-        if inside(folder, rebuildable):
+        if inside(folder, rebuildable) or (nested and re.match(r"backup-\d{8}", parts[-1])):
             warn(f"提醒 {message}")
         else:
             report(message)
@@ -198,7 +198,7 @@ for line in mounts.splitlines():
         if entry == path:
             continue
         elif entry.startswith(path.rstrip("/") + "/"):
-            check_filter(label, entry, [entry.rsplit("/", 1)[-1]], filters)
+            check_filter(label, entry, [entry.rsplit("/", 1)[-1]], filters, True)
         elif entry == "== failed":
             if not scan_error:
                 unreadable.setdefault(relative(path), (name, path, path))

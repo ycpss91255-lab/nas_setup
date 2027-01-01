@@ -392,3 +392,16 @@ EOF
     [ "$status" -eq 1 ]
     [ "$output" = "找不到 dns 的 compose 資料夾" ]
 }
+
+@test "check-scope:掛載底下依日期命名的舊備份被排除時只提醒" {
+    remote_setup
+    mkdir -p "$TMP/Container/dns/backup-20260102-old" "$TMP/Container/dns/backup-data"
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["backup-2026*"]/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "提醒 dns 的 /share/Container/dns/backup-20260102-old 會被篩選條件略過" ]
+    sed -i 's/backup-2026\*/backup-*/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *$'\n'"dns 的 /share/Container/dns/backup-data 會被篩選條件略過"* || "$output" == "dns 的 /share/Container/dns/backup-data 會被篩選條件略過"* ]]
+}
