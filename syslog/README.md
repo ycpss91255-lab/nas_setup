@@ -77,7 +77,7 @@
 
 ## NAS 舊紀錄清理
 
-在你的電腦執行，將 `nas` 換成 SSH 名稱，`--host` 填 NAS 自己的內網 IP。清理時用 SSH 登入帳號，須能讀取及刪除 `/share/syslog` 的舊檔。
+在你的電腦執行，將 `nas` 換成 SSH 名稱，`--host` 填 NAS 自己的內網 IP。清理時用 UID 非 0 的 SSH 登入帳號，須能讀取及刪除 `/share/syslog` 的舊檔。
 
 ```sh
 bash install-log-cleanup.sh install --nas nas --host <NAS內網IP> --days 180 --percent 90
@@ -87,12 +87,14 @@ bash install-log-cleanup.sh remove --nas nas
 
 安裝及移除需管理員密碼，可用 `--password-file` 指定密碼檔。`check` 免密碼，會檢查排程、腳本和狀態目錄，並試跑列出預計刪除的檔案。
 
-只清理輪替後至少 10 分鐘的檔案，保留使用中的 `messages`。預設依序套用兩條規則。
+只清理最後修改距今至少 10 分鐘的輪替檔，保留使用中的 `messages`。預設依序套用兩條規則。
 
 1. 檔名日期、修改時間和全檔最新的有效時間戳記都超過 180 天才刪除。找不到有效時間戳記就保留並警告。
-2. 空間使用率達 90% 時，不限檔齡，依日期和數字序號從最舊的開始刪，直到低於 90% 或無檔可刪。
+2. 扣除過期檔案後，使用率仍達 90% 就不限檔齡，依檔名日期、修改時間、數字序號由舊到新刪除，直到低於 90% 或無檔可刪。整個儲存池空間不足也會使使用率上升，導致提前刪除。
 
-例行刪除只記 Info。提前刪除或空間達門檻卻無檔可刪時，`syslog-cleanup` 送出 Err 警報，距上次達門檻超過 7 天才會再報。提前刪除的警報範例如下。
+例行刪除只記 Info。時間戳記無法判讀、讀檔、刪檔或寫入狀態失敗時，每次合併一則警告送到 NAS，不寄信。
+
+提前刪除、無檔可刪或刪除失敗而空間仍不足時，`syslog-cleanup` 送出 Err 警報。距上次觸發空間清理超過 7 天才再寄信。傳送失敗會在下次執行時重試。
 
 > Syslog storage: old logs were deleted early because space reached 90%; the oldest log left is from 2026-08-01 (target 180 days).
 
@@ -162,6 +164,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 
 | 類別 | 路徑 | 寄信條件 | 合併規則 |
 |---|---|---|---|
+| NAS 舊紀錄清理 | [清理排程](#nas-舊紀錄清理) | 清除過期檔後使用率仍達門檻 | 同一事件只寄一次 |
 | 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 只有[寄信白名單](#寄信白名單)裡的程式的 Err 以上紀錄;其他程式(含 kernel 的硬碟錯誤、服務啟動失敗)降成 Warning,只保存不寄信 | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
 | 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動))。 | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
 | 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
@@ -175,7 +178,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 
 ## 寄信白名單
 
-原則：只有刻意設計的告警來源會寄信，其他 Err 以上的紀錄只保存。告警來源自己控制寄信次數(發生時 1 封、之後不重複，恢復時 1 封)。
+原則：只有刻意設計的告警來源會寄信，其他 Err 以上的紀錄只保存。各來源自行控制寄信次數。
 
 - 名單在 [`alert-tags.conf`](alert-tags.conf),一行一個程式名稱(syslog tag,例如 `logger -t lab-uplink` 的 `lab-uplink`)。
 - 節點的 rsyslog 轉送到 NAS 時:
@@ -203,6 +206,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | `zabbix-alert` | 服務監控([`monitor/zabbix/`](../monitor/zabbix/)) | 直接送 NAS |
 | `wifi-radius` | Wi-Fi 登入失敗([`radius/`](../radius/)) | 直接送 NAS |
 | `welcome-mail` | LDAP 新帳號歡迎信的故障([`welcome-mail/`](../welcome-mail/)) | 直接送 NAS |
+| `syslog-cleanup` | NAS 舊紀錄清理 | 直接送 NAS |
 | `sim-watchdog` | SIM 路由器自動恢復 | 直接送 NAS |
 
 直接送 NAS 的來源不經過節點 rsyslog,本來就不受名單影響;列在名單裡是為了集中記錄，以及它們改走節點 rsyslog 時仍會寄信。

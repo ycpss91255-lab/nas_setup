@@ -1,6 +1,4 @@
-import argparse
 import fcntl
-import ipaddress
 import json
 import os
 import pwd
@@ -12,7 +10,6 @@ import tempfile
 import time
 from collections import namedtuple
 from datetime import date, datetime
-from pathlib import Path
 
 
 NAME = re.compile(r"messages_(\d{4})_(\d{2})_(\d{2})(?:\.([1-9]\d*))?", re.ASCII)
@@ -20,55 +17,68 @@ STAMP = re.compile(
     rb"<\d{1,3}>1 (\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d)"
     rb"(?:\.(\d+))?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d) \S+"
 )
-Log = namedtuple("Log", "day number path info")
+Log = namedtuple("Log", "day mtime number path info")
+Options = namedtuple("Options", "dir state host port days percent user dry_run")
 
 
 def arguments():
-    parser = argparse.ArgumentParser(description="清理 NAS 輪替紀錄")
-    parser.add_argument("--dir", type=Path, required=True)
-    parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--host", required=True)
-    parser.add_argument("--port", type=int, default=514)
-    parser.add_argument("--days", type=int, default=180)
-    parser.add_argument("--percent", type=int, default=90)
-    parser.add_argument("--user")
-    parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
-    if args.days < 1 or not 1 <= args.percent <= 99 or not 1 <= args.port <= 65535:
-        parser.error("天數至少為 1，百分比須為 1 到 99，連接埠須為 1 到 65535")
+    values = dict(port="514", days="180", percent="90", user=None, dry_run=False)
+    tokens = iter(sys.argv[1:])
+    for option in tokens:
+        if option == "--dry-run":
+            values["dry_run"] = True
+            continue
+        key = option[2:]
+        if not option.startswith("--") or key not in Options._fields[:-1]:
+            sys.exit(f"未知參數：{option}")
+        value = next(tokens, "")
+        if not value or value.startswith("--"):
+            sys.exit(f"{option} 缺少參數值")
+        values[key] = value
+    if not all(key in values for key in ("dir", "state", "host")):
+        sys.exit("請指定 --dir、--state 和 --host")
     try:
-        address = ipaddress.ip_address(args.host)
+        for key in ("days", "percent", "port"):
+            values[key] = int(values[key])
     except ValueError:
-        parser.error("--host 請填 NAS 的區域網路 IP")
-    if address.version == 6 and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    if address.is_loopback or address.is_unspecified:
-        parser.error("--host 請填 NAS 的區域網路 IP")
+        sys.exit(f"--{key} 須為整數")
+    args = Options(**values)
+    if args.days < 1 or not 1 <= args.percent <= 99 or not 1 <= args.port <= 65535:
+        sys.exit("天數至少為 1，百分比須為 1 到 99，連接埠須為 1 到 65535")
+    try:
+        address = socket.inet_pton(socket.AF_INET, args.host)
+    except OSError:
+        address = None
+    if not address or address[0] == 127 or not any(address):
+        sys.exit("--host 請填 NAS 的內網 IPv4 位址")
     if args.user is not None and os.geteuid() == 0:
         try:
             user = pwd.getpwnam(args.user)
         except KeyError:
-            parser.error("找不到帳號 {}".format(args.user))
+            sys.exit("找不到帳號 {}".format(args.user))
+        if user.pw_uid == 0:
+            sys.exit("清理帳號的 UID 不可為 0")
         os.setgroups([])
         os.setgid(user.pw_gid)
         os.setuid(user.pw_uid)
-    if not args.dir.is_dir():
-        parser.error("找不到紀錄目錄 {}".format(args.dir))
+    if not os.path.isdir(args.dir):
+        sys.exit("找不到紀錄目錄 {}".format(args.dir))
     return args
 
 
 def candidates(folder, now):
-    for path in folder.iterdir():
-        match = NAME.fullmatch(path.name)
+    for name in os.listdir(folder):
+        match = NAME.fullmatch(name)
         if not match:
             continue
         try:
             day = date(*map(int, match.groups()[:3]))
-            info = path.lstat()
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
         except (ValueError, FileNotFoundError):
             continue
         if stat.S_ISREG(info.st_mode) and now - info.st_mtime >= 600:
-            yield Log(day, int(match[4] or 0), path, info)
+            yield Log(day, info.st_mtime_ns, int(match[4] or 0), path, info)
 
 
 def newest_timestamp(path):
@@ -104,23 +114,39 @@ def send(args, priority, message):
         return False
 
 
-def alert(args, now, oldest, deleted):
+def read_state(path):
     try:
-        last = json.loads(args.state.read_text())["last_active"]
+        with open(path) as src:
+            state = json.load(src)
+        last = state["last_active"]
+        pending = state.get("pending")
+        if pending is not None and (not isinstance(pending, str) or
+                                    not re.fullmatch(r"Syslog storage: [^\r\n]+", pending)):
+            return 0, None
+        if type(last) in (float, int) and 0 < last < float("inf"):
+            return float(last), pending
     except (OSError, ValueError, KeyError, TypeError):
-        last = None
-    if type(last) not in (float, int) or not now - 7 * 86400 <= last <= now:
-        if deleted:
-            message = (f"Syslog storage: old logs were deleted early because space reached "
-                       f"{args.percent}%; the oldest log left is from {oldest} (target {args.days} days).")
-        else:
-            message = (f"Syslog storage: space reached {args.percent}% and there are no old logs "
-                       "left to delete; new logs may be lost.")
-        if not send(args, 27, message):
-            return
-    with tempfile.NamedTemporaryFile("w", dir=str(args.state.parent), delete=False) as tmp:
-        json.dump({"last_active": now}, tmp)
-    os.replace(tmp.name, args.state)
+        pass
+    return 0, None
+
+
+def save_state(path, last, pending):
+    tmp = tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path) or ".", delete=False)
+    try:
+        with tmp:
+            json.dump({"last_active": last, "pending": pending}, tmp)
+        os.replace(tmp.name, path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+
+def alert_message(args, oldest, deleted, failures):
+    if deleted:
+        return (f"Syslog storage: old logs were deleted early because space reached "
+                f"{args.percent}%; the oldest log left is from {oldest} (target {args.days} days).")
+    reason = "but old logs could not be deleted" if failures else "and there are no old logs left to delete"
+    return f"Syslog storage: space reached {args.percent}% {reason}; new logs may be lost."
 
 
 def cleanup(args):
@@ -128,47 +154,61 @@ def cleanup(args):
     cutoff = now - args.days * 86400
     cutoff_day = date.fromtimestamp(cutoff)
     failures = []
+    warnings = []
+
+    def update_alert(last, message, deliver=True):
+        try:
+            save_state(args.state, last, message)
+            if deliver and message and send(args, 27, message):
+                save_state(args.state, last, None)
+                return None
+        except OSError as error:
+            warnings.append(f"狀態寫入失敗：{error}")
+        return message
+
+    if not args.dry_run:
+        last, pending = read_state(args.state)
+        retry = bool(pending)
+        if retry:
+            pending = update_alert(last, pending)
+
+    fs = os.statvfs(args.dir)
+    used = (fs.f_blocks - fs.f_bfree) * fs.f_frsize
+    threshold = fs.f_blocks * fs.f_frsize * args.percent
 
     def delete(log, reason):
+        nonlocal used
         try:
-            if not os.path.samestat(log.info, log.path.lstat()):
-                return False
+            if not os.path.samestat(log.info, os.lstat(log.path)):
+                raise OSError(f"檔案已更換：{log.path}")
             if args.dry_run:
                 print(f"試跑：{reason}，將刪除 {log.path}")
             else:
-                log.path.unlink()
+                os.unlink(log.path)
+            used -= log.info.st_blocks * 512
             return True
         except OSError as error:
-            print(f"刪除失敗：{error}", file=sys.stderr)
+            warnings.append(f"刪除失敗：{error}")
             failures.append(log.day)
             return False
 
     remaining = []
-    invalid = []
     expired = 0
-    simulated = 0
     for log in sorted(candidates(args.dir, now)):
         if log.day < cutoff_day and log.info.st_mtime < cutoff:
             try:
                 newest = newest_timestamp(log.path)
             except OSError as error:
-                print(f"讀取失敗：{error}", file=sys.stderr)
+                warnings.append(f"讀取失敗：{error}")
             else:
                 if newest is None:
-                    invalid.append(log.path.name)
+                    warnings.append(f"找不到有效時間戳記：{log.path}")
                 elif newest < cutoff:
                     if delete(log, "過期"):
                         expired += 1
-                        if args.dry_run:
-                            simulated += log.info.st_blocks * 512
                     continue
         remaining.append(log)
-    if invalid:
-        print("警告：找不到有效時間戳記：" + "、".join(invalid), file=sys.stderr)
 
-    fs = os.statvfs(args.dir)
-    used = (fs.f_blocks - fs.f_bfree) * fs.f_frsize - simulated
-    threshold = fs.f_blocks * fs.f_frsize * args.percent
     early = 0
     if fs.f_blocks and used * 100 >= threshold:
         left = failures.copy()
@@ -177,12 +217,19 @@ def cleanup(args):
                 left.append(log.day)
                 break
             if delete(log, "空間不足"):
-                used -= log.info.st_blocks * 512
                 early += 1
             else:
                 left.append(log.day)
         if not args.dry_run:
-            alert(args, now, min(left, default=date.fromtimestamp(now)), early)
+            if not retry and not now - 7 * 86400 <= last <= now:
+                oldest = min(left, default=date.fromtimestamp(now))
+                pending = alert_message(args, oldest, early, failures)
+            update_alert(now, pending, deliver=not retry)
+    if warnings:
+        message = "警告：" + "、".join(warnings)
+        print(message, file=sys.stderr)
+        if not args.dry_run:
+            send(args, 28, message)
     if not args.dry_run and (expired or early):
         send(args, 30, f"刪除過期紀錄 {expired} 個，因空間不足提前刪除 {early} 個")
     return int(bool(failures))
@@ -190,7 +237,7 @@ def cleanup(args):
 
 def main():
     args = arguments()
-    with open(str(args.state) + ".lock", "a") as lock:
+    with open(args.state + ".lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

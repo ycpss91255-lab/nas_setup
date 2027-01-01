@@ -45,7 +45,9 @@ while (( $# )); do
 done
 [[ $nas =~ ^[A-Za-z0-9._@-]+$ && $nas != -* ]] || invalid
 if [[ $action == install ]]; then
-    [[ $host =~ ^[0-9a-fA-F:.]+$ && $host != 127.* && $host != ::1 ]] || die '--host 請填 NAS 的區域網路 IP'
+    octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+    [[ $host =~ ^$octet([.]$octet){3}$ && $host != 127.* && $host != 0.0.0.0 ]] ||
+        die '--host 請填 NAS 的內網 IPv4 位址'
     [[ $days =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]?$ ]] || invalid
 fi
 script=$(dirname "$0")/log-cleanup.py
@@ -84,7 +86,10 @@ fi
 set -euo pipefail
 action=$1
 cron=/etc/config/crontab
-target=/share/Container/log-cleanup
+container=$(readlink -f /share/Container)
+parent=$(dirname "$container")
+[[ $parent =~ ^/[A-Za-z0-9_./-]+$ ]] || exit 1
+target=$parent/log-cleanup
 script=$target/log-cleanup.py
 state=$target/state
 python=/usr/local/Python3/bin/python3
@@ -96,7 +101,7 @@ prefix="7 * * * * $python -I $script --dir /share/syslog --state $state/history.
 if [[ $action == check ]]; then
     line=$(grep '#nas_setup-log-cleanup$' "$cron") || { echo '找不到清理排程' >&2; exit 1; }
     read -r host_arg host days_arg days percent_arg percent rest <<< "${line#"$prefix "}"
-    [[ $host =~ ^[0-9a-fA-F:.]+$ && $days =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]?$ ]] || exit 1
+    [[ $host =~ ^[0-9.]+$ && $days =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]?$ ]] || exit 1
 fi
 if [[ $action != remove ]]; then
     job="$prefix --host $host --days $days --percent $percent --user $account $marker"
@@ -116,13 +121,20 @@ admin() {
 }
 
 sudo -k
-backup=$(admin mktemp -d "/share/nas-backup/log-cleanup-$action-$(date +%Y%m%d-%H%M%S)-XXXXXX")
-admin chmod 700 "$backup"
-admin cp "$cron" "$backup/"
+admin bash -c '
+    mode=$(stat -c %a "$1") || exit 1
+    [[ -d $1 && -O $1 ]] && (( (8#$mode & 022) == 0 ))
+' bash "$parent" || {
+    echo "安裝目錄的上層擁有者或權限錯誤：$parent" >&2
+    exit 1
+}
 admin bash -c '[[ ! -L $1 && ( ! -e $1 || ( -d $1 && -O $1 ) ) ]]' bash "$target" || {
     echo "安裝目錄類型或擁有者錯誤：$target" >&2
     exit 1
 }
+backup=$(admin mktemp -d "/share/nas-backup/log-cleanup-$action-$(date +%Y%m%d-%H%M%S)-XXXXXX")
+admin chmod 700 "$backup"
+admin cp "$cron" "$backup/"
 if [[ $action == install ]]; then
     admin mkdir -p "$target"
     admin chmod 755 "$target"

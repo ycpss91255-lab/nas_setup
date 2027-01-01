@@ -367,7 +367,8 @@ PY
     reject() {
         run python3 -I "$S/run.py" "$script" "$@"
         [ "$status" -ne 0 ]
-        [[ $output =~ [一-鿿] ]]
+        [[ $output != *Traceback* ]]
+        LC_ALL=C grep -q '[^ -~]' <<< "$output"
         [ ! -e "$S/unexpected" ]
         [ -f "$logs/$old" ]
     }
