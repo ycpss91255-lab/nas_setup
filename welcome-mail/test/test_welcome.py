@@ -230,6 +230,29 @@ class WelcomeTest(unittest.TestCase):
         )])
         self.assertFalse(fault.exists())
 
+    def test_next_delivery_reports_recovery_after_manual_resend_on_same_connection(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        self.send.side_effect = [smtplib.SMTPException(), None]
+        other = str(uuid4())
+
+        def listen(sync):
+            sync.syncrepl_refreshdone()
+            entry(sync, self.key, self.address)
+            self.assertEqual(fault.read_text(), "mail")
+            self.state.write_text(json.dumps({self.key: True}))
+            now.return_value += 300
+            entry(sync, other, "other@example.org", uid="other")
+            self.assertEqual(self.keys(), {self.key, other})
+
+        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 4).timestamp()) as now:
+            self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(self.error.call_args_list, [
+            call("Welcome mail delivery failed."),
+            call("Welcome mail delivery recovered at 2026-01-02 03:09 (failing since 2026-01-02 03:04)."),
+        ])
+        self.assertFalse(fault.exists())
+
     def test_fail_succeed_fail_reports_recovery_between_failures(self):
         self.state.write_text("{}")
         self.send.side_effect = [smtplib.SMTPException(), None, smtplib.SMTPException()]
