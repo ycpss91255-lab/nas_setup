@@ -27,7 +27,7 @@ flag onboard onboard/test/run.sh onboard ldap syslog monitor/client tools/images
 flag jump jump/test/run.sh jump gateway
 flag gateway gateway/test/run.sh gateway
 flag tools tools/test/run.sh tools
-flag dns dns/test/run.sh dns
+flag dns dns/test/run.sh dns tools
 flag radius radius/test/run.sh radius
 flag radius-macos radius/client/test/macos.bats radius/client
 flag radius-windows radius/client/test/windows.Tests.ps1 radius/client
