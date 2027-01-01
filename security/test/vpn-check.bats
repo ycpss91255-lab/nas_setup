@@ -388,7 +388,7 @@ has() { [[ $output == *"$1"* ]]; }
 1|ssh,-oremoteforward=8080 localhost:80,secret-host
 1|ssh,-w,0:0,secret-host
 1|ssh,-o,Tunnel=yes,secret-host
-1|ssh,-w,0:0,-o,ClearAllForwardings=yes,secret-host
+0|ssh,-w,0:0,-o,ClearAllForwardings=yes,secret-host
 1|ssh,-R,1:localhost:2,-o,ClearAllForwardings=no,secret-host
 0|ssh,-R,1:localhost:2,-o,ClearAllForwardings=yes,secret-host
 0|ssh,-oclearallforwardings yes,secret-host,-R,1:localhost:2
@@ -412,7 +412,7 @@ LINES
     printf 'ssh\0-%s\0secret-host\0' "$(printf 'v%.0s' {1..5000})" > a/proc/31/cmdline
     check --hosts host-a
     [ "$status" = 1 ]
-    [[ $output == *'反向 SSH'*'共用連線'* && $output == *'反向 SSH'*'參數太長'* ]]
+    [[ $output == *'反向 SSH  使用者 root，背景共用連線'* && $output == *'反向 SSH'*'參數太長'* ]]
     [[ $output != *secret-host* ]]
 }
 

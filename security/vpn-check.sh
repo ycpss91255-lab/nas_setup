@@ -72,7 +72,7 @@ read_host() {
             line="$host  $kind  $user  $name  $detail"
             case $class in
                 END) ended=1 ;;
-                GAP) gaps=$((gaps+1)); missing+=("$host  $kind  $detail") ;;
+                GAP) gaps=$((gaps+1)); [[ $user == - ]] || detail="使用者 $user，$detail"; missing+=("$host  $kind  $detail") ;;
                 RUN)
                     if allowed "$host" "$user" "$name"; then permitted+=("$line"); else run=$((run+1)); running+=("$line"); fi ;;
                 INST)

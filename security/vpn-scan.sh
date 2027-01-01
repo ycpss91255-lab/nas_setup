@@ -226,7 +226,7 @@ scan_tun() {
 }
 
 reverse_ssh() {
-    local arg flag flags value host='' reverse='' tunnel='' cleared=''
+    local arg flag flags value host='' reverse='' tunnel='' cleared='' stdio=''
     shift
     while (( $# )); do
         arg=$1
@@ -248,16 +248,18 @@ reverse_ssh() {
                     value=${value,,}
                     case $flag in
                         R) reverse=1 ;;
-                        w) tunnel=1 ;;
+                        w) tunnel=${tunnel:-yes} ;;
+                        W) stdio=yes ;;
                         o)
                             [[ $value =~ ^[[:space:]]*remoteforward ]] && reverse=1
-                            [[ $value =~ ^[[:space:]]*tunnel[[:space:]=]+(yes|true|point-to-point|ethernet) ]] && tunnel=1
-                            [[ $value =~ ^[[:space:]]*clearallforwardings[[:space:]=]+(yes|true) ]] && cleared=1 ;;
+                            [[ $value =~ ^[[:space:]]*tunnel[[:space:]=]+([a-z]+) ]] && tunnel=${tunnel:-${BASH_REMATCH[1]}}
+                            [[ $value =~ ^[[:space:]]*clearallforwardings[[:space:]=]+([a-z]+) ]] && cleared=${cleared:-${BASH_REMATCH[1]}} ;;
                     esac ;;
             esac
         done
     done
-    [[ $tunnel || ( $reverse && ! $cleared ) ]]
+    cleared=${cleared:-$stdio}
+    [[ ${cleared:-no} == @(no|false) && ( $reverse || ${tunnel:-no} != @(no|false) ) ]]
 }
 
 scan_processes() {
@@ -284,7 +286,7 @@ scan_processes() {
         [[ $hit ]] && emit RUN 程序 "$(runner "$p")" "$hit" "程式 $exe"
         [[ $desktop ]] && emit DESK 程序 "$(runner "$p")" "$desktop" 執行中
         [[ ${base##*/} == ssh ]] || continue
-        if [[ $line == 'ssh: '*'[mux]' ]]; then
+        if [[ $line == 'ssh: '* ]]; then
             emit GAP '反向 SSH' "$(runner "$p")" ssh '背景共用連線，看不出有沒有反向轉送'
             continue
         fi
@@ -481,6 +483,7 @@ scan_files() {
             [[ $line ]] || continue
             file=${line##*/} kind=INST
             [[ ${file,,} =~ ^($DESKTOPS)(\.exe|\.appimage)?$ ]] && kind=DESK
+            [[ $file == autossh@*.service ]] && line=${line%/*}/autossh@.service file=autossh@.service
             emit "$kind" 檔名 "$user" "$file" "${line#"$R"}"
         done <<< "$out"
         judge 檔名 "${path#"$R"}" "$rc" 1
