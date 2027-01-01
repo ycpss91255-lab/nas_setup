@@ -324,6 +324,21 @@ set -euo pipefail
 echo "$PWD $*" >> "$T/acl"
 [[ -z ${FAIL_FILE_ACL:-} || "$*" != *"u::rw-,"* ]] || exit 1
 SH
+    cat > "$T/remote/getfacl" <<'SH'
+#!/bin/bash
+set -eu
+path=${!#}
+if [[ -d $path ]]; then owner=rwx; perm=r-x; else owner=rw-; perm=r--; fi
+line=$(grep -F " $path" "$T/acl" | tail -1)
+[[ $line == *g:*":$perm,g:"* ]] || exit 0
+admin=${line#*,g:}
+admin=${admin#*,g:}
+admin=${admin%%:*}
+gid=${line##*,g:}
+gid=${gid%%:*}
+[[ $* != *-n* ]] || admin=5300
+printf 'user::%s\ngroup::---\ngroup:%s:%s\ngroup:%s:%s\nmask::%s\nother::---\n' "$owner" "$gid" "$perm" "$admin" "$perm" "$perm"
+SH
     chmod +x "$T/remote/"*
 }
 
