@@ -38,11 +38,16 @@ EXPORTS
     echo 'root /usr/bin/containerd-shim-runc-v2' > "$T/ps"
     printf 'nas-gpu-exporter\nnas-node-exporter\n' > "$T/docker"
     touch "$T/log/steps" "$T/log/modules"
-    for tool in hostname who ps docker getent; do
+    echo '1000 ops' > "$T/processes"
+    echo '1 1000 ops seat0' > "$T/loginctl"
+    for tool in hostname who docker loginctl; do
         stub "$tool" "cat '$T/$tool'"
     done
+    stub ps 'if [[ $* == *uid=* ]]; then cat "$T/processes"; else cat "$T/ps"; fi'
+    stub getent 'if [[ $1 == -s ]]; then [[ $* == "-s files passwd ops" && ! -e $T/ldap-only ]]; else cat "$T/getent"; fi'
     stub nc "[[ ! -e '$T/down' ]]"
-    stub setsid "exec /usr/bin/setsid \"\$@\""
+    stub setsid 'if [[ -e $T/no-setsid ]]; then shift; exec "$@"; fi
+exec /usr/bin/setsid "$@"'
     stub ssh "$(cat <<'SSH'
 case "${!#}" in
     node-05) [[ $1 == -G ]] || exit 1; cat "$T/alias" 2>/dev/null || echo "hostname node-05" ;;
@@ -68,10 +73,16 @@ id=${0##*/}
 echo "$id $*" >> "$T/log/steps"
 if [[ $* == *--dry-run* ]]; then
     [[ -z ${REJECT:-} ]] || exit 1
+    if [[ -e $T/no-network ]]; then
+        echo "沒有 $2 的設定，沒有變更"
+    else
+        echo "IP:${PLAN_IP:-192.0.2.5}  MAC:02:00:00:00:00:05"
+    fi
     exit 0
 fi
 [[ ${FAIL:-} != "$id" ]] || exit 1
 if [[ $id != add-host.sh ]]; then
+    if { exec 3<>/dev/tty; } 2>/dev/null; then exit 1; fi
     [[ ! -t 0 && ${!#} == --yes ]] || exit 1
     file=${@: -2:1}
     [[ $(stat -c %a "$file") == 600 ]] || exit 1
@@ -89,8 +100,8 @@ ldap/install-rootless-docker.sh remove
 ldap/remove-nas-folders.sh here
 ldap/install-home-perms.sh remove
 desktop/remove-desktop-fixes.sh here
-ldap/remove-sssd-ldap.sh here
 ldap/install-ldap-ca.sh remove
+ldap/remove-sssd-ldap.sh here
 onboard/apt-hold.sh remove
 STEPS
     while read -r mod _; do
@@ -110,7 +121,15 @@ teardown() {
         rm -f -- "$home_dir/keep"
         rmdir -- "$home_dir"
     fi
+    if [[ -e $T/socket-created ]]; then rm -f /var/run/docker.sock; fi
     common_teardown
+}
+
+make_socket() {
+    if [[ ! -S /var/run/docker.sock ]]; then
+        python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("/var/run/docker.sock")'
+        touch "$T/socket-created"
+    fi
 }
 
 steps() { cat "$T/log/steps"; }
@@ -137,7 +156,7 @@ apply_remove() { "${tty[@]}" -- "${cmd[@]}" --apply "${pw[@]}" "$@"; }
     echo 'hostkeyalias ip.lab.node-05' > "$T/alias"
     run apply_remove --nas-user other
     [ "$status" -eq 2 ]
-    [[ $output == *移除結果*完成*主機端*未涵蓋*重建* && $output != *全部完成* ]]
+    [[ $output == *移除結果*完成*主機端*未涵蓋*SSH* && $output != *"ssh-guide.sh build"* ]]
     auth="--user other --password-file $T/nas --yes"
     [ "$(steps)" = "add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run
 here sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --name node-05 --admin ops
@@ -147,7 +166,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $(calls) == *"ops@node-05 bash -s"*"rm -rf -- /tmp/remove-host.ABC123"*"setsid -w bash $R/monitor/zabbix/add-node.sh"*"setsid -w bash $R/ldap/nas-nfs-access.sh"* ]]
     cmp "$T/sudo" "$T/stdin"
     grep -qx onboard/remove-host.sh "$T/tar"
-    [ "$(stat -c %a "$XDG_STATE_HOME/remove-host/node-05")" = 600 ]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
 }
 
 @test "終端機可改 NAS 帳號，兩個密碼不回顯且暫存檔會刪除" {
@@ -175,7 +194,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     for fixture in who docker ps hostname; do
         case "$fixture" in
             who) echo 'visitor pts/1' > "$T/who"; expected=visitor ;;
-            docker) echo training > "$T/docker"; expected=training ;;
+            docker) make_socket; echo training > "$T/docker"; expected=training ;;
             ps) echo 'visitor /usr/bin/containerd-shim-runc-v2 -id job' > "$T/ps"; expected=job ;;
             hostname) echo node-06 > "$T/hostname"; expected=node-06 ;;
         esac
@@ -231,7 +250,8 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 
 @test "沒有 add-node 仍會移除 NFS 和網路紀錄" {
     rm "$R/monitor/zabbix/add-node.sh"
-    run apply_remove
+    touch "$T/hosts.list" "$T/access.tsv"
+    run apply_remove --guide-dir "$T"
     [ "$status" -eq 2 ]
     [[ $output == *移除結果*未涵蓋*Zabbix* ]]
     [[ $(steps) == *nas-nfs-access*add-host.sh*--yes* && $(steps) != *add-node* ]]
@@ -239,6 +259,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 
 @test "任一 NAS 或網路步驟失敗都停下，DNS 消失後可從狀態檔續跑" {
     for step in add-node.sh nas-nfs-access.sh add-host.sh; do
+        rm -f "$T/no-network"
         cp "$T/dns" "$T/getent"
         rm -f "$XDG_STATE_HOME/remove-host/node-05"
         : > "$T/log/steps"
@@ -247,6 +268,8 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
         [ "$status" -eq 1 ]
         [[ $output == *"$step 失敗"*修好後再跑一次同一個指令會接著做* ]]
         [[ $(tail -1 "$T/log/steps") == "$step "* && $(steps) == *"here sudo"* ]]
+        [ "$(stat -c %a "$XDG_STATE_HOME/remove-host/node-05")" = 600 ]
+        touch "$T/no-network"
         unset FAIL
         : > "$T/getent"
         : > "$T/log/steps"
@@ -262,10 +285,14 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
         printf 'node-050\tnode-05\nnode-05\tentry\n# 保留' > "$T/$f"
         cp "$T/$f" "$T/$f.orig"
     done
-    for _ in 1 2; do
+    for expected in 2 0; do
         run apply_remove --guide-dir "$T"
-        [ "$status" -eq 2 ]
-        [[ $output == *未涵蓋*"ssh-guide.sh build"*"ssh-guide.sh publish"* ]]
+        [ "$status" -eq "$expected" ]
+        if ((expected)); then
+            [[ $output == *未涵蓋*重建*"ssh-guide.sh build"*"ssh-guide.sh publish"* ]]
+        else
+            [[ $output != *未涵蓋* && $output != *"ssh-guide.sh build"* ]]
+        fi
         for f in hosts.list access.tsv; do
             cmp "$T/$f.orig" "$T/$f".bak-remove-host-*
             [ "$(stat -c %a "$T/$f".bak-remove-host-*)" = 600 ]
@@ -347,4 +374,156 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [ "$status" -eq 1 ]
     [[ $output == *"--user"* ]]
     [ ! -s "$T/log/steps" ]
+}
+
+@test "who 空白仍攔下其他使用者的程序" {
+    : > "$T/who"
+    printf '1001 visitor\n65534 nobody\n0 root\n' >> "$T/processes"
+    for mode in preview here; do
+        if [[ $mode == preview ]]; then run "${cmd[@]}"; else run "${here[@]}"; fi
+        [ "$status" -eq 3 ]
+        [[ $output == *visitor* && $output != *nobody* && ! -s $T/log/modules ]]
+    done
+}
+
+@test "預覽與 here 都攔下 loginctl 的其他工作階段" {
+    echo '2 999 visitor - -' >> "$T/loginctl"
+    for mode in preview here; do
+        if [[ $mode == preview ]]; then run "${cmd[@]}"; else run "${here[@]}"; fi
+        [ "$status" -eq 3 ]
+        [[ $output == *visitor* && ! -s $T/log/modules ]]
+    done
+}
+
+@test "完成後移除狀態檔，同名同 IP 再移除會重新登入" {
+    run apply_remove
+    [ "$status" -eq 2 ]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+    : > "$T/log/steps"
+    run apply_remove
+    [ "$status" -eq 2 ]
+    [[ $(steps) == *"here sudo"* ]]
+}
+
+@test "getent 查不到時使用 add-host 的 IP" {
+    : > "$T/getent"
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+    [[ $(calls) == *"ops@192.0.2.5 bash -s"* ]]
+}
+
+@test "add-host 的 IP 與 getent、狀態檔或指定值衝突就停" {
+    mkdir -p "$XDG_STATE_HOME/remove-host"
+    (umask 077; echo '192.0.2.6 done' > "$XDG_STATE_HOME/remove-host/node-05")
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *狀態檔*不同* ]]
+    rm "$XDG_STATE_HOME/remove-host/node-05"
+    echo '192.0.2.6 node-05' > "$T/getent"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *getent*不同* ]]
+    : > "$T/getent"
+    run "${cmd[@]}" --ip 192.0.2.6
+    [ "$status" -eq 1 ]
+    [[ $output == *--ip*不同* && $(calls) != *ops@* ]]
+}
+
+@test "NFS 網段涵蓋目標 IP 時預檢停止" {
+    echo '/share/data/work 192.0.2.0/29(rw)' > "$T/exports"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *"網段仍允許這個 IP，要先決定怎麼處理"* ]]
+    echo '/share/data/work 192.0.2.8/29(rw)' > "$T/exports"
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+}
+
+@test "NAS_SSH 含 @ 在查詢前停止" {
+    echo NAS_SSH=owner@store >> "$ADD_HOST_CONF"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *NAS_SSH*nas-nfs-access.sh*@* && ! -s $T/log/steps ]]
+}
+
+@test "離線預檢缺少 nc 和 timeout 就停止" {
+    mkdir "$T/path"
+    for tool in bash dirname readlink awk cat basename python3; do
+        ln -s "$(command -v "$tool")" "$T/path/$tool"
+    done
+    for tool in ssh getent; do ln -s "$T/bin/$tool" "$T/path/$tool"; done
+    run env PATH="$T/path" "${cmd[@]}" --offline
+    [ "$status" -eq 1 ]
+    [[ $output == *nc*timeout* ]]
+}
+
+@test "here 沒有 Docker socket 略過檢查，有 socket 才攔下查詢失敗" {
+    [[ ! -e /var/run/docker.sock ]] || skip "已有 Docker socket"
+    stub docker 'exit 1'
+    run "${here[@]}"
+    [ "$status" -eq 0 ]
+    [[ $(calls) != *"docker ps"* ]]
+    make_socket
+    run "${here[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *無法檢查系統* ]]
+}
+
+@test "here 拒絕只存在於 LDAP 的管理帳號" {
+    touch "$T/ldap-only"
+    run "${here[@]}"
+    [ "$status" -eq 3 ]
+    [[ $output == *ops*本機帳號* && ! -s $T/log/modules ]]
+}
+
+@test "離線續跑認得上次已完成的主機端" {
+    export FAIL=add-node.sh
+    run apply_remove
+    [ "$status" -eq 1 ]
+    unset FAIL
+    touch "$T/down" "$T/hosts.list" "$T/access.tsv"
+    run apply_remove --offline --guide-dir "$T"
+    [ "$status" -eq 0 ]
+    [[ $output == *移除結果*完成（上次已處理）* && $output != *沒有清到* ]]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+}
+
+@test "有監控模組且連線說明原本沒有這台時回 0" {
+    touch "$T/hosts.list" "$T/access.tsv"
+    run apply_remove --guide-dir "$T"
+    [ "$status" -eq 0 ]
+    [[ $output != *未涵蓋* && $output != *"ssh-guide.sh publish"* ]]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+}
+
+@test "連線說明與 HOSTS_LIST 指向同一檔案時停止" {
+    touch "$T/hosts.list" "$T/access.tsv"
+    ln -s "$T/hosts.list" "$T/network-list"
+    echo "HOSTS_LIST=$T/network-list" >> "$ADD_HOST_CONF"
+    run "${cmd[@]}" --guide-dir "$T"
+    [ "$status" -eq 1 ]
+    [[ $output == *HOSTS_LIST* && ! -s $T/log/steps ]]
+}
+
+@test "確認與密碼提示只寫到終端機" {
+    run "${tty[@]}" 'NAS 帳號' 'owner\n' 'NAS 密碼' 'nas-test\n' 'sudo 密碼' 'sudo-test\n' -- bash -c 'exec "$@" 2> >(tee "$T/stderr")' _ "${cmd[@]}" --apply
+    [ "$status" -eq 2 ]
+    [ ! -s "$T/stderr" ]
+}
+
+@test "NAS 模組若仍可開啟控制終端機就失敗" {
+    touch "$T/no-setsid" "$T/hosts.list" "$T/access.tsv"
+    run apply_remove --guide-dir "$T"
+    [ "$status" -eq 1 ]
+    [[ $output == *"add-node.sh 失敗"* ]]
+    rm "$T/no-setsid"
+    run apply_remove --guide-dir "$T"
+    [ "$status" -eq 0 ]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+}
+
+@test "保留清單區分人用帳號與模組建立的系統帳號" {
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+    [[ $output == *人用的本機帳號*nas-gpu-exporter*malcontent* && $output != *所有本機帳號* ]]
 }
