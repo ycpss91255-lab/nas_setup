@@ -225,6 +225,7 @@ class Consumer:
         with self.lock():
             if not self.initial:
                 self.notified = load_state(self.state)
+            self.failed_accounts.difference_update(self.notified)
             self.save()
             if self.login:
                 self.login.ready()
