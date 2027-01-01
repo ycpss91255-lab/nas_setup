@@ -870,6 +870,8 @@ for sig in INT TERM; do
     else echo "TERM up -d" > "$WORK/signal"; expected="up up"; fi
     instance here --instance test-1 --port 15516
     check "$sig 中斷更新後還原原檔，原服務執行中" "yes true $expected" "$([ "$rc" != 0 ] && [ ! -e "$WORK/signal" ] && cmp -s "$WORK/original" "$dir/fluent-bit.yaml" && echo yes) $(cat "$WORK/running") $events"
+    instance check "${args[@]}"
+    check "$sig 中斷並還原後檢查通過" 0 "$rc"
     instance here "${args[@]}"
     check "$sig 中斷後可以用原本的埠重跑" 0 "$rc"
 done
