@@ -311,15 +311,21 @@ restore_settings() {
 restore_sources() {
     local file files=()
     [[ -f $STATE/upgrade.boot-id && -s $STATE/version.before && $(cat "$STATE/version.before") == "$(version)" ]] || return 0
-    for file in "$R/etc/apt/sources.list" "$R"/etc/apt/sources.list.d/*.{list,sources}; do
-        if [[ $file.distUpgrade -nt $STATE/upgrade.boot-id ]]; then files+=("$file"); fi
+    for file in "$R/etc/apt/sources.list.distUpgrade" "$R"/etc/apt/sources.list.d/*.{list,sources}.distUpgrade; do
+        if [[ $file -nt $STATE/upgrade.boot-id ]]; then files+=("$file"); fi
     done
     (( ${#files[@]} )) || return 0
-    for file in "${files[@]}"; do cp -f "$file.distUpgrade" "$file"; done
+    for file in "${files[@]}"; do cp -f "$file" "${file%.distUpgrade}"; done
+    for file in "$R"/etc/apt/sources.list.d/*.{list,sources}; do
+        if [[ $file -nt $STATE/upgrade.boot-id && ! -e $file.distUpgrade ]]; then
+            mv -f "$file" "$file.onboard-disabled"
+            log "停用升級中新增的來源 $file.onboard-disabled"
+        fi
+    done
     log "已還原套件來源"
     wait_apt
     apt-get update </dev/null || die "套件來源已還原，但 apt-get update 失敗，請排除後再放棄一次"
-    rm -f "${files[@]/%/.distUpgrade}"
+    rm -f "${files[@]}"
 }
 
 abort_main() {

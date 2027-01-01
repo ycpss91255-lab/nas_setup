@@ -498,8 +498,8 @@ require_complete() {
 
 sources_changed() {
     local file
-    for file in "$R/etc/apt/sources.list" "$R"/etc/apt/sources.list.d/*.{list,sources}; do
-        if [[ $file.distUpgrade -nt $BASE/upgrade.boot-id ]] && ! cmp -s "$file" "$file.distUpgrade"; then return 0; fi
+    for file in "$R/etc/apt/sources.list.distUpgrade" "$R"/etc/apt/sources.list.d/*.{list,sources}.distUpgrade; do
+        if [[ $file -nt $BASE/upgrade.boot-id ]] && ! cmp -s "$file" "${file%.distUpgrade}"; then return 0; fi
     done
     return 1
 }
