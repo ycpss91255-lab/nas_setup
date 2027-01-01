@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       ubuntu: ${{ steps.diff.outputs.ubuntu }}
+      ubuntu-jump: ${{ steps.diff.outputs.ubuntu-jump }}
       onboard: ${{ steps.diff.outputs.onboard }}
       jump: ${{ steps.diff.outputs.jump }}
       gateway: ${{ steps.diff.outputs.gateway }}
@@ -40,9 +41,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = merge_group ]; then base="$GROUP_BASE"; else base="$(git rev-parse HEAD^1)"; fi
-          if [ "$EVENT" = merge_group ]; then ubuntu='["26.04","24.04","22.04"]'; else ubuntu='["26.04"]'; fi
-          echo "ubuntu=$ubuntu" >> "$GITHUB_OUTPUT"
-          echo "ubuntu=$ubuntu"
+          ubuntu='["26.04"]' ubuntu_jump='["26.04"]'
+          if [ "$EVENT" = merge_group ]; then
+              ubuntu='["26.04","24.04","22.04"]' ubuntu_jump='["26.04","24.04"]'
+          fi
+          printf '%s\n' "ubuntu=$ubuntu" "ubuntu-jump=$ubuntu_jump" | tee -a "$GITHUB_OUTPUT"
           changed="$(git diff --name-only "$base" HEAD)"
           mapfile -t files <<<"$changed"
           printf '  %s\n' "${files[@]}"
@@ -125,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}
+        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu-jump) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -142,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}
+        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu-jump) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

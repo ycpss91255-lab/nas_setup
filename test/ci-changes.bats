@@ -82,21 +82,25 @@ run_diff() {
     done < jobs
 }
 
-@test "PR 只跑 Ubuntu 26.04，合併隊伍跑 26.04、24.04、22.04" {
+@test "PR 只跑 Ubuntu 26.04，合併隊伍跑 26.04、24.04、22.04，跳板機不跑 22.04" {
     run_diff unrelated
     [ "$status" -eq 0 ]
     grep -Fx 'ubuntu=["26.04"]' results
+    grep -Fx 'ubuntu-jump=["26.04"]' results
     rm results
     event=merge_group run_diff unrelated
     [ "$status" -eq 0 ]
     grep -Fx 'ubuntu=["26.04","24.04","22.04"]' results
+    grep -Fx 'ubuntu-jump=["26.04","24.04"]' results
 }
 
 @test "harness、onboard、jump、gateway 的 Ubuntu 版本都由 changes 決定" {
-    local job
+    local job versions
     for job in harness onboard jump gateway; do
+        versions=ubuntu
+        case "$job" in jump|gateway) versions=ubuntu-jump ;; esac
         awk -v job="  $job:" '$0 == job { found = 1; next } found && /^  [^ ]/ { exit } found { print }' "$workflow" > job
-        grep -Fx '        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}' job
+        grep -Fx "        ubuntu: \${{ fromJSON(needs.changes.outputs.$versions) }}" job
         grep -F '          UBUNTU: ${{ matrix.ubuntu }}' job
         grep -E '^    needs: changes$' job
     done
