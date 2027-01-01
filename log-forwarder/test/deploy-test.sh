@@ -871,7 +871,7 @@ for sig in INT TERM; do
     instance here --instance test-1 --port 15516
     check "$sig 中斷更新後還原原檔，原服務執行中" "yes true $expected" "$([ "$rc" != 0 ] && [ ! -e "$WORK/signal" ] && cmp -s "$WORK/original" "$dir/fluent-bit.yaml" && echo yes) $(cat "$WORK/running") $events"
     instance check "${args[@]}"
-    check "$sig 中斷並還原後檢查通過" 0 "$rc"
+    check "$sig 中斷並還原後不留未完成標記" yes "$(grep -Eq '^ok +上次部署已完成' <<<"$out" && echo yes || echo no)"
     instance here "${args[@]}"
     check "$sig 中斷後可以用原本的埠重跑" 0 "$rc"
 done

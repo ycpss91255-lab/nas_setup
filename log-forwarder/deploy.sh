@@ -134,7 +134,7 @@ ENV_FILE="$LOCAL_DIR/.env"
 cleanup() {
     trap '' INT TERM
     rm -rf "$LOCAL_DIR"
-    if [ "$RESTORE_FILES" = 1 ] && ! { owner && restore_files; }; then
+    if [ "$RESTORE_FILES" = 1 ] && ! { owner && restore_files && { [ "$WAS_PENDING" = yes ] || remote "rm -f '$REMOTE_DIR/.redeploy-pending'"; }; }; then
         echo "無法放回原檔，請檢查 $STAGING/old" >&2
         STAGING=""
     fi
@@ -483,6 +483,7 @@ if [ "${#CHANGED[@]}" -gt 0 ] || [ "$RUNNING" = true ]; then
 fi
 if [ "${#CHANGED[@]}" -gt 0 ]; then
     remote "umask 077 && rm -f '$REMOTE_DIR/.redeploy-pending' && set -C && : > '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }
+    WAS_PENDING="$PENDING"
     PENDING=yes
     RESTORE_FILES="$ROLLBACK"
     for f in "${CHANGED[@]}"; do
