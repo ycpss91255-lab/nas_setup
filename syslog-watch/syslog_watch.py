@@ -12,16 +12,23 @@ LOG = Path("/logs/messages")
 STATE = Path("/state/watch.json")
 NODES = Path("/nodes") / os.environ.get("NODES_NAME", "nodes.yml")
 NODE = re.compile(
-    r"""^[ \t]*-\s*targets:\s*\[\s*['"]([^'"\s:]+):(\d{1,5})['"]\s*\][ \t]*\n"""
-    r"""[ \t]*labels:\s*\{\s*host:\s*['"]?([^'",}\s]+)['"]?\s*[,}]""", re.M)
+    r"""^[ \t]*-\s*targets:\s*\[\s*['"]([^'"\s:]+):(\d{1,5})['"]\s*\][ \t]*(?:#.*)?\n"""
+    r"""[ \t]*labels:\s*\{(?:[^,}\n]*,)*?\s*host:\s*['"]?([^'",}\s]+)['"]?\s*[,}]""", re.M)
 LINE = re.compile(r"^<\d+>1 (\S+) (\S+) (\S+)")
 
 
-def nodes():
+def nodes(*, check_counts=False):
+    data = NODES.read_text()
     result = {}
-    for address, port, name in NODE.findall(NODES.read_text()):
+    for address, port, name in NODE.findall(data):
         if 0 < int(port) <= 65535:
             result[name.casefold()] = (name, address, int(port))
+    if check_counts:
+        names = ", ".join(target[0] for target in result.values())
+        print(f"Parsed {len(result)} hosts: {names}")
+        expected = len(re.findall(r"^[ \t]*(?:-[ \t]*)?targets:", data, re.M))
+        if len(result) < expected:
+            raise ValueError(f"nodes.yml: parsed {len(result)} hosts for {expected} targets")
     if not result:
         raise ValueError("no hosts in nodes.yml")
     return result
@@ -39,7 +46,7 @@ def reachable(target):
 def check():
     with LOG.open("rb") as source:
         source.read(1)
-    if not any(map(reachable, nodes().values())):
+    if not any(map(reachable, nodes(check_counts=True).values())):
         raise ValueError("no host is reachable")
     if time.time() - STATE.stat().st_mtime > 300:
         raise ValueError("watch.json is stale")

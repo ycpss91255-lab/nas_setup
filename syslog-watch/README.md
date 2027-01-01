@@ -42,7 +42,7 @@ bash syslog-watch.sh check --nas "$NAS" --syslog-host "$SYSLOG_HOST" \
   --syslog-dir "$SYSLOG_DIR" --nodes-file "$NODES_FILE"
 ```
 
-可在安裝指令前加上 `SILENCE_MINUTES=60` 調整等待分鐘數，限正整數，預設為 120。安裝會上傳到 `/share/Container/syslog-watch`，建置映像並重建容器，保留狀態。`check` 確認容器能讀取紀錄、解析節點清單、至少連得到一台節點，且最近 5 分鐘內更新過狀態檔。
+可在安裝指令前加上 `SILENCE_MINUTES=60` 調整等待分鐘數，限正整數，預設為 120。安裝會上傳到 `/share/Container/syslog-watch`，建置映像並重建容器，保留狀態。`check` 確認容器能讀取紀錄、解析節點清單、至少連得到一台節點，且最近 5 分鐘內更新過狀態檔。`check` 會在標準輸出以一行列出解析到的主機數與名稱，若主機數少於未註解的 `targets:` 筆數，檢查會失敗並說明原因。
 
 ## 移除
 
