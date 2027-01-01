@@ -20,6 +20,7 @@ usage() {
   --host ADDR          目標機器的 IP 或 ssh 設定名稱
   --login USER         第一次登入用的帳號,預設用 SESSION_USER，沒設定時用 ADMIN_USER
                        重新上線可給 ADMIN_USER 的值，先用 ssh-add 載入金鑰。此帳號會保留，密碼只給 sudo。
+                       若已設定 SESSION_USER，從 reboot 起確認其金鑰可登入並改用該帳號。跳過 reboot 時從 cleanup 起切換。
                        (全新機器還沒有管理帳號時,用安裝系統時建立的帳號)
   --class CLASS        機器類別,對應設定檔的 CLASS_<類別>_* 值
   --name HOSTNAME      主機名稱
@@ -1066,7 +1067,8 @@ remote_main() {
         second=reboot; mu=monitor
     elif [ "$(step_index "${todo[0]}")" -gt "$(step_index reboot)" ]; then
         second="${todo[0]}"
-    elif [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
+    elif [[ " ${todo[*]} " == *" cleanup "* &&
+            ( -n "$REMOVE" || ( -n "$SESSION_USER" && "$LOGIN" = "$(cfg ADMIN_USER)" ) ) ]]; then
         second=cleanup; mu="gpu-exporter"
     fi
     if [ "${todo[0]}" = "$second" ]; then main=0; login="$admin"; RENEW_TO=""; RENEW_MAC=""; fi
