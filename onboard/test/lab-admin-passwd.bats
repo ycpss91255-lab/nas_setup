@@ -316,6 +316,16 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     not grep -rqF -e "$OLD" -e "$NEW" "$T/state"
 }
 
+@test "lab-admin-passwd 多台:送出密碼後遠端直接結束也不拿去試下一台" {
+    echo 'Defaults:h1 passwd_tries=1' > /etc/sudoers.d/90-h1
+    chmod 440 /etc/sudoers.d/90-h1
+    printf 'h1:%s\n' "Other$RANDOM-x9X" | chpasswd
+    run_s "$(three)" h1 h2 h3
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(sort -u "$T/log/ssh-hosts")" = h1 ]
+}
+
 @test "lab-admin-passwd 多台:換到一半被中斷時還原那一台,其他台不動,不留 ssh" {
     touch "$T/hang-h1"
     printf '%s\n' "$(three)" > "$T/in"

@@ -219,6 +219,11 @@ echo "$(date +%s%N) $host" >> "$T/log/order"
 [ "$host" != down ] || exit 255
 f="$T/pw/$host"; meet="$host"
 case "$cmd" in
+    *"getent shadow"*)
+        IFS= read -r p; IFS= read -r h
+        [ ! -e "$T/reject-$host" ] || exit 1
+        if [ -e "$T/nopw-$host" ]; then [ "${h#*:}" = "$(cat "$f.hash")" ] && echo hash
+        else [ "$p" = "$(cat "$f")" ] && echo sudo; fi ;;
     *MH-ASKED*)
         IFS= read -r p; echo "$host" >> "$T/log/tried"
         [ -e "$T/nopw-$host" ] && exit 0
@@ -228,7 +233,7 @@ case "$cmd" in
 STUB
       echo 'if [ "$host" != h1 ]; then'; meet_code; echo fi
       cat <<'STUB'
-        IFS= read -r p; IFS= read -r h
+        IFS= read -r p; IFS= read -r h; h="${h:-$p}"
         [ -e "$T/nopw-$host" ] || [ "$p" = "$(cat "$f")" ] || { echo "$host" >> "$T/log/tried"; exit 3; }
         printf '%s' "${h#*:}" > "$f.hash"
         cat "$T/new" > "$f"
@@ -247,7 +252,7 @@ both() { printf '%s\n%s\n' "$NEW" "${1:-$OLD}"; }
 @test "admin-password 多台:先一台,通過後其他台同時改,明碼不在參數與環境變數" {
     many h1 h2 h3 h4 h5
     mkdir "$T/meet"
-    export PW=x HASH=x SUDO_PW=x
+    export PW=x HASH=x SUDO_PW=x mh_password=x password=x
     run m --host h1,h2,h3 --host h4,h5 <<< "$(both)"
     echo "$output"
     [ "$status" -eq 0 ]
@@ -275,6 +280,51 @@ both() { printf '%s\n%s\n' "$NEW" "${1:-$OLD}"; }
     [ "$status" -eq 1 ]
     [ "$(tr '\n' ' ' < "$T/log/tried")" = 'h1 h2 ' ]
     for h in h1 h2 h3; do [ "$(cat "$T/pw/$h")" = "$OLD" ]; done
+}
+
+@test "admin-password 多台:確認密碼時連不上的主機在總表列為連不上" {
+    many h1 h2
+    run m --host down,h1,h2 <<< "$(both wrong)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"down "*連不上* ]]
+    [[ "$output" == *"失敗 2 台，未執行 1 台"* ]]
+}
+
+@test "admin-password 多台:主機 sudo 免密碼時用 hash 確認新密碼,對不上就停" {
+    many h1 h2
+    touch "$T/nopw-h1" "$T/nopw-h2"
+    run m --host h1,h2 --no-sudo-password <<< "$NEW"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *hash* ]]
+    not grep -q '新密碼可以 sudo' <<< "$output"
+    touch "$T/reject-h1"
+    printf '%s' "$OLD" > "$T/pw/h2"
+    run m --host h1,h2 --no-sudo-password <<< "$NEW"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/pw/h2")" = "$OLD" ]
+}
+
+@test "admin-password 多台:真的 sshd 與 sudo,要密碼和免密碼都能確認新密碼" {
+    start_sshd
+    run s remote "${O[@]}" --host down.invalid <<< "$(both)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"新密碼可以 sudo"* ]]
+    pw_ok alice "$NEW"
+    echo 'alice ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-alice
+    chmod 440 /etc/sudoers.d/90-alice
+    run s remote "${O[@]}" --host localhost --no-sudo-password <<< "$OLD"
+    echo "$output"
+    [[ "$output" == *"hash 和新密碼一致"* ]]
+    pw_ok alice "$OLD"
+}
+
+@test "admin-password:--jobs 不合法時不連線" {
+    run s remote "${O[@]}" --jobs 0 <<< "$(both)"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *--jobs* ]]
 }
 
 @test "admin-password 多台:某台密碼不同時停止派工,其他沒試過的不再試" {

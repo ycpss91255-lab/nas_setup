@@ -734,6 +734,7 @@ many_ssh() {
 while [[ $1 == -* ]]; do case $1 in -o|-l) shift 2 ;; *) shift ;; esac; done
 dest=$1; shift
 echo "$dest" >> "$T/dests"
+env >> "$T/env"
 [[ $dest != dest-down ]] || exit 255
 meet=$dest
 if [[ -d $T/meet ]]; then
@@ -788,8 +789,18 @@ SH
     [ "$(cat "$T/tried")" = dest-1 ]
     grep -Fq '略過 host-2:前面有主機密碼錯誤' "$T/err"
     echo good > "$T/password"
+    export password=x mh_password=x
     run collect --password-file "$T/password"
     [ "$output" = $'host-1\tgrp-1\nhost-2\tgrp-2' ]
+    ! grep -Eq '^(mh_)?password=good' "$T/env" || false
+}
+
+@test "collect 多台的重跑清單固定兩欄，能直接拿去用" {
+    many_ssh
+    printf 'host-1 dest-1\ndest-down dest-down\n' > "$T/hosts"
+    run collect
+    list=$(grep -A1 只重跑這些主機 "$T/err" | tail -1 | awk '{print $NF}')
+    [ "$(cat "$list")" = 'dest-down dest-down' ]
 }
 
 @test "collect 拒絕重複的主機與不合法的 --jobs" {

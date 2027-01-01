@@ -243,9 +243,11 @@ many() {
     done
     printf 'Host down\n    HostName 127.0.0.1\n    Port 2399\nHost *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' >> /root/.ssh/config
     { printf '#!/bin/bash\nfor a in "$@"; do case "$a" in alice@h*) meet="${a#alice@}" ;; esac; done\n'
-      printf 'echo "$(date +%%s%%N) $meet" >> "$T/log/order"\n'
-      echo 'if [ -n "${meet:-}" ] && [ -e "$T/hang-$meet" ] && [ "$(grep -c " $meet$" "$T/log/order")" -ge 2 ]; then : > "$T/started"; exec sleep 60; fi'
-      echo 'if [ -n "${meet:-}" ] && [ "$meet" != h1 ]; then'; meet_code; echo fi
+      echo 'change=read; [[ "$*" != *"bash -s -- "* ]] || change=change'
+      echo 'if [ -e "$T/hang-$meet" ] && [ ! -e "$T/started" ] && grep -q " $meet change$" "$T/log/order"; then : > "$T/started"; exec sleep 60; fi'
+      printf 'echo "$(date +%%s%%N) $meet $change" >> "$T/log/order"\n'
+      echo 'if [ -e "$T/refuse-$meet" ] && [[ "$*" == *"-i $T/new "* ]]; then echo "Permission denied (publickey)." >&2; exit 255; fi'
+      echo 'if [ "$change" = change ] && [ "$meet" != h1 ]; then'; meet_code; echo fi
       echo 'exec /usr/bin/ssh "$@"'; } > "$T/bin/ssh"
     chmod +x "$T/bin/ssh"
 }
@@ -263,7 +265,7 @@ m() { s rotate --user alice --old-key "$T/old" --new-key "$T/new" "$@"; }
         ak "$i" | grep -qF "$(body "$T/new.pub")"
         not grep -qF "$(body "$T/old.pub")" "/home/alice/h$i/.ssh/authorized_keys"
     done
-    [ "$(awk '$2=="h1"{t=$1} END{print t}' "$T/log/order")" -lt "$(awk '$2!="h1"{print $1; exit}' "$T/log/order")" ]
+    [ "$(awk '$2=="h1"{t=$1} END{print t}' "$T/log/order")" -lt "$(awk '$2!="h1" && $3=="change"{print $1; exit}' "$T/log/order")" ]
     [[ "$output" == *"成功 5 台"* ]]
 }
 
@@ -298,7 +300,32 @@ m() { s rotate --user alice --old-key "$T/old" --new-key "$T/new" "$@"; }
     [[ "$output" == *"== h1"*"== h2"* ]]
 }
 
-@test "admin-key 多台:中斷時停下,舊 key 還能用,其他台不動" {
+@test "admin-key 多台:第一台早就換好時不算先試過,下一台失敗就停" {
+    many 1 2 3 4 5
+    bash /repo/onboard/admin-key.sh rotate --user alice --old-key "$T/old" --new-key "$T/new" --host h1
+    touch "$T/refuse-h2"
+    run m --host h1,h2,h3,h4,h5
+    echo "$output"
+    [ "$status" -eq 1 ]
+    for i in 2 3 4 5; do cmp "/home/alice/h$i/.ssh/authorized_keys" "$AK"; done
+}
+
+@test "admin-key 多台:清單的 SSH 目標可以帳號@主機" {
+    many 1 2
+    printf 'a alice@h1\nb alice@h2\n' > "$T/list"
+    run m --hosts-file "$T/list"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "admin-key:--jobs 不合法時不連線" {
+    run rotate --jobs 0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *--jobs* ]]
+}
+
+@test "admin-key 多台:中斷時新公鑰原本就在就保留" {
+    cat "$T/new.pub" >> "$AK"
     many 1 2
     touch "$T/hang-h1"
     setsid bash /repo/onboard/admin-key.sh rotate --user alice --old-key "$T/old" --new-key "$T/new" --host h1,h2 > "$T/out" 2>&1 3>&- &
@@ -308,7 +335,21 @@ m() { s rotate --user alice --old-key "$T/old" --new-key "$T/new" "$@"; }
     rc=0; wait "$p" || rc=$?
     cat "$T/out"
     [ "$rc" -eq 143 ]
-    ak 1 | grep -qF "$(body "$T/old.pub")"
+    cmp /home/alice/h1/.ssh/authorized_keys "$AK"
+}
+
+@test "admin-key 多台:中斷時拿掉剛加入的新公鑰,舊 key 還能用,其他台不動" {
+    many 1 2
+    touch "$T/hang-h1"
+    setsid bash /repo/onboard/admin-key.sh rotate --user alice --old-key "$T/old" --new-key "$T/new" --host h1,h2 > "$T/out" 2>&1 3>&- &
+    p=$!
+    await "$T/started"
+    kill -TERM "$p"
+    rc=0; wait "$p" || rc=$?
+    cat "$T/out"
+    [ "$rc" -eq 143 ]
+    cmp /home/alice/h1/.ssh/authorized_keys "$AK"
+    grep -q '已拿掉剛加入的新公鑰' "$T/out"
     cmp /home/alice/h2/.ssh/authorized_keys "$AK"
     not pgrep -f '^sleep 60$'
 }

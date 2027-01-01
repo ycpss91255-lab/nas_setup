@@ -939,7 +939,8 @@ many() {
     { printf '#!/bin/bash\nall="$*"\n'
       printf 'for a in "$@"; do a="${a#*@}"; [ -d "%s/hosts/$a" ] && meet="$a"; done\n' "$T"
       cat <<'STUB'
-echo "$(date +%s%N) $meet ${all##* }" >> "$T/log/order"
+kind=other; [[ "$all" != *"access-sync-host apply "* ]] || kind=apply
+echo "$(date +%s%N) $meet $kind" >> "$T/log/order"
 if [[ "$all" == *MH-ASKED* ]]; then
     IFS= read -r p
     echo "$meet" >> "$T/log/tried"
@@ -978,7 +979,7 @@ STUB
     [ "$status" -eq 0 ]
     for h in 1 2 3 4 5; do grep -qx 'simple_allow_groups = group-admins' "$T/hosts/host-$h/etc/sssd/sssd.conf"; done
     last1="$(awk '$2=="host-1"{t=$1} END{print t}' "$T/log/order")"
-    first2="$(awk '$2!="host-1"{print $1; exit}' "$T/log/order")"
+    first2="$(awk '$2!="host-1" && $3=="apply"{print $1; exit}' "$T/log/order")"
     [ "$last1" -lt "$first2" ]
 }
 
@@ -990,6 +991,19 @@ STUB
     echo "$output"
     [ "$status" -eq 0 ]
     [ -e "$T/overlap" ]
+}
+
+@test "apply 多台:第一台不用改時不算先試過，下一台驗證失敗其他台都不動" {
+    many host-1 host-2 host-3 host-4 host-5
+    bash "$S" apply --csv "$T/a.csv" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw" --hosts host-1
+    touch "$T/hosts/host-2.verify-fail"
+    before="$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)"
+    run bash "$S" apply --csv "$T/a.csv" --roles "$FX/roles.conf" --login root --hosts host-1,host-2,host-3,host-4,host-5
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$before" = "$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)" ]
+    [ "$(grep -c ' apply$' "$T/log/order")" -eq 2 ]
+    [ "$(grep -o '^== host-.' <<< "$output" | tr -d '\n')" = '== host-1== host-2== host-3== host-4== host-5' ]
 }
 
 @test "apply 多台:第一台驗證失敗時還原，其他台不動，結束碼 1" {
