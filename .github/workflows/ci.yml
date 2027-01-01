@@ -279,6 +279,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/classic-store
       - run: bash monitor/test/zabbix-alert.sh
+      - run: bash monitor/test/zabbix-revoke.sh
 
   dns:
     needs: changes
