@@ -87,7 +87,7 @@ elif [ -z "$rev" ] && [ -f "$T/dig-stale" ] && [[ "$name" == ip.lab.* ]]; then
     out=192.0.2.45
 elif [ -z "$rev" ] && [ -f "$T/dig-other" ] && [[ "$name" == ip.lab.* ]]; then
     out="$(cat "$T/dig-other")"
-elif [ -n "$rev" ] && [ -f "$T/ptr-servfail" ]; then
+elif [ -n "$rev" ] && { [ -f "$T/ptr-servfail" ] || [ -f "$T/ptr-late" ]; }; then
     out=""
 elif [ -z "$rev" ] && [ -f "$T/dig-stale-fqdn" ]; then
     out=192.0.2.45
@@ -102,6 +102,8 @@ if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
 elif [ -n "$rev" ] && [ -f "$T/ptr-servfail" ]; then
     echo ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1"
+elif [ -n "$rev" ] && [ -f "$T/ptr-late" ]; then
+    printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n45.2.0.192.in-addr.arpa. 60 IN PTR box-01.lab.example.\n'
 elif [ -f "$T/dig-late" ] && [[ "$name" == ip.lab.* ]]; then
     printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1\n%s. 60 IN A 192.0.2.251\n' "$name"
 elif [ -f "$T/dig-servfail" ] && [[ "$name" == ip.lab.* ]]; then
@@ -1519,4 +1521,12 @@ EOF
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"SERVFAIL"* ]]
+}
+
+@test "add-host:remove 時反查第二次才回原本的名稱，也算失敗" {
+    touch "$T/ptr-late"
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"反查 192.0.2.45 得到「box-01.lab.example.」"* ]]
 }
