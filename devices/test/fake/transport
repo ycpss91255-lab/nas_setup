@@ -129,6 +129,8 @@ if cmd == "sudo":
         log("驗證 " + os.environ["TARGET"])
         if os.environ["TARGET"] in os.environ.get("NO_PASSWORD", "").split():
             sys.exit(0)
+        if os.environ["TARGET"] in os.environ.get("NO_SUDO", "").split():
+            sys.exit(127)
         print(args[3], end="", file=sys.stderr)
         if sys.stdin.buffer.readline().rstrip(b"\n") != secret:
             reject("標準輸入密碼錯誤")

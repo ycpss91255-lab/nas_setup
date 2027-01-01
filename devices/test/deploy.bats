@@ -621,3 +621,16 @@ PY
         ! grep -q '^遠端 ' "$S/events" || false
     done
 }
+
+@test "多台時沒有出現密碼提示的失敗只算那一台，其他照做" {
+    touch "$S/split"
+    export NO_SUDO=target-one
+    for action in check deploy; do
+        : > "$S/events"
+        deploy_action "$action" --host box1,box3
+        [ "$status" -eq 1 ]
+        grep -q '^遠端 target-three ' "$S/events"
+        ! grep -q '^遠端 target-one ' "$S/events" || false
+        [[ $output != *'沒有執行'* ]]
+    done
+}

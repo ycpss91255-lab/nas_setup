@@ -19,7 +19,7 @@ echo "警告:提醒 \$h" >&2
 [ -z "\$1" ] || cat "\$1"/*.deb >> "$T/events"
 pwd >> "$T/dirs"
 touch "$T/marks/\$h"
-if [ -e "$T/barrier" ] && [ "\$h" != mht1 ]; then
+if [ -e "$T/barrier" ]; then
     for n in {1..100}; do [ "\$(ls "$T/marks" | wc -l)" -lt "\$(cat "$T/barrier")" ] || break; sleep .1; done
     [ "\$n" -lt 100 ] || exit 1
 fi
@@ -72,7 +72,8 @@ remote() {
     cat "$T/events"
 }
 
-@test "rootless 多台:密碼與確認各問一次，先做一台再做其他台，附上 deb 且不留暫存" {
+@test "rootless 多台:密碼與確認各問一次，所有主機同時做，附上 deb 且不留暫存" {
+    echo 3 > "$T/barrier"
     mkdir "$T/stage"
     echo 套件內容 > "$T/stage/docker-ce-rootless-extras_1_amd64.deb"
     remote --host node1,node2 --host node3 --stage "$T/stage"
@@ -81,18 +82,18 @@ remote() {
     [[ $output == *'node1'*'警告:提醒 mht1'* && $output == *'警告:提醒 mht3'* ]]
     [ "$(grep -c '套件內容' "$T/events")" = 3 ]
     grep -qx '工作 mht2 root' "$T/events"
-    [ "$(head -1 "$T/events")" = '工作 mht1 root' ]
     while read -r dir; do [ ! -e "$dir" ]; done < "$T/dirs"
     [ -z "$(ls -A "$T/tmp")" ]
 }
 
-@test "rootless 多台:第一台失敗就不做其他台，重跑指令可以直接用" {
+@test "rootless 多台:一台失敗其他照做，重跑指令只列失敗的" {
     echo mht1 > "$T/fail"
     remote --host node1,node2 --jobs 2
     [ "$status" -eq 1 ]
-    [ "$(grep -c '^工作' "$T/events")" = 1 ]
+    [ "$(grep -c '^工作' "$T/events")" = 2 ]
+    [[ $output == *'成功 1 台，失敗 1 台，未執行 0 台'* ]]
     retry="$(grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1)"
-    [ "$retry" = "bash $S remote --jobs 2 --host node1,node2" ]
+    [ "$retry" = "bash $S remote --jobs 2 --host node1" ]
 }
 
 @test "rootless 多台:密碼錯誤只試一台，不執行" {
@@ -114,18 +115,22 @@ remote() {
 }
 
 @test "rootless 多台:中斷時停下遠端工作並清掉暫存" {
+    echo 2 > "$T/barrier"
     touch "$T/hold"
     timeout 100 python3 "$T/drive.py" "$LAB/password" "$S" remote --host node1,node2 > "$T/out" 2>&1 3>&- &
     job=$!
-    await_file "$T/dirs"
+    for _ in {1..300}; do
+        [ -e "$T/marks/mht1" ] && [ -e "$T/marks/mht2" ] && break
+        sleep .05
+    done
     kill -TERM "$(cat "$T/pid")"
     rc=0
     wait "$job" || rc=$?
     cat "$T/out"
     [ "$rc" -eq 143 ]
     ! grep -q '^結束' "$T/events" || false
-    [ "$(grep -c '^工作' "$T/events")" = 1 ]
-    [ ! -e "$(head -1 "$T/dirs")" ]
+    [ "$(grep -c '^工作' "$T/events")" = 2 ]
+    while read -r dir; do [ ! -e "$dir" ]; done < "$T/dirs"
     [ -z "$(ls -A "$T/tmp")" ]
 }
 
