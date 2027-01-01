@@ -77,14 +77,14 @@ for name in ('monitoring.dashboard','monitoring.hosts','monitoring.latest_data')
     assert ui[name]=='1', ui"
 }
 
-@test "一般使用者的唯讀角色停用 Problems 類 widget 模組,其他 widget 照舊" {
+@test "一般使用者的唯讀角色只停用 Problems、Top triggers 區塊,其他照舊" {
     write_team
     run_setup
     q "rules=find('role.create', name='Read-only user')[0]['rules']
 mods={m['moduleid']:m['status'] for m in rules['modules']}
-for mid in ('1','2','3','4','7','8','9','10','11','12','13','14','15'):
+for mid in ('1','7'):
     assert mods.get(mid)=='0', mods
-for mid in ('5','6','16','17','18'):
+for mid in ('2','3','4','5','6','8','9','10','11','12','13','14','15','16','17','18'):
     assert mods.get(mid,'1')=='1', mods
 assert rules['modules.default_access']=='1', rules"
 }
@@ -121,16 +121,16 @@ for b in boards:
                 assert not [f for f in w['fields'] if f['name']=='show_problems' and str(f['value'])!='0'], w"
 }
 
-@test "唯讀角色已存在時更新也停用 Problems 類 widget 模組" {
+@test "唯讀角色已存在時更新也只停用 Problems、Top triggers 區塊" {
     write_team
     export FAKE_ROLES='{"Read-only user": "50"}'
     run_setup
     q "assert not find('role.create', name='Read-only user')
 rules=find('role.update', roleid='50')[0]['rules']
 mods={m['moduleid']:m['status'] for m in rules['modules']}
-for mid in ('1','2','3','4','7','8','9','10','11','12','13','14','15'):
+for mid in ('1','7'):
     assert mods.get(mid)=='0', mods
-for mid in ('5','6','16','17','18'):
+for mid in ('2','3','4','5','6','8','9','10','11','12','13','14','15','16','17','18'):
     assert mods.get(mid,'1')=='1', mods"
 }
 
