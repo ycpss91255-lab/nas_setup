@@ -120,6 +120,30 @@ SH
     fi
 }
 
+@test "主機的 sudo 不用密碼時也能收到檔案並執行" {
+    remote_case <<'SH'
+echo "$EUID $(cat "$(dirname "$0")/../config")"
+SH
+    cli "${remote[@]}" "${sudo_args[@]}" --hosts node3 --with "$T/src/config" "$script"
+    [ "$status" = 0 ]
+    grep -Fx '0 設定' log/node3.log
+    run grep -rF "$(<"$LAB/password")" log
+    [ "$status" = 1 ]
+}
+
+@test "沒有用 sudo 時登入檢查失敗不說成密碼錯誤" {
+    remote_case <<'SH'
+echo 不該執行
+SH
+    usermod -s /bin/false mht2
+    cli "${remote[@]}" --hosts node2 "$script"
+    usermod -s /bin/dash mht2
+    [ "$status" = 1 ]
+    [[ $output != *密碼錯誤* ]]
+    run grep -F 不該執行 log/node2.log
+    [ "$status" = 1 ]
+}
+
 monitor_run() {
     remote_case <<'SH'
 set -eu

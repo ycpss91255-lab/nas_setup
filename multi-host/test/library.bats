@@ -128,7 +128,7 @@ SH
 @test "工作確實同時執行，jobs 限制兩台，破壞性操作限制一半且失敗後停止" {
     library <<'SH'
 task() {
-    echo "+$1" >> events
+    printf '+%s\n' "$1" >> events
     if [[ $1 == first ]]; then
         sleep .2
     elif [[ $1 == a || $1 == b ]]; then
@@ -136,7 +136,7 @@ task() {
         until [[ -e a && -e b ]]; do sleep .02; done
         sleep .3
     fi
-    echo "-$1" >> events
+    printf -- '-%s\n' "$1" >> events
 }
 check() {
     awk '/^\+/{n++; if(n>max)max=n} /^-/{n--} END{exit !(max==2 && n==0)}' events

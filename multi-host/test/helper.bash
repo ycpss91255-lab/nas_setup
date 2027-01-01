@@ -1,8 +1,15 @@
 setup() {
     [ -f /.dockerenv ] && [ "$EUID" = 0 ] || skip "只在測試容器以 root 執行"
-    export MH=/repo/multi-host/multi-host.sh T="$BATS_TEST_TMPDIR"
+    T="$(mktemp -d)"
+    export T MH=/repo/multi-host/multi-host.sh
     export MH_LOG_DIR="$T/log" XDG_RUNTIME_DIR="$T" XDG_STATE_HOME="$T/state"
     cd "$T"
+}
+
+teardown() {
+    [ -n "${T:-}" ] || return 0
+    cd /
+    rm -rf "$T"
 }
 
 library() {
@@ -82,16 +89,16 @@ retry_command() {
 }
 
 start_hosts() {
-    local n user port
+    local n user port tag
     export LAB
     LAB=$(mktemp -d)
     chmod 711 "$LAB"
     mkdir -p /run/sshd /root/.ssh
     if [ -e /root/.ssh/config ]; then cp -p /root/.ssh/config "$LAB/original"; fi
     cp -p /etc/pam.d/sudo "$LAB/pam"
-    printf '%s\n' '#!/bin/sh' 'echo "$PAM_USER" >> '"$LAB/auth" > "$LAB/count"
+    printf '%s\n' '#!/bin/sh' 'cat > /dev/null' 'echo "$PAM_USER" >> '"$LAB/auth" > "$LAB/count"
     chmod 755 "$LAB/count"
-    { echo "auth optional pam_exec.so seteuid quiet $LAB/count"; cat "$LAB/pam"; } > /etc/pam.d/sudo
+    { echo "auth optional pam_exec.so expose_authtok seteuid quiet $LAB/count"; cat "$LAB/pam"; } > /etc/pam.d/sudo
     printf 'Defaults use_pty\n' > /etc/sudoers.d/multi-host-test
     openssl rand -hex 20 > "$LAB/password"
     chmod 600 "$LAB/password"
@@ -106,7 +113,8 @@ start_hosts() {
         install -d -m 700 -o "$user" "/home/$user/.ssh"
         install -m 600 -o "$user" "$LAB/key.pub" "/home/$user/.ssh/authorized_keys"
         printf '%s:%s\n' "$user" "$(<"$LAB/password")" | chpasswd
-        echo "$user ALL=(ALL) PASSWD: ALL" >> /etc/sudoers.d/multi-host-test
+        if [ "$n" = 3 ]; then tag=NOPASSWD; else tag=PASSWD; fi
+        echo "$user ALL=(ALL) $tag: ALL" >> /etc/sudoers.d/multi-host-test
         cat > "$LAB/client-$n" <<CFG
 Host node$n
     HostName 127.0.0.1
