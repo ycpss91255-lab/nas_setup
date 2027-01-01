@@ -421,3 +421,56 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
     [ "$(cat /etc/locale.conf)" = LANG=zh_TW.UTF-8 ]
     [ ! -e "$STATE" ]
 }
+
+@test "language:還原時寫入失敗，設定檔和備份都保留" {
+    linked 'LANG=zh_TW.UTF-8'; zh_dirs
+    l here
+    mkdir "$T/full"; printf '#!/bin/bash\necho half\nexit 1\n' > "$T/full/cat"; chmod +x "$T/full/cat"
+    cp "$STATE/dirs" "$T/dirs"; mkdir "$H/桌面"
+    PATH="$T/full:$PATH" run l remove
+    [ "$status" -eq 1 ]
+    [ "$(cat /etc/locale.conf)" = LANG=en_US.UTF-8 ]
+    [ "$(cat "$STATE/_etc_locale.conf")" = LANG=zh_TW.UTF-8 ]
+    cmp "$STATE/dirs" "$T/dirs"
+    [ -z "$(ls -A "$STATE" /etc | grep '^\.language')" ]
+    rmdir "$H/桌面"
+    l remove
+    [ "$(cat /etc/locale.conf)" = LANG=zh_TW.UTF-8 ]
+    untouched
+}
+
+@test "language:還原時只有查詢 systemd 失敗，也保留備份" {
+    linked 'LANG=zh_TW.UTF-8'
+    l here
+    stub systemctl '[ "$1" != show-environment ]'
+    run l remove
+    [ "$status" -eq 1 ]
+    [ -e "$STATE/_etc_locale.conf" ]
+}
+
+@test "language:檔案系統沒有建立時間時不自動還原" {
+    linked 'LANG=en_US.UTF-8'; zh_dirs
+    l here
+    sed -i -E 's/:[0-9]+\t/:0\t/' "$STATE/dirs"
+    run l remove
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"手動改回"* ]]
+    [ -d "$H/Desktop" ]
+}
+
+@test "language:家目錄的群組是別的群組時，設定檔仍是使用者自己的群組" {
+    linked 'LANG=en_US.UTF-8'; zh_dirs
+    chgrp daemon "$H"
+    l here
+    [ "$(stat -c %G "$H/.config/user-dirs.dirs")" = langa ]
+}
+
+@test "language:有程式的使用狀態讀不到時不改" {
+    linked 'LANG=en_US.UTF-8'; zh_dirs
+    mkdir "$T/deny"; printf '#!/bin/bash\nif [ "$1" = /proc ]; then echo "find: \x27/proc/9/$LANG_DENY\x27: Permission denied" >&2; echo /x; exit 1; fi\nexec /usr/bin/find "$@"\n' > "$T/deny/find"; chmod +x "$T/deny/find"
+    LANG_DENY=fd PATH="$T/deny:$PATH" run l here
+    [[ "$output" == *"使用中"* ]]
+    untouched
+    LANG_DENY=map_files PATH="$T/deny:$PATH" l here
+    [ -d "$H/Desktop" ]
+}
