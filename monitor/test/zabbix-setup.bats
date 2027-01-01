@@ -562,6 +562,7 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     local valid
     empty_directory 1 '(|(member=%{user})(member=%{ref}))'
     run_setup
+    [ "$status" -eq 0 ]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ ! -e "$SECRETS_DIR/state/setup.json" ]
@@ -570,6 +571,7 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [[ "$FAKE_OBJECTS" == *"$valid"* ]]
     FAKE_OBJECTS="${FAKE_OBJECTS/"$valid"/"$valid, \"group_membership\": \"memberOf\""}"
     run_setup
+    [ "$status" -eq 0 ]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ ! -e "$SECRETS_DIR/state/setup.json" ]
