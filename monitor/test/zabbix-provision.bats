@@ -36,8 +36,8 @@ from unittest.mock import patch
 
 scenario, directory = sys.argv[1:]
 name = "wrong.example.invalid" if scenario == "mismatch" else "localhost"
-ca = {"untrusted": "other", "plain-ca": "plain-ca"}.get(scenario, name)
-if scenario == "plain-ca":
+ca = {"untrusted": "other", "plain-ca": "plain-ca", "leaf-ca": "signed"}.get(scenario, name)
+if scenario in ("plain-ca", "leaf-ca"):
     name = "signed"
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(f"{directory}/{name}.pem", f"{directory}/{name}.key")
@@ -94,6 +94,8 @@ def fake_call(method, params, token):
         return users
     assert method == "user.provision", method
     calls.append(params)
+    if scenario == "user-error" and len(calls) == 1:
+        raise app.ApiError("test failure")
     if scenario == "drop" and len(calls) == 1:
         server.shutdown()
         server.server_close()
@@ -117,11 +119,11 @@ default_context = ssl.create_default_context
 
 def strict_context(*args, **kwargs):
     strict = default_context(*args, **kwargs)
-    strict.verify_flags |= ssl.VERIFY_X509_STRICT
+    strict.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN
     return strict
 
 
-if scenario == "plain-ca":
+if scenario in ("plain-ca", "leaf-ca"):
     ssl.create_default_context = strict_context
 connect = socket.create_connection
 
@@ -149,8 +151,10 @@ if scenario in ("unset", "empty"):
     warnings = [line for line in logs if "warning" in line.lower() and "LDAP_HOST" in line]
     assert len(warnings) == 1 and warnings[0] in startup_logs[0], logs
     assert not skipped, logs
-elif scenario in ("healthy", "plain-ca"):
+elif scenario in ("healthy", "plain-ca", "user-error"):
     assert rounds == [success], (rounds, logs)
+    failed = [line for line in logs if line.startswith("provision failed: test-11")]
+    assert len(failed) == (scenario == "user-error"), logs
     assert not skipped, logs
 else:
     expected = [([["11"]] if scenario == "drop" else [], 60 if scenario == "down" else 7)]
@@ -167,6 +171,14 @@ PY
 
 @test "CA 沒有 key usage 欄位時和 Zabbix 一樣接受，照常同步" {
     check_provision plain-ca
+}
+
+@test "CA 檔誤放成伺服器憑證時和 Zabbix 一樣拒絕，不呼叫 user.provision" {
+    check_provision leaf-ca
+}
+
+@test "一位使用者同步失敗時記錄原因，繼續同步下一位" {
+    check_provision user-error
 }
 
 @test "LDAP 連不上時不呼叫 user.provision，預設 60 秒後重試" {
