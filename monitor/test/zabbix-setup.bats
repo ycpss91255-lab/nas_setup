@@ -558,6 +558,16 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
+@test "setup 自己建立的目錄被改成群組過濾條件不合格時，重跑不拒絕並改回設定" {
+    empty_directory 1 '(member=%{ref})'
+    mkdir -p "$SECRETS_DIR/state"
+    echo '{"created":{"userdirectory":["16"]},"before":{},"links":{},"users":{"1":"0"}}' > "$SECRETS_DIR/state/setup.json"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0
+assert '%{user}' in find('userdirectory.update')[-1]['group_filter']"
+}
+
 @test "setup 既有目錄未開啟佈建且無帳號時，群組過濾條件為空字串仍可套用" {
     empty_directory 0 ''
     run_setup
@@ -568,6 +578,14 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
 
 check_inconsistent_lookup() {
     existing_directory
+    if [ "${3:-2}" -gt 2 ]; then
+        FAKE_OBJECTS="$(python3 -c "
+import json, os
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['user'].append(dict(d['user'][1],userid='20',username='second'))
+print(json.dumps(d))")"
+        export FAKE_MEMBERS="${FAKE_MEMBERS/\}/,\"second\":[\"example\"]\}}"
+    fi
     run python3 -c "
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location('fake', '/repo/monitor/test/zabbix-fake.py')
@@ -588,9 +606,9 @@ fake.main()
 " /repo/monitor/zabbix/zabbix-setup.py "$D/out.json"
     [ "$status" -eq 0 ]
     q "calls=calls[d['remove_start']:]
-assert len(find('userdirectory.test'))==2
+assert len(find('userdirectory.test'))==${3:-2}
 assert not find('user.provision')
-assert d['state']['user'][1]==d['applied']['user'][1]
+assert d['state']['user']==d['applied']['user']
 assert d['exit']==1"
     [ -s "$SECRETS_DIR/state/setup.json" ]
 }
@@ -609,6 +627,10 @@ assert d['exit']==1"
 
 @test "setup remove LDAP 兩次預查都查到群組但群組不同時不同步也不停權" {
     check_inconsistent_lookup 2 "usrgrps=[{'usrgrpid':'10'}]"
+}
+
+@test "setup remove 第一個帳號查詢一致、後面的帳號不一致時，一個都不同步" {
+    check_inconsistent_lookup 4 "roleid='2'" 4
 }
 
 @test "setup remove 假伺服器依萬用字元比對還原後的 LDAP 群組" {
