@@ -26,19 +26,25 @@ ssh -o BatchMode=yes "$NAS" '
     "$docker" inspect -f "{{\$n := .Name}}{{range .Mounts}}{{\$n}} {{.Type}} {{.Source}}{{println}}{{end}}" $ids || exit 1
     dirs="$("$docker" inspect -f "{{.Name}} {{index .Config.Labels \"com.docker.compose.project.working_dir\"}}" $ids)" || exit 1
     echo "$dirs" |
-        while read -r name dir; do echo "$name compose $(readlink -f "$dir")"; done
+        while read -r name dir; do
+            path=""
+            if [ -d "$dir" ]; then path="$(readlink -f "$dir")"; fi
+            echo "$name compose $path"
+        done
     echo "== jobs"
     "$hbs/bin/sqlite3" "file:$hbs/cc3_config.db?mode=ro" "select value from jobs"
 ' > "$WORK/nas" </dev/null || { echo "讀不到 NAS 的容器或備份工作" >&2; exit 1; }
 
 python3 - "$WORK/nas" <<'PY'
+from fnmatch import fnmatch
 import json
 import re
 import sys
 
 mounts, _, jobs = open(sys.argv[1]).read().partition("== jobs\n")
 decoder = json.JSONDecoder()
-sources = set()
+sources = []
+warnings = set()
 failed = False
 
 
@@ -48,19 +54,27 @@ def report(message):
     print(message)
 
 
+def warn(message):
+    if message not in warnings:
+        warnings.add(message)
+        print(message)
+
+
 jobs = jobs.strip()
 while jobs:
     job, end = decoder.raw_decode(jobs)
     jobs = jobs[end:].lstrip()
-    if job["job_type"] != "backup":
+    if job["job_type"] != "backup" or "nas-backup" not in (job.get("backup.source") or []):
         continue
     if job["enable"] is not True or not any(x.get("type") == "cron" for x in job["schedule"] or []):
         report(f"備份工作 {job['name']} 停用或沒有排程，不採計它的來源")
         continue
     if job["encrypt.enable"] is not True:
         report(f"備份工作 {job['name']} 沒有開啟加密")
-    sources.update(job["backup.source"])
-if "nas-backup" not in sources:
+    if job.get("filter.hidden") is True:
+        report(f"備份工作 {job['name']} 會略過隱藏檔")
+    sources.append((job["backup.source"], job.get("filter.name.exclude") or []))
+if not sources:
     report("沒有備份 nas-backup")
 
 excluded = ["monitor-data/zabbix/postgres", "syslog"]
@@ -81,7 +95,7 @@ for line in mounts.splitlines():
     if kind == "compose":
         composed.add(name)
     if kind == "volume":
-        print(f"提醒 {label} 使用 Docker volume，不在備份範圍")
+        warn(f"提醒 {label} 使用 Docker volume，不在備份範圍")
         continue
     if kind == "compose" and not path:
         report(f"找不到 {label} 的 compose 資料夾")
@@ -91,13 +105,20 @@ for line in mounts.splitlines():
             report(f"沒有備份 {label}：{path}")
         continue
     folder = re.sub(r"^/share/(?:(?:ZFS|CACHEDEV)\d+_DATA/)?", "", path)
-    if not inside(folder, sources) and not inside(folder, excluded):
+    filters = [patterns for roots, patterns in sources if inside(folder, roots)]
+    if not filters and not inside(folder, excluded):
         report(f"沒有備份 {label}：{path}")
+    for patterns in filters:
+        if any(fnmatch(part, pattern) for part in folder.split("/") for pattern in patterns):
+            warn(f"提醒 {label} 的 {path} 會被篩選條件略過")
 for name in sorted(containers - composed):
     report(f"查不到 {name.lstrip('/')} 的 compose 資料夾")
 if not containers:
     sys.exit("找不到容器")
 if failed:
     sys.exit(1)
-print(f"備份範圍完整，共 {len(containers)} 個容器")
+summary = f"備份範圍完整，共 {len(containers)} 個容器"
+if warnings:
+    summary += f"，另有 {len(warnings)} 個提醒"
+print(summary)
 PY
