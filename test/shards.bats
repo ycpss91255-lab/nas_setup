@@ -143,3 +143,17 @@ PY
         [[ "$output" == *"::error::檔名"*"./x/${name%% *}"* ]]
     done
 }
+
+@test "拆份:每一份裡的測試檔順序和完整執行時相同" {
+    local host
+    for host in cluster github; do
+        plan "$host" '["26.04"]'
+        python3 -I - "$TMP/matrix" "$TMP/files" <<'PY'
+import json, sys
+order = open(sys.argv[2]).read().split()
+for e in json.load(open(sys.argv[1]))["include"]:
+    files = e["files"].split()
+    assert files == sorted(files, key=order.index), (e["shard"], files)
+PY
+    done
+}
