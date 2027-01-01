@@ -2,8 +2,8 @@
 PATH=${SW_PATH:-/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin}
 set -eo pipefail
 
-if [[ ${1-} != run || $# -gt 2 ]]; then
-    echo '用法：sim-watchdog.sh run [設定檔]' >&2
+if [[ ( ${1-} != run && ${1-} != login-test ) || $# -gt 2 ]]; then
+    echo '用法：sim-watchdog.sh {run|login-test} [設定檔]' >&2
     exit 1
 fi
 conf=${2:-$(dirname "$0")/sim-watchdog.conf}
@@ -21,7 +21,12 @@ LOGIN_RETRY_MINUTES=${LOGIN_RETRY_MINUTES:-10}
 SMS_INTERVAL=${SMS_INTERVAL:-600}
 PYTHON3=${PYTHON3:-/usr/local/Python3/bin/python3}
 router_host=${ROUTER_URL#*://}
-router_host=${router_host%%[/:]*}
+if [[ $router_host == \[* ]]; then
+    router_host=${router_host#\[}
+    router_host=${router_host%%\]*}
+else
+    router_host=${router_host%%[/:]*}
+fi
 SECONDS=0
 now=${SW_NOW:-$(date +%s)}
 STATE_DIR=${STATE_DIR:-$INSTALL_DIR/state}
@@ -29,18 +34,6 @@ state=$STATE_DIR/state
 pending=$STATE_DIR/pending-mail
 lock=$STATE_DIR/lock
 cookies=$STATE_DIR/cookies
-mkdir -p "$STATE_DIR"
-if ! mkdir "$lock" 2>/dev/null; then
-    modified=$(stat -c %Y "$lock") || exit 0
-    (( now - modified > 300 )) || exit 0
-    rmdir "$lock" && mkdir "$lock" || exit 0
-fi
-cleanup() {
-    rm -f "$cookies" "$state.new" "$pending.new"
-    rmdir "$lock"
-}
-trap cleanup EXIT
-umask 077
 
 send() {
     local pri=133 sender timer result=0
@@ -81,23 +74,6 @@ record() {
     say notice "$1"
     append_event "$1"
 }
-
-empty=
-for key in ROUTER_URL ROUTER_USER PING_TARGETS SYSLOG_HOST; do
-    if [[ -z ${!key//[[:space:]]/} ]]; then
-        empty=${empty:+$empty, }$key
-    fi
-done
-if [[ -n $empty ]]; then
-    msg="required settings empty: $empty, not running"
-    if [[ -n ${SYSLOG_HOST//[[:space:]]/} ]]; then
-        say notice "$msg"
-    else
-        logger -t sim-watchdog -p local0.notice -- "$msg" || :
-    fi
-    printf '%s\n' "$msg" >&2
-    exit 1
-fi
 
 online() {
     local ip
@@ -335,7 +311,7 @@ check_sms() {
         say notice 'failed to parse SIM router SMS inbox'
         sms_parse_failed=1
     fi
-    api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
+    logout
     if [[ ! -f $seen ]] || ! IFS= read -r marker < "$seen" || [[ $marker != baseline ]]; then
         (( complete )) || return 0
         if printf '%s\n' baseline "$messages" | awk -F '\t' 'NF {print $1}' > "$seen.new" &&
@@ -477,10 +453,56 @@ outage() {
     api 15 "Reboot?sessionkey=$session" -X POST --data '' >/dev/null ||
         say notice 'router reboot request failed or timed out, awaiting recovery'
     record "router reboot requested, attempt $handled"
+    logout
+}
+
+logout() {
     api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
 }
 
+unset password raw encoded
 fingerprint=
+if [[ $1 == login-test ]]; then
+    umask 077
+    test_dir=$(mktemp -d "${TMPDIR:-/tmp}/sim-watchdog.XXXXXX")
+    trap 'rm -rf "$test_dir"' EXIT
+    cookies=$test_dir/cookies
+    load_password || exit 1
+    login || exit $?
+    logout
+    exit 0
+fi
+
+mkdir -p "$STATE_DIR"
+if ! mkdir "$lock" 2>/dev/null; then
+    modified=$(stat -c %Y "$lock") || exit 0
+    (( now - modified > 300 )) || exit 0
+    rmdir "$lock" && mkdir "$lock" || exit 0
+fi
+cleanup() {
+    rm -f "$cookies" "$state.new" "$pending.new"
+    rmdir "$lock"
+}
+trap cleanup EXIT
+umask 077
+
+empty=
+for key in ROUTER_URL ROUTER_USER PING_TARGETS SYSLOG_HOST; do
+    if [[ -z ${!key//[[:space:]]/} ]]; then
+        empty=${empty:+$empty, }$key
+    fi
+done
+if [[ -n $empty ]]; then
+    msg="required settings empty: $empty, not running"
+    if [[ -n ${SYSLOG_HOST//[[:space:]]/} ]]; then
+        say notice "$msg"
+    else
+        logger -t sim-watchdog -p local0.notice -- "$msg" || :
+    fi
+    printf '%s\n' "$msg" >&2
+    exit 1
+fi
+
 login_hash=
 login_fail_count=0
 login_mail=
