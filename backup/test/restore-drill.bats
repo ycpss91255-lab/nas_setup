@@ -8,7 +8,8 @@ setup() {
     local f
     for f in dns/Corefile dns/lab.hosts log-forwarder/.env monitor/zabbix/ldap.conf \
         monitor/zabbix/nodes.yml monitor/zabbix/secrets/a wifi-radius/clients.conf \
-        wifi-radius/secrets/a wifi-radius/certs/server.key welcome-mail/.env; do
+        wifi-radius/secrets/a wifi-radius/certs/server.key welcome-mail/.env \
+        monitor/zabbix-https/.env syslog-watch/.env login-watch/.env; do
         mkdir -p "$TMP/r/Container/$(dirname "$f")"
         printf 'x' > "$TMP/r/Container/$f"
     done
@@ -117,6 +118,15 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     [[ "$output" == *"缺少 log-forwarder/.env"* ]]
     [[ "$output" == *"缺少 wifi-radius/secrets"* ]]
     [[ "$output" == *"缺少 welcome-mail/.env"* ]]
+}
+
+@test "restore-drill:缺少新加入備份的服務時不通過" {
+    rm "$TMP/r/Container/monitor/zabbix-https/.env" "$TMP/r/Container/syslog-watch/.env" "$TMP/r/Container/login-watch/.env"
+    drill --restored "$TMP/r"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"缺少 monitor/zabbix-https/.env"* ]]
+    [[ "$output" == *"缺少 syslog-watch/.env"* ]]
+    [[ "$output" == *"缺少 login-watch/.env"* ]]
 }
 
 @test "restore-drill:密碼資料夾只有空檔時不通過" {
