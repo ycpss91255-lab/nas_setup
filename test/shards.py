@@ -48,6 +48,7 @@ def check(matrix, versions):
     actual = collections.Counter((e["ubuntu"], f) for e in matrix["include"] for f in e["files"].split())
     problems = [f"沒有分到:{v} {f}" for v, f in expected - actual]
     problems += [f"重複或多出來:{v} {f}" for v, f in actual - expected]
+    problems += [f"沒有測試檔的一份:{e['ubuntu']} {e['shard']}" for e in matrix["include"] if not e["files"].split()]
     if not expected:
         problems.append("沒有找到任何測試檔")
     for problem in problems:

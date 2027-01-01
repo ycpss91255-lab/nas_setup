@@ -34,7 +34,7 @@ UBUNTU=22.04 test/run.sh            # 換 Ubuntu 版本
 
 ### 改用 GitHub 主機
 
-- 自動：`probe` 先在 CI 主機試跑一次。約 2 分鐘內沒有成功，就全部改用 GitHub 主機，每個版本 3 份。外部 PR 一律用 GitHub 主機。
+- 自動：`probe` 先在 CI 主機試跑一次。約 2 分鐘內沒有成功，就全部改用 GitHub 主機，每個版本 3 份。外部 PR 一律用 GitHub 主機。外部 PR 可以改掉這個判斷，所以核准它的 CI 前要先看有沒有改 `.github/` 和 `test/`。
 - 手動：在 repo 設定變數 `HARNESS_RUNNER` 為 `github`，再重跑整個 CI。要改回來就刪掉這個變數。
 
 ```bash
