@@ -229,6 +229,25 @@ row="| node-05 | 待補 | 02:00:00:00:00:05 | 192.0.2.25 | NAS 保留 |"
     [ "$(wc -l < "$T/prs")" -eq 2 ]
 }
 
+@test "inventory-pr:開著的移除 PR 不會被當成已經改名" {
+    inv remove box-01
+    run inv rename box-01 server-07
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/prs")" -eq 2 ]
+}
+
+@test "inventory-pr:同一行有其他名稱時，手動說明只叫人刪那個名稱" {
+    sed -i 's/ip.lab.box-01/& other-01.lab.example/' "$T/src/dns/lab.hosts"
+    git -C "$T/src" commit -qam shared
+    git -C "$T/src" push -q "$T/origin.git" HEAD:main
+    run inv remove box-01
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *只刪*box-01*保留* ]]
+    [[ "$output" != *"刪掉 box-01 那一行"* ]]
+}
+
 @test "inventory-pr:一次多台時其中一台衝突，仍列出要補的行" {
     run inv add "${new[@]}" node-01 02:00:00:00:01:01 192.0.2.29
     echo "$output"

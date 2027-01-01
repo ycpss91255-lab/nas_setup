@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" GH_PROMPT_DISABLED=1
 
 usage() {
     cat <<'TXT'
@@ -88,9 +89,9 @@ missing() {
         diff -ur "$WORK/old" "$WORK/new" | grep -E '^(\+\+\+ |[-+][^-+])' | sed "s#^+++ $WORK/new/\([^[:space:]]*\).*#\1:#" >&2 || true
     else
         case "$ACTION" in
-            add)    edit lines - "$TODAY" "${ARGS[@]}" >&2 ;;
+            add)    echo "正本還沒有的才要補:" >&2; edit lines - "$TODAY" "${ARGS[@]}" >&2 ;;
             rename) echo "${FILES[*]}:把 ${ARGS[0]} 改成 ${ARGS[1]}" >&2 ;;
-            remove) echo "${FILES[*]}:刪掉 ${ARGS[0]} 那一行" >&2 ;;
+            remove) echo "${FILES[*]}:只刪 ${ARGS[0]} 的名稱。同一行還有其他名稱時保留那一行" >&2 ;;
         esac
     fi
     exit 3
@@ -108,7 +109,7 @@ extract() {
 [ -n "$REPO" ] || missing "設定檔沒有 INVENTORY_REPO"
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || missing "INVENTORY_REPO 不是 git repo"
 REPO="$(cd "$REPO" && pwd)"
-git -C "$REPO" fetch -q origin 2>/dev/null || missing "私有 repo 連不到遠端"
+timeout 60 git -C "$REPO" fetch -q origin 2>/dev/null || missing "私有 repo 連不到遠端"
 MAIN="$(git -C "$REPO" symbolic-ref -q --short refs/remotes/origin/HEAD || echo origin/main)"
 extract "$MAIN" "$WORK/old" || missing "私有 repo 的主分支缺少 ${FILES[*]} 其中的檔案"
 
@@ -123,11 +124,11 @@ fi
 cp -r "$WORK/old" "$WORK/edit"
 apply "$WORK/edit" || missing "和正本現有的內容衝突"
 mv "$WORK/edit" "$WORK/new"
-if diff -rq "$WORK/old" "$WORK/new" >/dev/null; then log "正本不用改"; exit 0; fi
-[ -z "$(git -C "$REPO" status --porcelain)" ] || missing "私有 repo 有未提交的改動，沒有動它"
+same=0
+if diff -rq "$WORK/old" "$WORK/new" >/dev/null; then same=1; fi
 
 cd "$REPO"
-gh pr list --state open --limit 200 --json headRefName,url \
+timeout 60 gh pr list --state open --limit 200 --json headRefName,url \
     --jq '.[]|select(.headRefName|startswith("inventory/"))|[.headRefName,.url]|@tsv' > "$WORK/prs" || missing "查不到私有 repo 的 PR 清單"
 unchanged() {
     rm -rf "$WORK/pr" "$WORK/pr.new"
@@ -138,8 +139,15 @@ unchanged() {
 }
 while IFS=$'\t' read -r b url; do
     base="$(git merge-base "$MAIN" "origin/$b")" || continue
-    if unchanged "origin/$b" && ! unchanged "$base"; then log "更新正本的 PR 已經開著:$url"; exit 0; fi
+    now=0; unchanged "origin/$b" || now=$?
+    before=0; unchanged "$base" || before=$?
+    if [ "$same" = 1 ] && [ "$now" -ne 0 ] && [ "$before" -eq 0 ]; then
+        missing "開著的 PR 和這次相反，合併後正本會錯，請先處理它:$url"
+    fi
+    if [ "$same" = 0 ] && [ "$now" -eq 0 ] && [ "$before" -ne 0 ]; then log "更新正本的 PR 已經開著:$url"; exit 0; fi
 done < "$WORK/prs"
+if [ "$same" = 1 ]; then log "正本不用改"; exit 0; fi
+[ -z "$(git status --porcelain)" ] || missing "私有 repo 有未提交的改動，沒有動它"
 
 what=(); step=1; note=""
 [ "$ACTION" != add ] || step=3
@@ -154,9 +162,9 @@ printf 'NAS 的設定已經改好，這個 PR 更新正本。%s\n\n由 nas_setup
 git worktree add -q --detach "$WORK/tree" "$MAIN" || missing "不能建立暫時的 worktree"
 cp -r "$WORK/new/." "$WORK/tree/"
 git -C "$WORK/tree" commit -qam "$title" || missing "提交失敗"
-git -C "$WORK/tree" push -q origin "HEAD:refs/heads/$branch" || missing "推送失敗"
-if ! url="$(cd "$WORK/tree" && gh pr create --head "$branch" --base "${MAIN#origin/}" --title "$title" --body-file "$WORK/body")"; then
-    git push -q origin --delete "$branch" || echo "警告:遠端分支 $branch 沒有刪掉" >&2
+timeout 60 git -C "$WORK/tree" push -q origin "HEAD:refs/heads/$branch" || missing "推送失敗"
+if ! url="$(cd "$WORK/tree" && timeout 60 gh pr create --head "$branch" --base "${MAIN#origin/}" --title "$title" --body-file "$WORK/body")"; then
+    timeout 60 git push -q origin --delete "$branch" || echo "警告:遠端分支 $branch 沒有刪掉" >&2
     missing "開 PR 失敗"
 fi
 log "已開 PR 更新正本:$url"

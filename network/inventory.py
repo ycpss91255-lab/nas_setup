@@ -100,6 +100,8 @@ def rename(root, old, new, pairs):
         if have & set(pairs) or old in listed:
             stop("正本同時有 %s 和 %s" % (old, new))
         return
+    if not have & set(pairs) and old not in listed:
+        stop("正本找不到 %s" % old)
     for a, b in pairs.items():
         text = re.sub(r"(?m)^([^#\n]*\s)%s(?!\S)" % re.escape(a), lambda m, b=b: m.group(1) + b, text)
     save(root, DNS, text)
