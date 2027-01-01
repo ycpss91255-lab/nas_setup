@@ -10,6 +10,8 @@ CLEAN=/usr/local/bin/docker-clean
 
 setup() {
     common_setup
+    unset LC_ALL LC_MESSAGES LANGUAGE
+    export LANG=zh_TW.UTF-8
     getent group docker >/dev/null || groupadd docker
     for u in dcu1:4101 dcu2:4102; do
         id "${u%:*}" >/dev/null 2>&1 || useradd -M -u "${u#*:}" -s /bin/bash "${u%:*}"
@@ -264,4 +266,57 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
     run s remote --host node
     [ "$status" -ne 0 ]
     ! grep -q 'sudo bash' "$T/calls" || false
+}
+
+no_zh() { ! LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$1" || false; }
+
+@test "docker-clean:系統語言是 zh 開頭用中文，其他用英文，--lang 優先" {
+    chk() { local want="$1"; shift; run env -u LANG "$@" --help; [ "$status" -eq 0 ]; [[ "${lines[0]}" == "$want"* ]] || { echo "$* -> ${lines[0]}"; return 1; }; }
+    for l in zh_TW.UTF-8 zh_CN.UTF-8 zh_HK zh ZH_TW; do chk 用法 LANG="$l" bash "$C"; done
+    for l in en_US.UTF-8 ja_JP.UTF-8 C C.UTF-8 POSIX '' xx; do chk Usage LANG="$l" bash "$C"; done
+    chk Usage bash "$C"
+    chk Usage LANG=zh_TW.UTF-8 LC_ALL=en_US.UTF-8 bash "$C"
+    chk 用法 LANG=en_US.UTF-8 LC_MESSAGES=zh_TW.UTF-8 bash "$C"
+    chk 用法 LANG=en_US.UTF-8 LANGUAGE=zh_TW:en bash "$C"
+    chk Usage LANG=C LANGUAGE=zh_TW bash "$C"
+    chk Usage LANG=zh_TW.UTF-8 bash "$C" --lang en
+    chk 用法 LANG=C bash "$C" --lang zh
+    for a in '' fr; do
+        run bash "$C" --lang $a
+        [ "$status" -ne 0 ]
+        [[ "$output" == *--lang* ]]
+    done
+}
+
+@test "docker-clean:英文畫面沒有中文，兩種語言都輸入 y 確認，執行的指令相同" {
+    clean_setup
+    clean_as dcu1 y LANG=zh_TW.UTF-8
+    cp "$T/docker-calls" "$T/zh-calls"; : > "$T/docker-calls"
+    clean_as dcu1 y LANG=en_US.UTF-8
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Build cache"*3GB*sha256:old*"Deleted 1 "* ]]
+    no_zh "$output"
+    diff "$T/zh-calls" "$T/docker-calls"
+    : > "$T/prunefail"; : > "$T/rmfail"
+    clean_as dcu1 y LANG=C; no_zh "$output"; [[ "$output" == *Warning*Warning* ]]
+    clean_as dcu1 n LANG=C; no_zh "$output"; [[ "$output" == *"Nothing was deleted"* ]]
+    : > "$T/gone"; clean_as dcu1 y LANG=C; no_zh "$output"; [[ "$output" == *Error* ]]
+    rm "$T/gone"; printf 'Build Cache\t0B\n' > "$T/df"; : > "$T/images"
+    clean_as dcu1 y LANG=C; no_zh "$output"
+    echo '[]' > "$T/security"; clean_as dcu1 y LANG=C; no_zh "$output"
+    clean_as dcu2 y LANG=C; no_zh "$output"
+    run env LANG=C docker-clean; no_zh "$output"
+}
+
+@test "docker-clean:英文的安裝、狀態、移除沒有中文" {
+    homes
+    export LANG=C
+    for a in install status; do run bash "$C" $a; [ "$status" -eq 0 ]; no_zh "$output"; done
+    as dcu1 bash "$C" install; no_zh "$output"
+    echo '# old' >> "$CLEAN"
+    as dcu1 docker-clean status; no_zh "$output"; [[ "$output" == *"$CLEAN install"* ]]
+    chmod 777 "$CLEAN"; run "$CLEAN" install; [ "$status" -ne 0 ]; no_zh "$output"
+    for a in remove remove status; do run bash "$C" $a; [ "$status" -eq 0 ]; no_zh "$output"; done
+    printf '#!/bin/sh\n' > "$CLEAN"
+    for a in install remove status; do run bash "$C" $a; no_zh "$output"; done
 }
