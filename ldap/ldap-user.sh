@@ -31,8 +31,8 @@ usage() {
   --everyone-group NAME 所有帳號都在的主要群組，預設 Domain Users
   --backup-dir DIR      del 的備份位置，預設 ~/.local/share/nas_setup/ldap-backup
   --home-ssh HOST       建家目錄時 SSH 到 NAS 用的名稱，預設同 --nas
-  --bind-user NAME      查詢用的 LDAP 帳號,預設 ldap-reader。add 這個帳號時只放主要群組、
-                        不建家目錄、不能加群組，已經存在就不動;del 不能刪它
+  --bind-user NAME      查詢用的 LDAP 帳號，沒有預設值，由參數或站點設定檔的 SCAN_USER 指定。
+                        add 這個帳號時只放主要群組、不建家目錄、不能加群組，已經存在就不動;del 不能刪它
   --bind-pw-file FILE   查詢帳號的密碼檔(600);沒給就由家目錄步驟詢問
   --no-home             add 之後不建立 NAS 家目錄
   --port PORT           LDAPS 埠，預設 636
@@ -52,7 +52,7 @@ log()  { echo "==> $*"; }
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ACTION=""; NAS=""; DOMAIN=""; GROUP=""; USERS=(); GROUPS_ARG=(); ADMIN_DN=""; PW_FILE=""; UPW_FILE=""
 EVERYONE="Domain Users"; BACKUP_DIR="${HOME}/.local/share/nas_setup/ldap-backup"
-HOME_SSH=""; BIND_USER="ldap-reader"; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
+HOME_SSH=""; BIND_USER=""; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
 PORT=636; TLS=allow; DRY=0; YES=0; WORK=""
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
@@ -61,6 +61,8 @@ trap cleanup EXIT
 valid_user()  { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 valid_group() { [[ "$1" =~ ^[A-Za-z0-9_]([A-Za-z0-9._\ -]*[A-Za-z0-9._-])?$ ]]; }
 split_add() { local -n _arr="$1"; local _x; IFS=, read -ra _x <<< "$2"; _arr+=("${_x[@]}"); }
+
+conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r'; }
 
 parse() {
     while [ $# -gt 0 ]; do
@@ -110,7 +112,12 @@ parse() {
     [ -n "$ADMIN_DN" ] || ADMIN_DN="cn=admin,${BASE}"
     [ -n "$HOME_SSH" ] || HOME_SSH="$NAS"
     valid_group "$EVERYONE" || die "--everyone-group 不合法:$EVERYONE"
-    valid_user "$BIND_USER" || die "--bind-user 不合法:$BIND_USER"
+    local CONFIG="$SELF_DIR/../onboard/onboard.conf"
+    if [ -z "$BIND_USER" ] && [ -f "$CONFIG" ]; then
+        [ -r "$CONFIG" ] || die "讀不到設定檔 $CONFIG"
+        BIND_USER="$(conf_get SCAN_USER)"
+    fi
+    [ -z "$BIND_USER" ] || valid_user "$BIND_USER" || die "--bind-user 或 SCAN_USER 不合法:$BIND_USER"
     if [ "$ACTION" = add ] || [ "$ACTION" = del ]; then
         local r; for r in root admin administrator guest nobody; do
             [ "${USERS[0],,}" != "${r,,}" ] || die "${USERS[0]} 是保留名稱，不能用 ${ACTION}"
@@ -308,7 +315,8 @@ run_home() {
     if grep -q -- '--entry' <<< "$help"; then
         args+=(--entry "${u}:${uidn}:${gid}")
     elif grep -q -- '--bind-user' <<< "$help"; then
-        args+=(--user "$u" --bind-user "$BIND_USER")
+        args+=(--user "$u")
+        [ -z "$BIND_USER" ] || args+=(--bind-user "$BIND_USER")
         [ -z "$BIND_PW_FILE" ] || args+=(--bind-pw-file "$BIND_PW_FILE")
     else
         args+=(--user "$u")
