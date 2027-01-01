@@ -74,13 +74,21 @@ while [ $# -gt 0 ]; do
         *) name="$1"; shift ;;
     esac
 done
-if [ -n "$rev" ]; then
+if [ -z "$rev" ] && [ -f "$T/nodig-alias" ] && [[ "$name" == ip.lab.* ]]; then
+    out=""
+elif [ -z "$rev" ] && [ -f "$T/dig-extra" ] && [[ "$name" == ip.lab.* ]]; then
+    out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts"; echo 192.0.2.251)"
+elif [ -n "$rev" ]; then
     out="$(awk -v ip="$rev" '$1==ip{for(i=2;i<=NF;i++) if($i !~ /^#/) print $i"."}' "$T/nas/lab.hosts")"
 else
     out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts")"
 fi
 if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
+elif [ -f "$T/dig-late" ] && [[ "$name" == ip.lab.* ]]; then
+    printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1\n%s. 60 IN A 192.0.2.251\n' "$name"
+elif [ -f "$T/dig-servfail" ] && [[ "$name" == ip.lab.* ]]; then
+    echo ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1"
 elif [ -n "$out" ]; then
     echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
 else
@@ -114,8 +122,8 @@ EOF
 #!/bin/bash
 [ "$1" = hosts ] || exit 2
 [ -f "$T/nogetent" ] && exit 2
-src="$T/home/hosts.d/02-lab.hosts"
-if [ -f "$T/etc-hosts" ]; then src="$T/etc-hosts"; fi
+[ -f "$T/getent-wrong" ] && { echo "192.0.2.250 $2"; exit 0; }
+src="$T/nas/lab.hosts"
 awk -v n="$2" '{for(i=2;i<=NF;i++) if($i==n){print $1" "n; found=1}} END{exit found?0:2}' "$src"
 EOF
     cat > "$T/bin/ps" <<'EOF'
@@ -179,10 +187,10 @@ fixed-address 192.0.2.45;
 EOF
     cat > "$T/nas/lab.hosts" <<'EOF'
 192.0.2.1      gw.lab.example          jump.lab.example
-192.0.2.2      nas.lab.example
-192.0.2.21     node-01.lab.example
-192.0.2.22     node-02.lab.example
-192.0.2.45     box-01.lab.example
+192.0.2.2      nas.lab.example  ip.lab.nas
+192.0.2.21     node-01.lab.example  ip.lab.node-01
+192.0.2.22     node-02.lab.example  ip.lab.node-02
+192.0.2.45     box-01.lab.example  ip.lab.box-01
 192.0.2.250    router.lab.example
 EOF
     chmod 644 "$T/nas/lab.hosts"
@@ -292,9 +300,10 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     grep -qx 'combo POST eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
     ! grep -q 'combo-unexpected' "$T/log/qts" || false
     grep -qx 'logout' "$T/log/qts"
-    [ "$(sed -n 6p "$T/nas/lab.hosts")" = "192.0.2.47     box-02.lab.example" ]
+    [ "$(sed -n 6p "$T/nas/lab.hosts")" = "192.0.2.47     box-02.lab.example  ip.lab.box-02" ]
     [ "$(stat -c %a "$T/nas/lab.hosts")" = 644 ]
-    [ "$(tail -n1 "$T/home/hosts.d/02-lab.hosts")" = "$(printf '192.0.2.47\tip.lab.box-02')" ]
+    ! grep -q "$(printf '\t')" "$T/nas/lab.hosts" || false
+    ! grep -q box-02 "$T/home/hosts.d/02-lab.hosts" || false
     grep -A1 -x 'Host lab.box-01' "$T/home/.ssh/config.d/02-lab.conf" | grep -qx 'Host lab.box-02'
     grep -A1 -x 'Host box-02' "$T/home/.ssh/config.d/02-lab.conf" | grep -qx '    HostKeyAlias ip.lab.box-02'
     grep -qx 'Host node-0? box-01 box-02' "$T/home/.ssh/config.d/02-lab.conf"
@@ -397,15 +406,13 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     [ "$(snapshot)" = "$before" ]
 }
 
-@test "add-host:DHCP 已經有，只補 DNS、hosts、ssh,沿用原本的 IP" {
+@test "add-host:DHCP 已經有，只補 DNS、ssh,沿用原本的 IP" {
     sed -i 's/^192.0.2.45 .*$//' "$T/nas/lab.hosts"
-    sed -i '/box-01$/d' "$T/home/hosts.d/02-lab.hosts"
     run ah add box-01 02:00:00:00:01:45
     echo "$output"
     [ "$status" -eq 0 ]
     ! grep -q '^combo' "$T/log/qts" 2>/dev/null || false
-    grep -q '^192.0.2.45 .*box-01.lab.example$' "$T/nas/lab.hosts"
-    grep -q 'ip.lab.box-01$' "$T/home/hosts.d/02-lab.hosts"
+    grep -qx '192.0.2.45     box-01.lab.example  ip.lab.box-01' "$T/nas/lab.hosts"
 }
 
 @test "add-host:dhcpd 設定檢查沒過就不送出" {
@@ -543,14 +550,14 @@ PY
     [[ "$output" == *"host 區塊"* ]]
 }
 
-@test "add-host:四個地方都寫了但驗證沒過，重跑也要報錯" {
+@test "add-host:這台電腦還查不到 <前綴>.<名稱> 時只警告 DNS 快取,不算失敗" {
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -eq 0 ]
     touch "$T/nogetent"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"getent"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告"*"ip.lab.box-02"*"快取"* ]]
 }
 
 @test "add-host:remove 拒絕移除 NAS、閘道這類基礎設施" {
@@ -634,8 +641,8 @@ PY
     grep -qx 'Host node-0? box-02' "$T/home/.ssh/config.d/02-lab.conf"
 }
 
-@test "add-host:沿用 hosts 裡的 IP 時，那個 IP 有別的裝置在用就停" {
-    printf '192.0.2.60\tip.lab.box-03\n' >> "$T/home/hosts.d/02-lab.hosts"
+@test "add-host:沿用 NAS DNS 裡 <前綴>.<名稱> 的 IP 時，那個 IP 有別的裝置在用就停" {
+    printf '192.0.2.60     ip.lab.box-03\n' >> "$T/nas/lab.hosts"
     printf '192.0.2.60\n' > "$T/up"
     before="$(snapshot)"
     run ah add box-03 02:00:00:00:00:03
@@ -824,8 +831,7 @@ ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
     [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
     grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
     grep -q '#dev_name "new-01"' "$T/nas/dhcpd_eth0.conf"
-    grep -q '^192.0.2.47 *new-01.lab.example' "$T/nas/lab.hosts"
-    grep -q 'ip.lab.new-01' "$T/home/hosts.d/02-lab.hosts"
+    grep -qx '192.0.2.47     new-01.lab.example  ip.lab.new-01' "$T/nas/lab.hosts"
     [ -z "$(ls -A "$T/helper/requests")" ]
 }
 
@@ -988,23 +994,14 @@ withlist() {
     ! grep -q new-01 "$T/nas/lab.hosts" || false
 }
 
-@test "add-host:等小幫手期間這台電腦的 hosts 被改了就不覆蓋" {
-    helper_mode
-    printf 'printf "192.0.2.98\\tip.lab.other\\n" >> "$T/home/hosts.d/02-lab.hosts"\n' > "$T/qs-hook"
-    run ahh add new-01 02:00:00:00:02:01
-    echo "$output"
-    [ "$status" -ne 0 ]
-    grep -q ip.lab.other "$T/home/hosts.d/02-lab.hosts"
-}
-
 @test "add-host:本機設定檔是符號連結時寫到真正的檔案，連結保留" {
-    mv "$T/home/hosts.d/02-lab.hosts" "$T/home/real.hosts"
-    ln -s "$T/home/real.hosts" "$T/home/hosts.d/02-lab.hosts"
+    mv "$T/home/.ssh/config.d/02-lab.conf" "$T/home/real.conf"
+    ln -s "$T/home/real.conf" "$T/home/.ssh/config.d/02-lab.conf"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
-    [ -L "$T/home/hosts.d/02-lab.hosts" ]
-    grep -q ip.lab.box-02 "$T/home/real.hosts"
+    [ -L "$T/home/.ssh/config.d/02-lab.conf" ]
+    grep -qx 'Host lab.box-02' "$T/home/real.conf"
 }
 
 @test "add-host:NAS DNS 的暫存檔名稱固定時被搶先放了符號連結也不會寫到別處" {
@@ -1128,20 +1125,6 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"可能還在"* ]]
     [[ "$output" != *"改用讀回"* ]]
-}
-
-@test "add-host:同步 /etc/hosts 的服務漏掉第一次變更時，重新觸發後驗證通過" {
-    cp "$T/home/hosts.d/02-lab.hosts" "$T/etc-hosts"
-    cat > "$T/bin/touch" <<'EOF'
-#!/bin/bash
-/usr/bin/touch "$@" || exit 1
-if [ "$*" = "-c -- $T/home/hosts.d/02-lab.hosts" ]; then cp "$3" "$T/etc-hosts"; fi
-EOF
-    chmod 755 "$T/bin/touch"
-    run ah add box-02 02:00:00:00:00:01
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"hosts 已確認:ip.lab.box-02 -> 192.0.2.47"* ]]
 }
 
 @test "add-host:共用 Host 行沒有金鑰、也沒有 Match 規則時，寫入前停下" {
@@ -1316,4 +1299,98 @@ EOF
     [ "$(cat "$T/poll-count")" -eq 6 ]
     [[ "$output" == *"再等它回報結果"* ]]
     [[ "$output" == *"DHCP 小幫手:add box-02"*"完成"* ]]
+}
+
+@test "add-host:設定檔沒有 HOSTS_FILE、這台電腦也沒有 hosts 檔時照常新增，不建立 hosts 檔" {
+    sed -i '/^HOSTS_FILE=/d' "$T/add-host.conf"
+    rm -f "$T/home/hosts.d/02-lab.hosts"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '192.0.2.47     box-02.lab.example  ip.lab.box-02' "$T/nas/lab.hosts"
+    [ ! -e "$T/home/hosts.d/02-lab.hosts" ]
+    [[ "$output" != *"02-lab.hosts"* ]]
+}
+
+@test "add-host:設定檔還有 HOSTS_FILE 時也不寫那個檔案" {
+    before="$(sha256sum < "$T/home/hosts.d/02-lab.hosts")"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(sha256sum < "$T/home/hosts.d/02-lab.hosts")" = "$before" ]
+    [[ "$output" != *"02-lab.hosts"* ]]
+}
+
+@test "add-host:NAS DNS 已有這台的名稱但缺 <前綴>.<名稱> 時，補在同一行" {
+    sed -i 's/^192.0.2.45 .*$/192.0.2.45     box-01.lab.example/' "$T/nas/lab.hosts"
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '192.0.2.45     box-01.lab.example  ip.lab.box-01' "$T/nas/lab.hosts"
+    [ "$(grep -c '^192.0.2.45 ' "$T/nas/lab.hosts")" -eq 1 ]
+}
+
+@test "add-host:remove 拿掉名稱和 <前綴>.<名稱> 的那一行;那一行還有別的名稱時停下" {
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q box-01 "$T/nas/lab.hosts" || false
+    sed -i 's/^192.0.2.21 .*$/192.0.2.21     node-01.lab.example  ip.lab.node-01  extra.lab.example/' "$T/nas/lab.hosts"
+    before="$(snapshot)"
+    run ah remove node-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:NAS DNS 還回查不到 <前綴>.<名稱>(快取)、但 lab.hosts 已有這一筆時只警告" {
+    touch "$T/nodig-alias"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告"*"ip.lab.box-02"*"快取"* ]]
+    grep -q 'box-02.lab.example  ip.lab.box-02' "$T/nas/lab.hosts"
+}
+
+@test "add-host:這台電腦查到別的 IP 時算失敗,不當成快取" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    touch "$T/getent-wrong"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"192.0.2.250"* ]]
+}
+
+@test "add-host:補 <前綴>.<名稱> 時原本用 tab 分隔的那一行改成空白" {
+    sed -i 's/^192.0.2.45 .*$/192.0.2.45\tbox-01.lab.example/' "$T/nas/lab.hosts"
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '192.0.2.45     box-01.lab.example  ip.lab.box-01' "$T/nas/lab.hosts"
+}
+
+@test "add-host:NAS DNS 對 <前綴>.<名稱> 回了多個 IP 時算失敗" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    touch "$T/dig-extra"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"192.0.2.251"* ]]
+}
+
+@test "add-host:NAS DNS 查 <前綴>.<名稱> 回 SERVFAIL 時算失敗,不當成快取" {
+    touch "$T/nodig-alias" "$T/dig-servfail"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ip.lab.box-02"* ]]
+}
+
+@test "add-host:最後再查一次 <前綴>.<名稱> 有答案時不當成快取" {
+    touch "$T/nodig-alias" "$T/dig-late"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
 }

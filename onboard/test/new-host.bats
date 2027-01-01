@@ -495,3 +495,12 @@ L
     [ "$status" -eq 0 ]
     grep -qx 'docker remove' <<< "$output"
 }
+
+@test "new-host:還查不到 <前綴>.<名稱>(DNS 快取)時,改用 <名稱>.<網域> 找保留 IP" {
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n' > "$T/hosts"
+    run two
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    grep -q -- '--ip 192.0.2.45 --ip 192.0.2.46' "$T/log/steps"
+}
