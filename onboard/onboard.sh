@@ -80,7 +80,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
 REBOOT_MODE=manual; REBOOT_WAIT=600; REBOOTED=0
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; PORTS=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""; KEYOK=0; HK_OPTS=(); SECRETS_STDIN=0; SIN=""
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; PORTS=""; CONFIRM_LATER=0; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""; KEYOK=0; HK_OPTS=(); SECRETS_STDIN=0; SIN=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 SESSION_USER=""; SESSION_PW=""; SESSION_PUBKEY=""
 declare -A C=()
@@ -95,7 +95,7 @@ parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --rebooted|--bind-pw-file|--one-session|--in-unit|--hostkey-fp|--login-pw-file|--admin-pw-file|--session-pw-file|--admin-key-checked|--secrets-stdin) ;;
-            --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
+            --*) UNIT_ARGS+=("$1"); case "$1" in --confirm-later|--no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
         esac
         case "$1" in
             --config)        CONFIG="${2:?}"; shift 2 ;;
@@ -118,6 +118,7 @@ parse() {
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
             --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
+            --confirm-later) CONFIRM_LATER=1; shift ;;
             --port-policy)   PORTS="${2:?}"; shift 2 ;;
             --stage)         STAGE="${2:?}"; shift 2 ;;
             --no-nfs-allow)  NO_NFS=1; shift ;;
@@ -216,16 +217,21 @@ home_path() { local p="$1"; [[ "$p" != \~/* ]] || p="$HOME/${p#\~/}"; printf '%s
 
 port_dir() { if [ -n "$PORTS" ]; then printf '%s' "$PORTS"; else home_path "$(cfg PORT_POLICY)"; fi; }
 
+port_class() {
+    [ -r "$1" ] || return 0
+    sed -n 's/^CLASS=//p' "$1" | tail -n1
+}
+
 port_used() {
     [ -n "$(cfg PORT_POLICY)" ] && [[ "$(skip_set)" != *",portpolicy,"* ]] || return 1
-    [ "$CLASS" != field ] || grep -qsx 'CLASS=field' "$(port_dir)/$NAME.conf"
+    [ "$CLASS" != field ] || [ "$(port_class "$(port_dir)/$NAME.conf")" = field ]
 }
 
 port_enforced() {
     local d host class
     port_used || return 1
     d="$(port_dir)"; host="$d/$NAME.conf"
-    class="$(sed -n 's/^CLASS=//p' "$host" | tail -n1)"
+    class="$(port_class "$host")"
     [ "$(sed -n 's/^ENFORCE=//p' "$d/default.conf" ${class:+"$d/class-$class.conf"} "$host" | tail -n1)" != no ]
 }
 
@@ -255,6 +261,7 @@ skip_set() {
 selected_steps() {
     local skip s started=0
     skip="$(skip_set)"
+    port_used || skip+="portpolicy,"
     [ -n "$FROM" ] || started=1
     for s in "${STEPS[@]}"; do
         [ "$s" = "$FROM" ] && started=1
@@ -610,6 +617,10 @@ wait_for_apt() {
     done
 }
 
+require_port_confirmation() {
+    [ ! -d /run/lab-ports ] || die "port 限制還沒確認。開新的 SSH 連線執行 sudo bash /run/lab-ports/lab-ports confirm，再加 --from reboot 接著做"
+}
+
 here_main() {
     local ADMIN_HASH=""
     export -n ADMIN_HASH
@@ -655,9 +666,7 @@ here_main() {
         fi
         rc=0
         if [ "$s" = hostaudit ] && port_enforced; then install -d -m 0755 /etc/nftables.d; fi
-        if [ "$s" = reboot ] && port_used && [ -d /run/lab-ports ]; then
-            die "port 限制還沒確認,重開機會消失。開新的 SSH 連線執行 sudo bash /run/lab-ports/lab-ports confirm,再加 --from reboot 接著做"
-        fi
+        if [ "$s" = reboot ] && port_used; then require_port_confirmation; fi
         if [ "$s" = reboot ] && [ "$REBOOTED" -eq 1 ]; then
             bash "$ROOT/onboard/reboot.sh" check || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
             continue
@@ -700,6 +709,7 @@ here_main() {
             exit 2
         fi
         [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
+        if [ "$s" = portpolicy ] && [ "$CONFIRM_LATER" -eq 0 ]; then require_port_confirmation; fi
         if [ "$s" = admin ] && [ -n "$ADMIN_PW" ] && { [ "$(dirname "$ADMIN_PW")" = "${SIN:-/nonexistent}" ] || [[ "$(dirname "$ADMIN_PW")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; }; then rm -f "$ADMIN_PW"; fi
         [ "$IN_UNIT" -eq 0 ] || share_log
     done
@@ -858,8 +868,12 @@ SH
     fi
     if [ -n "$(ldap_ca_file)" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/ldap-ca.pem" < "$(ldap_ca_file)"; args+=(--ldap-ca "$rd/ldap-ca.pem"); fi
     if port_used; then
-        tar -cf - -C "$(port_dir)" . | ssh "${SSH_OPTS[@]}" "$target" "mkdir $rd/ports && tar -xf - -C $rd/ports" || die "複製 port 限制的設定失敗"
+        local port_dir_path port_class_name
+        port_dir_path="$(port_dir)"
+        port_class_name="$(port_class "$port_dir_path/$NAME.conf")"
+        tar -cf - -C "$port_dir_path" default.conf ${port_class_name:+"class-$port_class_name.conf"} "$NAME.conf" | ssh "${SSH_OPTS[@]}" "$target" "mkdir $rd/ports && tar -xf - -C $rd/ports" || die "複製 port 限制的設定失敗"
         args+=(--port-policy "$rd/ports")
+        [ "$until" != portpolicy ] || args+=(--confirm-later)
     fi
     local sadm=0 nas_hash=0
     if [ -n "${C[ADMIN_PW_NAS]:-}" ] && [ -z "$ADMIN_PW" ] && [ -n "$LOGIN_PW" ] && phase_has admin "$from" "$until"; then
@@ -925,7 +939,11 @@ SH
 
 confirm_ports() {
     local target="$1" o=("${HK_OPTS[@]}" -o ControlPath=none -o ConnectTimeout=10) state spw rc=0
-    local cmd="bash /run/lab-ports/lab-ports confirm"
+    local confirm_cmd="bash /run/lab-ports/lab-ports confirm"
+    if [ -z "$RENEW_TO" ]; then
+        [ -z "$CONNECT_IP" ] || o+=(-o "HostName=$CONNECT_IP")
+        [ -z "$KEY_ALIAS" ] || o+=(-o "HostKeyAlias=$KEY_ALIAS")
+    fi
     [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
     [ -z "$SESSION_USER" ] || o+=(-o PreferredAuthentications=publickey)
     state="$(ssh "${o[@]}" -o BatchMode=yes "$target" 'if [ -e /etc/lab-ports.off ]; then echo off; elif [ -e /run/lab-ports/rules.nft ]; then echo pending; else echo none; fi' </dev/null)" \
@@ -939,9 +957,9 @@ confirm_ports() {
     log "【portpolicy】用新的 SSH 連線確認 port 限制"
     spw="$(sudo_file "${target%@*}")"
     if [ -n "$spw" ]; then
-        ssh -T "${o[@]}" -o BatchMode=yes "$target" "IFS= read -r p; printf '%s\\n' \"\$p\" | sudo -S -p '' -v; r=\$?; p=; [ \$r -eq 0 ] && sudo $cmd" < <(printf '%s\n' "$(head -n1 "$spw")") || rc=$?
+        ssh -T "${o[@]}" -o BatchMode=yes "$target" "IFS= read -r p; printf '%s\\n' \"\$p\" | sudo -S -p '' -v; r=\$?; p=; [ \$r -eq 0 ] && sudo $confirm_cmd" < <(printf '%s\n' "$(head -n1 "$spw")") || rc=$?
     else
-        ssh -t "${o[@]}" "$target" "sudo $cmd" || rc=$?
+        ssh -t "${o[@]}" "$target" "sudo $confirm_cmd" || rc=$?
     fi
     [ "$rc" -eq 0 ] || die "port 限制沒有確認,會自動退回。修好後加 --from portpolicy 接著做"
 }
@@ -1238,7 +1256,9 @@ client_checks() {
 
 info_main() {
     load_config
-    echo "steps ${STEPS[*]}"
+    local steps="${STEPS[*]}"
+    [ -n "$(cfg PORT_POLICY)" ] || steps="${steps/ portpolicy/}"
+    echo "steps $steps"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
     if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then

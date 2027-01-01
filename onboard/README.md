@@ -607,16 +607,16 @@ sudo bash onboard/server-mode.sh remove
 
 `portpolicy` 預設不啟用。要啟用時，在設定檔把 `PORT_POLICY` 設成設定資料夾，內容見 [port-policy](../port-policy/README.md#設定檔)。
 
-- 這台的 `<主機>.conf` 一定要先建好，檔名和 `--name` 相同。沒有就在連線前停下，避免漏開監控等系統 port。
+- 這台的 `<主機>.conf` 一定要先建好，檔名和 `--name` 相同。`onboard.sh` 會在連線前檢查。從頭執行 `new-host.sh` 時，會先更新 DHCP 保留設定與 NFS 允許名單，才發現缺少主機設定檔。
 - 套用後，從管理用電腦開新的 SSH 連線確認，才繼續往下或重開機。沒有用密碼檔時，這裡會再問一次 sudo 密碼。
 - 沒在時限內確認會自動退回，上線也會停下。修好後加 `--from portpolicy` 接著做。
-- 在主機上用 `here` 時不會自動確認，會停在 `reboot` 前。另開 SSH 連線執行下面的指令，再加 `--from reboot` 接著做：
+- 在主機上用 `here` 時不會自動確認，若仍待確認，套用後就會停下，即使跳過重開機也一樣。另開 SSH 連線執行下面的指令，再加 `--from reboot` 接著做：
 
 ```bash
 sudo bash /run/lab-ports/lab-ports confirm
 ```
 
-- `field` 類別不套用。`<主機>.conf` 有 `CLASS=field` 時照 `ENFORCE` 處理：`no` 會移除已經套用的限制，`yes` 會套用。
+- `field` 類別不套用。`<主機>.conf` 最後一個 `CLASS` 是 `field` 時照 `ENFORCE` 處理：`no` 會移除已經套用的限制，`yes` 會套用。
 - 不要套用的類別，在 `CLASS_<類別>_SKIP` 加上 `portpolicy`。已經套用的不會移除。
 - 主機上執行過 `lab-ports off` 時維持關閉。
 
