@@ -1306,3 +1306,25 @@ slept() { if [ -e "$T/slept" ]; then wc -l < "$T/slept"; else echo 0; fi; }
     [ "$status" -eq 0 ]
     [ -e "$T/active" ]
 }
+
+@test "rootless:linger-boot logind 已有這個使用者時，改由 systemd 重新啟動 failed 的服務(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlu5
+    stub loginctl ':'
+    stub systemctl 'case "$*" in "is-active --quiet user@"*) [ -e "$T/active" ] ;; *start*user@1000005.service) touch "$T/active" ;; esac'
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ -e "$T/active" ]
+    [ "$(slept)" -eq 1 ]
+}
+
+@test "rootless:linger-boot sssd 沒起來時不計次數，超過 5 次後恢復仍會補啟動(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlu5
+    stub loginctl ':'
+    stub systemctl 'up() { [ -e "$T/slept" ] && [ "$(wc -l < "$T/slept")" -ge 8 ]; }
+case "$*" in "is-active --quiet user@"*) [ -e "$T/active" ] ;; "is-active --quiet sssd"*) up ;; *start*user@1000005.service) ! up || touch "$T/active" ;; esac'
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ -e "$T/active" ]
+}
