@@ -1064,6 +1064,58 @@ check_bind_unchanged() {
     [ ! -e "$R" ]
 }
 
+@test "restore 只還原主要群組時先列出受影響的容器掛載，明確同意才還原" {
+    local user home
+    user="$(id -nu 1000)"
+    home="$(getent passwd 1000 | cut -d: -f6)"
+    owned "$home/work/a"
+    mkdir -p "$R"
+    echo "1000 100 1000 0" > "$R/gid:$user"
+    fake_docker "$home/work"
+
+    in_script 'main restore </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$home/work"*--allow-bind-mounts* ]]
+    [ "$(id -g "$user")" = 1000 ]
+    [ "$(stat -c %g "$home/work/a")" = 1000 ]
+    [ -f "$R/gid:$user" ]
+
+    in_script 'main restore --allow-bind-mounts </dev/null'
+    [ "$status" -eq 0 ]
+    [ "$(id -g "$user")" = 100 ]
+    [ "$(stat -c %g "$home/work/a")" = 100 ]
+}
+
+@test "restore 多台還原時先查完所有容器掛載，任一台受影響且未同意就全部不改" {
+    owned /srv/work/a
+    run_here
+    [ "$status" -eq 0 ]
+    fake_docker /srv/work
+    mkdir "$S"/{0,1,2}
+    touch "$S"/{0,2}/sources
+    cp "$S/sources" "$S/1/"
+    export INSTALL_ALL_SECRETS="$S"
+    in_script '
+        ssh() { return 1; }; scp() { return 1; }; check_ssh_version() { :; }
+        ask_hosts() { T_HOST=(0 1 2); T_SHOW=("${T_HOST[@]}"); }
+        r_open() { :; }
+        r_scp() { cp "$3" "$2/"; }
+        r_ssh() {
+            case "$2" in
+                *"fix-local-uid.sh restore"|*"fix-local-uid.sh restore --allow-bind-mounts")
+                    echo "$1" >> "$S/modified" ;;
+                *) S="$S/$1" bash -c "$2" ;;
+            esac
+        }
+        main restore --host 0,1,2 --yes </dev/null'
+    [ ! -e "$S/modified" ]
+    [ "$status" -ne 0 ]
+    [[ "$output" == */srv/work*--allow-bind-mounts* ]]
+    for i in 0 1 2; do
+        grep -qx inspect "$S/$i/docker-calls"
+    done
+}
+
 @test "沒有要改號或併入的帳號時不查 docker" {
     userdel -r olduser
     fake_docker /
