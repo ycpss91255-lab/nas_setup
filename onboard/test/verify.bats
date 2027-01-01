@@ -252,6 +252,14 @@ folders_here() {
     [[ "$output" != *"沒有 NAS 資料夾 homes"* ]]
 }
 
+@test "verify:--folders 是空的時照常檢查" {
+    stub findmnt 'exit 1'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-folders --folders '' \
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "verify:掛載點名稱對、來源是別的 NAS 資料夾時列為缺少" {
     folders_here homes old-share=lab-share public-share
     [ "$status" -eq 1 ]
