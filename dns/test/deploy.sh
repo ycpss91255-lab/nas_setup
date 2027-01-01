@@ -21,6 +21,7 @@ done
 
 work="$(mktemp -d)"
 dir=/share/Container/dns
+lock=/share/Container/.dns.deploy-lock
 read -r image digest image_id < dns/images.lock
 cleanup() {
     if [ -n "${FAKE_NAS:-}" ]; then
@@ -152,6 +153,14 @@ for action in here remove; do
     check "網頁管理的容器 ID 不變" "$managed" "$(dns_id)"
 done
 nas_docker rm -f dns >/dev/null
+managed="$(nas_docker create --name dns-dns-1 --label com.docker.compose.project=dns \
+    --label com.docker.compose.project.config_files=/data/application/dns/docker-compose.yml "$image")"
+for action in here remove; do
+    unchanged "拒絕對網頁管理的同專案停止容器執行 $action" 1 deploy "$action" --conf basic -y
+    mentions 'Container Station'
+    check "同專案容器 ID 不變" "$managed" "$(nas_docker inspect -f '{{.Id}}' dns-dns-1)"
+done
+nas_docker rm dns-dns-1 >/dev/null
 
 nas_docker run -d --name occupied --network host -v /opt/occupied:/Corefile:ro "$image" -conf /Corefile >/dev/null
 sleep 1
@@ -178,11 +187,19 @@ nas grep -F '100.51.198.in-addr.arpa.' "$dir/reverse.db" >/dev/null
 nas grep -F 'store.lab.example.com.' "$dir/reverse.db" >/dev/null
 check "不殘留範例值" 0 "$(nas grep -Eh '192\.0\.2\.|lab\.internal|corp\.example|2\.0\.192\.in-addr' "$dir"/{Corefile,lab.hosts,reverse.db} | wc -l)"
 answers
-run_case "含底線別名的主機清單可以部署" 0 deploy plan --conf full --replace
+run_case "含底線別名的主機清單可以預覽" 0 deploy plan --conf full --replace
 check "公司名稱" 192.0.2.81 "$(query app.office.example.com)"
 unchanged "執行中預覽" 0 deploy plan --conf full
 unchanged "執行中檢查" 0 deploy check
 mentions ok
+nas mkdir "$lock"
+nas bash -c "echo 1 > $lock/pid"
+for action in here remove; do
+    unchanged "已有程序持鎖時拒絕 $action" 1 deploy "$action" --conf full -y
+done
+unchanged "持鎖時仍可預覽" 0 deploy plan --conf full
+unchanged "持鎖時仍可檢查" 0 deploy check
+nas rm -r "$lock"
 id="$(dns_id)"
 run_case "重跑部署" 0 deploy here --conf full -y
 check "重跑不重建" "$id" "$(dns_id)"
@@ -213,6 +230,12 @@ run_case "修正程式檔權限及 ACL" 0 deploy here --conf full -y
 check "額外 ACL 已移除" "" "$(nas getfacl -sp "$dir/compose.yaml")"
 nas mkdir good
 nas cp "$dir"/{Corefile,lab.hosts,reverse.db} good/
+for external in lab.example.com node.LAB.example.com office.example.com app.office.example.com; do
+    unchanged "拒絕以 $external 驗證上游" 2 deploy here --from good --external-name "$external" -y
+    mentions EXTERNAL_NAME
+done
+nas bash -c "sed 's/^EXTERNAL_NAME=.*/EXTERNAL_NAME=store.lab.example.com/' full > internal"
+unchanged "拒絕設定檔中的內部驗證名稱" 2 deploy plan --conf internal
 nas cp -r good bad
 nas bash -c "echo '999.0.0.1 wrong.lab.example.com' >> bad/lab.hosts"
 unchanged "拒絕錯誤主機紀錄" 2 deploy here --from bad --replace -y
@@ -226,14 +249,21 @@ unchanged "拒絕不一致的 bind" 2 deploy here --from bad --replace -y
 nas cp good/Corefile bad/
 nas sed -i 's/forward \. 198.51.100.53/forward . 198.51.100.2/' bad/Corefile
 unchanged "備份的上游不能指向自己" 2 deploy here --from bad --replace -y
+id="$(dns_id)"
+nas cp good/Corefile bad/
+nas sed -i '2a\    unknown_directive' bad/Corefile
+run_case "試跑拒絕 CoreDNS 不認得的指令" 2 deploy here --from bad --replace -y
+check "指令錯誤不重建" "$id" "$(dns_id)"
 nas cp good/Corefile bad/
 nas sed -i '/hosts .*lab.hosts/a\        no_reverse' bad/Corefile
-run_case "新設定啟動後反查失敗要還原" 1 deploy here --from bad --replace -y
+run_case "試跑反查失敗" 1 deploy here --from bad --replace -y
+check "反查失敗不重建" "$id" "$(dns_id)"
 for file in Corefile lab.hosts reverse.db; do nas cmp "good/$file" "$dir/$file"; done
 answers
 nas cp good/Corefile bad/
 nas sed -i 's/198\.51\.100\.5[35]/198.51.100.54/g' bad/Corefile
-run_case "新上游無法回答要還原" 1 deploy here --from bad --replace -y
+run_case "試跑時新上游無法回答" 1 deploy here --from bad --replace -y
+check "上游失敗不重建" "$id" "$(dns_id)"
 mentions 上游
 nas cmp good/Corefile "$dir/Corefile"
 answers
@@ -253,37 +283,87 @@ done
 
 nas cp -r good changed
 nas bash -c "echo '198.51.100.23 new.lab.example.com' >> changed/lab.hosts"
-id="$(dns_id)"
-nas_root unlink "$FAKE_DOCKER"
-docker exec -i "$FAKE_NAS" sh -c 'cat > /opt/container-station/bin/docker && chmod 755 /opt/container-station/bin/docker' <<'WRAPPER'
+install_wrapper() {
+    nas_root unlink "$FAKE_DOCKER"
+    docker exec -i "$FAKE_NAS" sh -c 'cat > /opt/container-station/bin/docker && chmod 755 /opt/container-station/bin/docker' <<'WRAPPER'
 #!/bin/sh
 case " $* " in
+    *" container inspect -f {{.Image}} dns "*)
+        if [ -f /share/Container/dns/.deploy-pending ] && [ "$(cat /home/nas/fault)" = verify ] &&
+            cmp -s /home/nas/good/lab.hosts /share/Container/dns/lab.hosts; then
+            exit 1
+        fi ;;
     *" compose "*" up "*)
         if cmp -s /home/nas/changed/lab.hosts /share/Container/dns/lab.hosts; then
-            kill -KILL "$(cat /home/nas/deploy.pid)"
+            case "$(cat /home/nas/fault)" in
+                kill) kill -KILL "$(cat /home/nas/deploy.pid)" ;;
+                ssh)
+                    /opt/docker rm -f dns || exit 1
+                    touch /share/Container/rebuilding
+                    sleep 5 ;;
+            esac
             exit 1
         fi ;;
 esac
 exec /opt/docker "$@"
 WRAPPER
-rc=0
-nas bash -c 'echo $$ > deploy.pid; exec bash dns/deploy.sh here --from changed --replace -y' >"$work/interrupt" 2>&1 || rc=$?
-nas_root ln -sf /opt/docker "$FAKE_DOCKER"
-check "在上傳後、啟動前中斷" 137 "$rc"
-nas cmp changed/lab.hosts "$dir/lab.hosts"
+}
+interrupt_up() {
+    local id rc=0 start=$SECONDS
+    id="$(dns_id)"
+    nas bash -c 'echo kill > fault; echo $$ > deploy.pid; exec bash dns/deploy.sh here --from changed --replace -y' >"$work/interrupt" 2>&1 || rc=$?
+    echo "here 耗時 $((SECONDS-start)) 秒"
+    check "在上傳後、啟動前中斷" 137 "$rc"
+    nas cmp changed/lab.hosts "$dir/lab.hosts"
+    nas test -f "$dir/.deploy-pending"
+    check "中斷時仍是舊容器" "$id" "$(dns_id)"
+    check "快照權限" 700 "$(nas stat -c %a "$dir/.deploy-old")"
+    check "快照內容權限" 600 "$(nas find "$dir/.deploy-old" -type f -printf '%m\n' | sort -u)"
+    nas cmp good/lab.hosts "$dir/.deploy-old/lab.hosts"
+}
+finished() {
+    for path in "$dir/.deploy-pending" "$dir/.deploy-old" "$lock"; do
+        check "已清除 $path" yes "$(nas test ! -e "$path" && echo yes || echo no)"
+    done
+}
+install_wrapper
+nas rm "$dir/compose.yaml"
+nas chmod 604 "$dir/lab.hosts"
+interrupt_up
+nas bash -c 'echo fail > fault'
+run_case "中斷後重跑啟動失敗還原最初版本" 1 deploy here --from changed --replace -y
+for file in Corefile lab.hosts reverse.db; do nas cmp "good/$file" "$dir/$file"; done
+nas cmp dns/compose.yaml "$dir/compose.yaml"
+check "還原原始權限" 604 "$(nas stat -c %a "$dir/lab.hosts")"
+answers
+finished
+nas chmod 644 "$dir/lab.hosts"
+nas bash -c 'echo verify > fault'
+run_case "還原後無法驗證映像檔時保留快照" 1 deploy here --from changed --replace -y
+mentions 還原失敗
 nas test -f "$dir/.deploy-pending"
-check "中斷時仍是舊容器" "$id" "$(dns_id)"
+nas cmp good/lab.hosts "$dir/.deploy-old/lab.hosts"
+nas bash -c 'echo fail > fault'
+run_case "還原驗證失敗後可重跑原版" 0 deploy here --from good -y
+finished
+answers
+id="$(dns_id)"
+interrupt_up
+nas_root ln -sf /opt/docker "$FAKE_DOCKER"
 run_case "重跑完成中斷的部署" 0 deploy here --from changed -y
 check "有標記就重建容器" yes "$([ "$id" != "$(dns_id)" ] && echo yes || echo no)"
-nas test ! -e "$dir/.deploy-pending"
+finished
 check "新紀錄生效" 198.51.100.23 "$(query new.lab.example.com)"
 
 unchanged "非互動移除需要 -y" 1 deploy remove
 mentions DHCP
+nas mkdir "$dir/.deploy-old"
+nas touch "$dir/.deploy-pending" "$dir/.deploy-old/saved"
 for round in 1 2; do
     run_case "第 $round 次移除" 0 deploy remove -y
     mentions DHCP
     mentions "$dir"
+    finished
     check "容器已移除" "" "$(nas_docker ps -aq --filter name=^/dns$)"
     check "專案網路已移除" "" "$(nas_docker network ls -q --filter label=com.docker.compose.project=dns)"
     for file in Corefile lab.hosts reverse.db; do nas cmp "changed/$file" "$dir/$file"; done
@@ -322,6 +402,44 @@ check "輸出沒有測試密碼" 0 "$(grep -Fc -f "$work/secret" "$work/output" 
 check "密碼所在的備份確實傳到 NAS" yes "$(nas cat "$dir/Corefile" | cmp -s - "$work/restore/Corefile" && echo yes || echo no)"
 check "SSH 成功後已清除暫存" yes "$([ "$before" = "$(temporaries)" ] && echo yes || echo no)"
 answers
+install_wrapper
+nas bash -c 'echo ssh > fault'
+nas cat changed/lab.hosts > "$work/restore/lab.hosts"
+cat > "$work/ssh" <<'SSH_WRAPPER'
+#!/bin/sh
+echo $$ > "$0.pid"
+exec ssh "$@"
+SSH_WRAPPER
+chmod 700 "$work/ssh"
+disconnect() {
+    local pid rc=0 deadline=$((SECONDS+60))
+    SSH="$work/ssh ${SSH#ssh }" bash dns/deploy.sh here --nas nas@127.0.0.1 --from "$work/restore" --replace -y &
+    pid=$!
+    while ! nas test -e /share/Container/rebuilding; do
+        if [ "$SECONDS" -ge "$deadline" ] || ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" || true
+            return 2
+        fi
+        sleep 0.2
+    done
+    kill -KILL "$(cat "$work/ssh.pid")" || return 2
+    wait "$pid" || rc=$?
+    return "$rc"
+}
+before="$(temporaries)"
+run_case "重建途中中斷管理端 SSH" 1 disconnect here
+deadline=$((SECONDS+60))
+while nas test -d "$lock" || [ "$before" != "$(temporaries)" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || break
+    sleep 1
+done
+nas_root ln -sf /opt/docker "$FAKE_DOCKER"
+finished
+check "SSH 斷線後已清除暫存" yes "$([ "$before" = "$(temporaries)" ] && echo yes || echo no)"
+nas cat "$dir/Corefile" | cmp -s - "$work/restore/Corefile"
+for file in lab.hosts reverse.db; do nas cmp "good/$file" "$dir/$file"; done
+answers
+nas cat good/lab.hosts > "$work/restore/lab.hosts"
 sed -i 's/198\.51\.100\.5[35]/198.51.100.54/g' "$work/restore/Corefile"
 run_case "SSH 部署失敗" 1 remote_deploy here
 check "部署失敗時程序參數沒有測試密碼" no "$([ -e "$work/leak" ] && echo yes || echo no)"
