@@ -222,3 +222,22 @@ rollup() {
     run bash /repo/test/in-docker.sh no/such.sh
     [ "$status" -eq 1 ]
 }
+
+@test "in-docker.sh:rootless docker 不加群組，一般 docker 加 socket 的群組" {
+    mkdir bin
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("docker.sock")'
+    cat > bin/docker <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    context) echo "unix://$SOCKET" ;;
+    info) echo "$SECURITY" ;;
+    run) printf '%s\n' "$*" > "$RUN_ARGS" ;;
+esac
+STUB
+    chmod +x bin/docker
+    export SOCKET="$PWD/docker.sock" RUN_ARGS="$PWD/run-args"
+    SECURITY='[name=seccomp name=rootless]' PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
+    [ "$(grep -c -- '--group-add' run-args)" -eq 0 ]
+    SECURITY='[name=seccomp]' PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
+    grep -F -- "--group-add $(stat -c %g docker.sock) " run-args
+}
