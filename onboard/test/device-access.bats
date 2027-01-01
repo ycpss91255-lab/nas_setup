@@ -15,6 +15,7 @@ case "$1" in
         mkdir -p /etc/lab-device
         cp "$3" /etc/lab-device/devices.csv
         cp "$5" /etc/lab-device/config ;;
+    validate) [ ! -e "$T/validate-fail" ] ;;
     check) cat "$T/check" 2>/dev/null; [ ! -e "$T/check-fail" ] ;;
 esac
 SH
@@ -54,6 +55,17 @@ d() { bash "$T/repo/onboard/device-access.sh" "$@" --group example-group; }
     [ "$status" -eq 0 ]
     cmp "$T/before" /etc/lab-device/devices.csv
     [ "$(sort /etc/lab-device/config)" = $'GROUP=example-group\nMAX_STALE_HOURS=9\nON_REVOKE=kill\nON_STALE=keep' ]
+}
+
+@test "device-access:既有對應表或設定不合格時，不換掉原本的程式" {
+    mkdir -p /etc/lab-device
+    echo old > /etc/lab-device/devices.csv
+    echo old > /usr/local/bin/lab-device
+    touch "$T/validate-fail"
+    run d here
+    [ "$status" -ne 0 ]
+    [ "$(cat /usr/local/bin/lab-device)" = old ]
+    [ "$(cat /etc/lab-device/devices.csv)" = old ]
 }
 
 @test "device-access:缺少的套件才安裝" {
