@@ -1458,6 +1458,15 @@ interrupt_hostname() {
         grep -Fxq '127.0.1.1 node-2 node-2.lab.example service-alias node-10'
 }
 
+@test "改名：DNS 改完後中斷、巨集又被寫回舊名時，重跑先改回保留 IP 再更新 Zabbix 主機" {
+    interrupt_hostname
+    echo node-1.lab.example > "$N/exporter"
+    : > "$T/events"
+    apply_name
+    [[ "$(sed '/^update$/q' "$T/events" | tr '\n' ' ')" == *"exporter "*"update " ]]
+    grep -Fxq node-2.lab.example "$N/exporter"
+}
+
 @test "B9-5 新名不再符合 SSH 萬用字元時在呼叫網路修改前停止且不修改" {
     printf 'Host lab.node-1*\n    User alice\n    IdentityFile ~/.ssh/lab\n    HostKeyAlias lab-key\n' > "$HOME/config"
     touch "$T/ssh-wildcard"

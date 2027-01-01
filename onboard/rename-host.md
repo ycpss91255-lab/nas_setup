@@ -95,7 +95,7 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 
 改名後又改回舊名，再改成同一個新名時（例如 node-1 改 node-2、node-2 改回 node-1、再改 node-2），只要改回的完成紀錄比較新，且兩份紀錄和目前 DHCP、Zabbix 的 hostid、MAC 都相同，就會在預檢與確認通過後，用新的進度取代舊的完成紀錄並重新改名。預檢失敗或取消時保留舊紀錄；預演不動紀錄。
 
-要放棄改名，先停止流程，核對各系統並還原已套用的修改。再將下方的 `BACKUP_DIR` 設成設定檔裡的實際目錄，僅刪除這一組名稱的狀態檔。刪檔本身不會回復任何設定，也會失去續跑與完成驗證所需的身分資料。
+要放棄改名，先停止流程，核對各系統並還原已套用的修改。Zabbix 的 `{$NODE_EXPORTER_HOST}` 這時可能是保留 IP，還原後再執行一次 zabbix-setup 就會改回舊名。再將下方的 `BACKUP_DIR` 設成設定檔裡的實際目錄，僅刪除這一組名稱的狀態檔。刪檔本身不會回復任何設定，也會失去續跑與完成驗證所需的身分資料。
 
 ```bash
 rm -- "${BACKUP_DIR:?}/rename-host/node-1-node-2.state"
