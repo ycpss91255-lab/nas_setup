@@ -1,6 +1,7 @@
 setup() {
     export T="$BATS_TEST_TMPDIR" SSH="$BATS_TEST_TMPDIR/ssh"
     export PATH="$T/bin:$PATH"
+    export BATS_TEST_DIRNAME
     unset DOCKER
     script="$BATS_TEST_DIRNAME/../welcome-mail.sh"
     conf="$T/conf"
