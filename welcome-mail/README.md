@@ -70,7 +70,7 @@ bash share-account.sh remove --nas admin@nas --admin-user operator \
 2. 唯讀檢查 NAS。缺 CA，或 `mail-app-pw`、`mail-sender` 權限不是 `600` 會停止。LDAP 查詢密碼檔、保管庫 `/share/ZFS23_DATA/nas-backup/vault/secrets/` 下的 `mail-app-pw`（應用程式密碼）與 `mail-sender`（寄件地址）缺哪個才問哪個。隱藏輸入後透過 SSH 建立權限為 `600` 的檔案，已有的檔案不覆寫。容器只唯讀掛載所需檔案。
 3. 帳號腳本詢問管理員密碼，建立或沿用分享帳號。檢查通過才繼續，之後無需輸入。
 4. 工作站以 Dockerfile 和映像內三個檔案內容的 SHA-256 前 12 碼作為標籤。NAS 若已有 `welcome-mail:<標籤>` 就直接使用。否則工作站建置 `linux/amd64` 映像，經 SSH 載入 NAS，比對 Image ID 後才上傳 `compose.yaml` 與 `.env` 到 `/share/Container/welcome-mail`，啟動服務。容器使用主機網路與 `CST-8` 時區。
-5. 每 2 秒執行一次服務檢查，最多等待 120 秒。首次同步完成、狀態檔有效、狀態目錄可寫且沒有故障標記才成功。逾時請在 NAS 查看 `docker logs welcome-mail`。
+5. 每 2 秒執行一次服務檢查，最多等待 120 秒。這次啟動後同步完成、狀態檔有效、狀態目錄可寫且沒有故障標記才成功。逾時請在 NAS 查看 `docker logs welcome-mail`。
 
 可用 `--config FILE` 指定其他設定檔，格式見 [welcome-mail.conf.example](welcome-mail.conf.example)。每行 `KEY=值`，空格直接寫，不加引號。只有選填的 `DENY_SHARE` 可重複。指令參數優先，例如 `--admin-user operator` 覆蓋 `ADMIN_USER`，一或多個 `--deny-share` 取代整份禁止清單。參數給齊時不寫設定檔。請勿在設定檔填入密碼或寄件地址。
 

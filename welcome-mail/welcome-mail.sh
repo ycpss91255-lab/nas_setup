@@ -288,10 +288,16 @@ cd $dir
 tar -xf -
 docker compose up -d"
         stage="等待首次同步及檢查服務，請查看 docker logs welcome-mail"
-        timeout 120 "${SSH_CMD[@]}" "$NAS" "
+        timeout --foreground 120 "${SSH_CMD[@]}" "$NAS" "
 tries=0
 until sh >/dev/null 2>&1 <<'CHECK'
 $check_command
+docker exec welcome-mail python3 -c '
+import os, sys
+from datetime import datetime
+StartedAt = datetime.fromisoformat(sys.argv[1][:19] + \"+00:00\").timestamp()
+sys.exit(os.stat(\"/state/notified.json\").st_mtime < StartedAt)
+' \"\$(docker inspect -f '{{.State.StartedAt}}' welcome-mail)\"
 CHECK
 do
     [ \"\$tries\" -lt 60 ] || exit 1
