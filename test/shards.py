@@ -34,7 +34,7 @@ def plan(host, versions):
         shard = min(shards, key=lambda s: s[0])
         shard[0] += weights.get(path, DEFAULT_SECONDS)
         shard[1].append(path)
-    entries = [(str(number), runner, image, paths) for number, (_, paths) in enumerate(shards, 1)]
+    entries = [(str(number), runner, image, sorted(paths, key=files.index)) for number, (_, paths) in enumerate(shards, 1)]
     if github_only:
         entries.append(("github", HOSTS["github"][1], HOSTS["github"][2], github_only))
     return {"include": [
