@@ -424,6 +424,7 @@ apply_host() {
         fi
     fi
     if [ "$DRY" -eq 1 ]; then echo "  (dry-run)沒有修改"; [ ${#MANUAL[@]} -eq 0 ] || return 2; return 0; fi
+    if [[ -n "${CHANGING:-}" && "$CHANGING" != *" $h "* ]]; then echo "  和剛才檢查的結果不同,可能有人同時在改,沒有修改"; return 1; fi
     stamp="$(date +%Y%m%d-%H%M%S)-$$"
     if ! out="$(remote "$h" "$ctl" apply "${WANT_ALLOW[$h]}" "${WANT_SUDO[$h]}" "$stamp" "$SET_ALLOW" "$SET_SUDO" "$WAIT" 2>&1)"; then
         grep -vE '^(backup|watchdog|unchanged|rolled_back|rollback_failed)=' <<< "$out" | sed 's/^/  /'

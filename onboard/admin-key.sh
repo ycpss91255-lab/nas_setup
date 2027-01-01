@@ -118,10 +118,8 @@ login_ok() {
     "${BASE[@]}" -n -v "${USER_NAME}@${HOST}" true >/dev/null 2> "$errf" || rc=$?
     used="$(used_fp "$errf")"
     LOST=0
-    if [ "$rc" -eq 255 ] && ! grep -Eq 'Permission denied|Too many authentication failures' "$errf"; then
-        LOST=1
-        SSH_MSG="$(grep -v '^debug' "$errf" | tail -1)" || true
-    fi
+    SSH_MSG="$(grep -v '^debug' "$errf" | tail -1)" || true
+    if [ "$rc" -eq 255 ] && [[ "$SSH_MSG" != *'Permission denied'* ]]; then LOST=1; fi
     rm -f "$errf"
     [ "$rc" -eq 0 ] && [ "$used" = "$want" ]
 }
@@ -188,6 +186,7 @@ rotate() {
         echo "  (dry-run) 用新 key 登入成功後移除舊 key ${ofp}"
         return 0
     fi
+    if [[ -n "${CHANGING:-}" && "$CHANGING" != *" ${NAME:-} "* ]]; then die "和剛才檢查的結果不同,可能有人同時在換,沒有修改"; fi
     log "用舊 key 登入,加入新 key ${nfp}"
     local added
     if [ "$MULTI" -eq 1 ] && [[ "$before" != *"$nfp"* ]]; then
