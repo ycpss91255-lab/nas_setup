@@ -138,6 +138,22 @@ put() { printf '%s\n' "${@:2}" > "/etc/sudoers.d/$1"; chmod 0440 "/etc/sudoers.d
     grep -q '^%admin' /etc/sudoers
 }
 
+@test "cleanup-orphans:access-sync 正在修改時 here 停止，不改檔" {
+    put 50-old-admin 'old-admin ALL=(ALL) ALL'
+    install -d -m 0700 /var/lib/onboard-access
+    exec 8>/var/lib/onboard-access/lock
+    flock -n 8
+    run s here
+    exec 8>&-
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"access-sync 正在修改"* ]]
+    [ -e /etc/sudoers.d/50-old-admin ]
+    run s here
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/sudoers.d/50-old-admin ]
+}
+
 @test "cleanup-orphans:--dry-run 不改任何東西" {
     put 50-old-admin 'old-admin ALL=(ALL) ALL'
     echo 'old-admin:400000:65536' >> /etc/subuid

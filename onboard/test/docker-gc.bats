@@ -223,6 +223,15 @@ PY
     [ ! -e "$CONF" ]
 }
 
+@test "docker-gc:remove 不刪不是自己寫的 builder.gc" {
+    echo '{"builder":{"gc":{"enabled":true,"defaultKeepStorage":"20GB"}}}' > "$CONF"
+    cp "$CONF" "$T/orig"
+    run bash "$S" remove
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp "$T/orig" "$CONF"
+}
+
 @test "docker-gc:沒有 docker 的主機 here 與 check 都直接通過" {
     rm -f /usr/bin/docker
     run bash "$S" here
