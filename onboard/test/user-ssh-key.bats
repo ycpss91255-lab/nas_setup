@@ -1045,3 +1045,31 @@ shared() {
     run python3 -I -c 'import re, sys; sys.exit(bool(re.search("[\u4e00-\u9fff]", sys.argv[1].replace("逐台詢問", "").replace("指紋", ""))))' "$shown"
     [ "$status" -eq 0 ]
 }
+
+old_name_config() {
+    mkdir -p "$HOME/.ssh/config.d"
+    for short in short-a Short-B; do
+        printf 'Host %s %s.old.example.org\n    HostName %s.old.example.org\n    User %s\n    IdentityFile "%s"\n    IdentitiesOnly yes\n\n' \
+            "$short" "$short" "$short" "$NAME" "$KEY"
+    done > "$LAB"
+    printf 'Host other %s\n    IdentityFile "%s-other"\n' "$C" "$KEY" >> "$LAB"
+}
+
+@test "user-ssh-key:完整名稱改過後重跑 setup，以短名稱取代舊區塊" {
+    old_name_config
+    run install_key
+    [ "$status" -eq 0 ]
+    run grep -F .old.example.org "$LAB"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^Host ' "$LAB")" -eq 3 ]
+    grep -qxF "Host other $C" "$LAB"
+}
+
+@test "user-ssh-key:完整名稱改過後 remove 沿用舊區塊的金鑰並清掉舊區塊" {
+    old_name_config
+    run interactive remove --user "$NAME" <<< y
+    [ "$status" -eq 0 ]
+    run grep -F .old.example.org "$LAB"
+    [ "$status" -eq 1 ]
+    grep -qxF "Host other $C" "$LAB"
+}

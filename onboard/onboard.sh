@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -49,7 +49,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -152,14 +152,15 @@ check_ldap_ca() {
 }
 
 check_wifi_group() {
-    local w e k g
-    w="$(cfg WIFI_GROUP lab-wifi)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
+    local w d e k g
+    w="$(cfg WIFI_GROUP lab-wifi)"; d="$(cfg DEVICE_GROUP)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
     for k in "${!C[@]}"; do
         [[ "$k" =~ ^CLASS_[a-z0-9]+_(ALLOW|SUDO)$ ]] || continue
         IFS=',' read -ra _wg <<< "${C[$k]}"
         for g in "${_wg[@]}"; do
             g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
             [ "${g,,}" != "${w,,}" ] || die "${k} 含 Wi-Fi 群組 ${w}。Wi-Fi 群組只給無線登入，不能放進主機登入或 sudo 的群組"
+            [ -z "$d" ] || [ "${g,,}" != "${d,,}" ] || die "${k} 含設備群組 ${d}。設備群組不能放進主機登入或 sudo 的群組"
             [ -z "$e" ] || [ "${g,,}" != "${e,,}" ] || die "${k} 含所有 LDAP 帳號都有的群組 ${e}(只在 Wi-Fi 群組的人也會有)。主機登入和 sudo 要用指定的群組"
         done
     done
@@ -228,6 +229,7 @@ step_cmd() {
         homes)     [ -n "$sudo_g" ] || return 0
                    p="${sudo_g%%,*}"; p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
                    CMD=(ldap/install-home-perms.sh install --admin-group "$p" --yes) ;;
+        language)  CMD=(onboard/language.sh here) ;;
         folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
                        [ ! -f "$FOLDERS_CONF" ] || CMD=(ldap/remove-nas-folders.sh here)
                        return 0
@@ -258,9 +260,10 @@ step_cmd() {
                    CMD=(monitor/client/install-gpu-exporter.sh here)
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
-                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --device-group "$(cfg DEVICE_GROUP)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
+                   ! wants_folders || CMD+=(--folders "$(folder_shares)")
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
                    [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)

@@ -86,7 +86,13 @@ nmcli device
 ethtool -P <無線介面>
 ```
 
-3. 每台裝置各加一次，確認[白名單](#管理白名單)已套用。使用者欄位只供紀錄。
+3. 收到 `mac-<hostname>.txt` 後，每台裝置各匯入一次，確認[白名單](#管理白名單)已套用。使用者欄位只供紀錄。
+
+```bash
+bash radius/wifi-allow.sh import-file <檔案> <使用者>
+```
+
+手機或有多張 Wi-Fi 網卡等需要手動指定的情況，改用 `add`。
 
 ```bash
 bash radius/wifi-allow.sh add <MAC> "<裝置名稱>" <帳號>
@@ -444,7 +450,7 @@ bash radius/wifi-allow.sh list
 
 ### 管理白名單
 
-請使用者執行 Wi-Fi 套件裡的 MAC 腳本並交回 `mac-<hostname>.txt`。
+收到使用者交回的 `mac-<hostname>.txt` 後，用 `import-file` 匯入。名稱取自 `Hostname`，只讀取行尾有 `<== Wi-Fi` 的網卡，優先用 `Permanent MAC`，沒有這一欄才用 `MAC`。有多張 Wi-Fi 網卡時，從列出的網卡中選一張，用 `add` 手動指定；都沒有標記時，先問使用者要用哪一張。永久 MAC 是 `unknown` 或讀到本機管理位址時，請使用者關閉隨機 MAC 後重跑腳本，或查到硬體位址後用 `add` 新增。
 
 在自己的電腦安裝 Bash 及 Python 3，先完成[初始設定](#第一次使用-wifi-allowsh)。新增或修改見[新成員連 Wi-Fi](#新成員連-wi-fi)。使用者可省略，新裝置預設為個人裝置，可加 `--category 網路孔`。重複新增同一 MAC 會更新名稱，未指定的使用者與類別沿用舊值，使用者填 `-` 才會清空。
 
@@ -453,6 +459,12 @@ bash radius/wifi-allow.sh list
 ```bash
 bash radius/wifi-allow.sh remove <MAC>
 bash radius/wifi-allow.sh mode <report或enforce>
+```
+
+執行 `bash radius/wifi-allow.sh restore` 會由新到舊列出 NAS 上的備份檔名，並以非 0 結束。選好後只填檔名，不含路徑，會一起還原名單和模式。備份沒有裝置而現行名單有裝置時會停止，確定要清空再加 `--allow-removed`。若會移除超過 3 台，會先列出裝置並停止，確認後再加 `--allow-removed` 重跑。現行名單格式壞掉、算不出會移除幾台時也要加。現行名單不見或模式檔格式錯誤時不能用 `restore`，要先用 NAS 快照放回檔案。
+
+```bash
+bash radius/wifi-allow.sh restore wifi-macs.csv.20261230-101500.1234
 ```
 
 **從舊版升級**。先完成舊版未套用的修改，確認沒有其他人正在編輯。把新版 `conf/start.sh` 上傳至 NAS 設定資料夾，先不要重啟。執行 `bash radius/wifi-allow.sh migrate`，將舊的 `wifi-macs.txt` 轉為同目錄的 `wifi-macs.csv` 和 `wifi-mode.conf`，並重啟確認。舊檔保留，舊格式的 `-` 轉成空欄。已有 CSV 就停止。若寫入 CSV 後斷線，可用 `list` 確認模式，再執行一次相同模式的 `mode` 完成套用。若啟動失敗已還原成只有舊名單，需修正問題後重新遷移，或換回舊版啟動腳本。
@@ -467,7 +479,7 @@ bash radius/wifi-allow.sh mode <report或enforce>
 - 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.csv`、`wifi-mode.conf` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入(`sync-to-notion` 也檢查 `wifi-radius` 和這兩個檔案，不符合就不同步)。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
 - 上層共用資料夾(例如 `Container`)的權限由 NAS 管理者設定，只給管理員寫入。
 - 未套用標記(`wifi-radius/.wifi-macs.pending`)只記備份檔名;內容不對、指向的備份不存在、是符號連結或權限不對時停止，確認後刪除標記再重跑。
-- 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。
+- 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動，`restore` 例外。
 - 容器從 `/opt/wifi/wifi-macs.csv` 讀取名單。第一列固定為 `MAC,名稱,使用者,類別`，沒有裝置時只留表頭。空欄留空。含逗號、雙引號或換行的欄位用雙引號包住，欄內的雙引號寫成兩個。讀取接受 UTF-8 有無 BOM、CRLF 或 LF，寫出使用 UTF-8 BOM 和 CRLF，方便用 Excel 開啟。
 - `mode` 只改同目錄的 `wifi-mode.conf`。如果原本沒有模式檔，NAS 會用空的模式備份代表缺檔，還原時移除新建的模式檔。
 - 只改本機的檔案、不連 NAS(測試用):加 `--file 檔案`。新建的檔案權限 600,已有的保留原本的權限。`sync-to-notion` 不能用 `--file`,一定從 NAS 的主檔同步。
@@ -487,7 +499,7 @@ bash radius/wifi-allow.sh import-csv --csv <匯出的CSV>
 
 Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀，檢視名稱標示「由 NAS 同步，請勿在此修改」)。檢視只顯示勾選了「Wi-Fi 白名單」欄的列。
 
-- 每次 `add`、`remove`、`mode` 之後自動同步，也可以手動跑 `sync-to-notion`。
+- 每次 `add`、`import-file`、`remove`、`mode`、`restore` 之後自動同步，也可以手動跑 `sync-to-notion`。
 - 同一時間只有一個同步(NAS 上的 `wifi-radius/.wifi-notion.lock`,別人正在同步時最多等 2 分鐘);拿到同步鎖後，再等正在進行的修改完成(`.wifi-macs.lock`)才讀 NAS 的名單，有還沒確認套用的修改時不同步。所以不會用舊的、或之後被還原的名單蓋掉 Notion。
 - 會取消超過 3 列的「Wi-Fi 白名單」勾選，或 NAS 名單是空的但 Notion 有勾選時，列出那些裝置並停止;確定要取消就加 `--allow-removed`。
 - 要同步的名單筆數和 NAS 上的不一致(例如本機暫存空間不足)時停止，不寫 Notion。
@@ -623,7 +635,8 @@ docker logs wifi-radius
 | 300 個字元的帳號 | 照常計次 |
 | 鎖不到 | 送一筆 Notice,登入照常 |
 | `SYSLOG_HOST`、`SYSLOG_PORT` 填錯 | 容器停下並說明是哪個值 |
-| `SYSLOG_HOST` 沒填、填 IPv4 回送位址、本機名稱、IPv6 回送位址 | 容器停下，說明要填 NAS 的區網 IP |
+| `CLIENT_IP` 沒填 | 容器停下並說明缺少哪個值 |
+| `SYSLOG_HOST` 沒填、填本機位址（含數字等其他寫法）或會解析到本機的名稱 | 容器停下，說明要填 NAS 的區網 IP |
 | NAS 實測(2026-12-23):送到 NAS 的 Syslog 伺服器 | 從 IPv4 回送位址送的被丟掉;從 NAS 的區網 IP 送的收到，主機名稱、程式名稱欄位正確 |
 | NAS 實測：帳號大小寫不同 | 拒絕(`Invalid user`) |
 | NAS 實測:Container Station 的 tmpfs 選項、`pull_policy: never` | 都有效 |

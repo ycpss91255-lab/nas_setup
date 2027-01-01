@@ -30,7 +30,7 @@ teardown() {
 }
 a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
 v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,monitor "$@"; }
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,rootless,syslog,hostaudit,monitor "$@"; }
 
 @test "wifi:compose 有 WIFI_GROUP" {
     [ -n "$W" ]
@@ -420,4 +420,46 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     run v
     echo "$output"
     [ "$status" -eq 0 ]
+}
+
+@test "device:verify 未設定設備群組時不檢查" {
+    printf 'AllowGroups example-group\n' > /etc/ssh/sshd_config.d/05-test.conf
+    run a
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"設備群組"* ]]
+}
+
+@test "device:verify 設備群組沒有主機權限時通過" {
+    run a --device-group example-group
+    [ "$status" -eq 0 ]
+    grep -q 'OK.*設備群組 example-group.*docker' <<< "$output"
+}
+
+@test "device:verify simple_allow_groups 含設備群組列為問題" {
+    mkdir -p /etc/sssd
+    printf '[domain/x]\naccess_provider = simple\nsimple_allow_groups = grp-a, example-group\n' > /etc/sssd/sssd.conf
+    run a --device-group example-group
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*設備群組 example-group.*simple_allow_groups' <<< "$output"
+}
+
+@test "device:verify AllowGroups 含設備群組列為問題" {
+    printf 'AllowGroups grp-a example-group\n' > /etc/ssh/sshd_config.d/05-test.conf
+    run a --device-group example-group
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*設備群組 example-group.*AllowGroups' <<< "$output"
+}
+
+@test "device:verify sudoers 含設備群組列為問題" {
+    printf '%%example-group ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/90-test
+    run a --device-group example-group --sudo-groups example-group
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*設備群組 example-group.*sudoers' <<< "$output"
+}
+
+@test "device:verify docker socket 的 ACL 含設備群組列為問題" {
+    stub getfacl 'printf "user::rw-\ngroup:example-group:rw-\n"'
+    run a --device-group example-group
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*設備群組 example-group.*docker socket' <<< "$output"
 }
