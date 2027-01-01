@@ -182,7 +182,7 @@ sudo bash desktop/remove-desktop-fixes.sh here                     # 在目標�
   - rev 361 的主程序是 shell 包裝的 `desktop-launch`,收到 SIGTERM 時以 143(128 + 15)結束，`SuccessExitStatus=2` 管不到，登出時仍記為 Failed。
   - rev 391 的主程序直接是 user-session-helper,結束碼是 2,drop-in 有效。
   - snap 會自動更新到新版，所以 drop-in 維持只有 `2`,不加 143。
-  - `check` 會列出 snapd-desktop-integration 的 revision。舊版機器可以等自動更新，或手動 `sudo snap refresh snapd-desktop-integration`。
+  - `check` 會列出 snapd-desktop-integration 的 revision。主機已[停止自動更新](../onboard/README.md#停止自動更新)，舊版機器要手動 `sudo snap refresh snapd-desktop-integration`。
 - 使用者服務的設定在下次登入時才生效，已登入的使用者要登出再登入(或重開機)。
 - `greeter` 只在 gdm3 50 實測。gdm3 50 以前的 greeter 是否也是動態帳號未驗證，判為不適用。
 - `fusermount`:機器沒有啟用 AppArmor 時只放檔案，不重新載入(會顯示警告)。

@@ -31,24 +31,23 @@ APT::Periodic::Unattended-Upgrade "0";
 CONF
 }
 
-timer_running_or_enabled() {
+timer_state() {
     local enabled active
     enabled="$(systemctl is-enabled "$TIMER" || true)"
     active="$(systemctl is-active "$TIMER" || true)"
-    [[ "$enabled" == enabled* || "$active" == active ]] && return 0
     [ -n "$active" ] || die "無法查詢 $TIMER"
-    return 1
+    echo "$enabled $active"
 }
 
-snap_held() {
-    local info hold until
+timer_on() { [[ "$1" == enabled* || "$1" == *" active" ]]; }
+
+snap_hold() {
+    local info
     info="$(LC_ALL=C snap refresh --time --abs-time)" || die "無法查詢 snap 更新狀態"
-    hold="$(awk '$1 == "hold:" {print $2}' <<< "$info")"
-    [ -n "$hold" ] || return 1
-    [ "$hold" != forever ] || return 0
-    until="$(date -u -d "$hold" +%s 2>/dev/null)" || return 1
-    [ "$until" -ge "$(date -u -d '+10 years' +%s)" ]
+    awk '$1 == "hold:" {print $2}' <<< "$info"
 }
+
+effective() { apt-config dump "$1" | grep -Fx "$1 \"$2\";" >/dev/null; }
 
 cmd="${1:-}"
 [ "$#" -le 1 ] || die "不認得的參數:$2(請看 --help)"
@@ -82,13 +81,19 @@ case "$cmd" in
             chmod 0644 "$tmp"
             mv "$tmp" "$FILE"
         fi
-        if command -v systemctl >/dev/null && timer_running_or_enabled; then
-            [ -e "$STATE/timer" ] || echo enabled > "$STATE/timer"
-            systemctl disable --now "$TIMER" || die "停用 $TIMER 失敗"
+        if command -v systemctl >/dev/null; then
+            now="$(timer_state)"
+            if timer_on "$now"; then
+                [ -e "$STATE/timer" ] || echo "$now" > "$STATE/timer"
+                systemctl disable --now "$TIMER" || die "停用 $TIMER 失敗"
+            fi
         fi
-        if command -v snap >/dev/null && ! snap_held; then
-            [ -e "$STATE/snap" ] || : > "$STATE/snap"
-            snap refresh --hold || die "暫停 snap 自動更新失敗"
+        if command -v snap >/dev/null; then
+            hold="$(snap_hold)"
+            if [ "$hold" != forever ]; then
+                [ -e "$STATE/snap" ] || echo "$hold" > "$STATE/snap"
+                snap refresh --hold || die "暫停 snap 自動更新失敗"
+            fi
         fi ;;
     check)
         errors=()
@@ -97,14 +102,15 @@ case "$cmd" in
         elif ! cmp -s "$FILE" <(expected); then
             errors+=("$FILE 內容不符")
         fi
-        if ! apt-config dump APT::Periodic::Unattended-Upgrade | grep -Fx 'APT::Periodic::Unattended-Upgrade "0";' >/dev/null; then
-            errors+=("APT::Periodic::Unattended-Upgrade 生效值不是 0")
+        effective APT::Periodic::Unattended-Upgrade 0 || errors+=("APT::Periodic::Unattended-Upgrade 生效值不是 0")
+        effective APT::Periodic::Update-Package-Lists 1 || errors+=("APT::Periodic::Update-Package-Lists 生效值不是 1")
+        if command -v systemctl >/dev/null; then
+            now="$(timer_state)"
+            if timer_on "$now"; then errors+=("$TIMER 仍啟用或執行中"); fi
         fi
-        if command -v systemctl >/dev/null && timer_running_or_enabled; then
-            errors+=("$TIMER 仍啟用或執行中")
-        fi
-        if command -v snap >/dev/null && ! snap_held; then
-            errors+=("snap 自動更新未無限期暫停")
+        if command -v snap >/dev/null; then
+            hold="$(snap_hold)"
+            [ "$hold" = forever ] || errors+=("snap 自動更新未無限期暫停")
         fi
         [ "${#errors[@]}" -eq 0 ] || die "${errors[*]}"
         log "APT 與 snap 自動更新檢查通過" ;;
@@ -117,11 +123,18 @@ case "$cmd" in
             rm -f "$FILE" "$ABSENT"
         fi
         if [ -e "$STATE/timer" ]; then
-            systemctl enable --now "$TIMER" || die "啟用 $TIMER 失敗"
+            now="$(cat "$STATE/timer")"
+            if [[ "$now" == enabled* ]]; then systemctl enable "$TIMER" || die "啟用 $TIMER 失敗"; fi
+            if [[ "$now" == *" active" ]]; then systemctl start "$TIMER" || die "啟動 $TIMER 失敗"; fi
             rm -f "$STATE/timer"
         fi
         if [ -e "$STATE/snap" ]; then
-            snap refresh --unhold || die "解除 snap 自動更新暫停失敗"
+            hold="$(cat "$STATE/snap")"
+            if [ -n "$hold" ] && [ "$(date -d "$hold" +%s)" -gt "$(date +%s)" ]; then
+                snap set system refresh.hold="$hold" || die "還原 snap 暫停期限失敗"
+            else
+                snap refresh --unhold || die "解除 snap 自動更新暫停失敗"
+            fi
             rm -f "$STATE/snap"
         fi ;;
 esac

@@ -146,7 +146,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 停止自動更新
 
-所有類別都在 `timesync` 後執行 `apthold`。APT 停用 `apt-daily-upgrade.timer`，保留 `apt-daily.timer`，每天更新套件清單，不自動安裝更新。有裝 snap 時無限期暫停自動更新，仍可手動執行 `snap refresh`，見 [snap 官方文件](https://snapcraft.io/docs/how-to-guides/manage-snaps/manage-updates/)。
+所有類別都在 `timesync` 後執行 `apthold`。主機改成每季手動更新一次，先更新一台，沒問題再更新其他台。APT 停用 `apt-daily-upgrade.timer`，保留 `apt-daily.timer`，每天更新套件清單，不自動安裝更新。有裝 snap 時無限期暫停自動更新，仍可手動執行 `snap refresh`，見 [snap 官方文件](https://snapcraft.io/docs/how-to-guides/manage-snaps/manage-updates/)。
 
 在目標機器上用一般帳號檢查 APT 設定檔、生效值、升級 timer 和 snap 暫停狀態。
 
