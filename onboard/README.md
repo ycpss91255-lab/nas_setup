@@ -55,7 +55,7 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 | `4` | 等[重開機](#重開機)的主機重開後，照提示從 `reboot` 續跑。若另有主機等 Docker，結束碼為 `3`，兩組指令分開列出 |
 | 其他 | 修正錯誤後照最後印出的指令[續跑](#主機設定與續跑) |
 
-GPU 類別會在上線時完成[驅動、容器工具與 GPU 監控設定](../gpu/README.md)。
+若要讓 rootless Docker 使用 GPU，上線後另做 [Docker 的 GPU 設定](#docker)。
 
 ## 事前準備
 
@@ -106,9 +106,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 已有使用者的主機先[盤點帳號與備份](../ldap/WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)。改 UID 會結束相關登入與程式。與 LDAP 同名時，同一人用 `--merge-to-ldap`，不同人先改名。
 
-設定 `CLASS_<類別>_GPU=yes` 後，`nvdriver` 先確認 NVIDIA 顯示卡。一般 x86_64 Ubuntu 主機缺驅動時會安裝 Ubuntu 預編模組與驅動，已有驅動時保留原分支。Jetson 和 DGX 廠商映像沿用內建驅動與 toolkit。一般主機需能連到 Ubuntu 和 NVIDIA 套件來源。
+啟用 `CLASS_<類別>_GPU=yes` 時，Jetson 先安裝 `jetson-stats` 並確認 `jtop` 服務執行中。`gpu`、`dgx` 先裝好 NVIDIA 驅動，再用下列指令確認。
 
-Jetson 會沿用執行中的主機 jtop。若服務未執行，流程會在目標機建置容器，同時執行 jtop 和 GPU exporter。首次建置需要連到 Docker Hub、Ubuntu 套件來源與 PyPI。
+```bash
+nvidia-smi
+```
+
+尚未就緒時，在這台專用的設定檔中將 `gpu-exporter` 加入 `CLASS_<類別>_SKIP`。準備好後移除該項，在管理端補跑。
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from gpu-exporter --until gpu-exporter
+```
 
 ### 密碼
 
@@ -158,7 +166,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 重開機
 
-`monitor` 後，管理端先確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用這個帳號從 `reboot` 做到指定的 `--until` 或 `verify`，包含需要的 `cleanup`。從頭跑完第一段後，第二段用主機名稱連線。直接從 `reboot`、`rootlessgpu`、`jetsonstats`、`gpu-exporter`、`cleanup` 或 `verify` 續跑時，若主機還沒拿到保留 IP，會沿用目前 IP 和主機金鑰別名，重開後也一樣，不會續租。直接執行 `onboard.sh` 預設採用 `manual`，沒提供該帳號的 sudo 密碼檔時，這一段會再問 sudo 密碼。
+`monitor` 後，管理端先確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用這個帳號從 `reboot` 做到指定的 `--until` 或 `verify`，包含需要的 `cleanup`。從頭跑完第一段後，第二段用主機名稱連線。直接從 `reboot`、`gpu-exporter`、`cleanup` 或 `verify` 續跑時，若主機還沒拿到保留 IP，會沿用目前 IP 和主機金鑰別名，重開後也一樣，不會續租。直接執行 `onboard.sh` 預設採用 `manual`，沒提供該帳號的 sudo 密碼檔時，這一段會再問 sudo 密碼。
 
 在目標機器執行 `bash onboard/reboot.sh check` 可以查看原因及套件。沒有 `/run/reboot-required` 時回傳 `0`，需要重開時回傳 `1`。`verify` 不檢查這個標記。已安裝 NVIDIA 驅動但下次開機的核心缺少 NVIDIA 模組時，兩種模式都會停止，請先修復驅動程式。
 
@@ -201,12 +209,11 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### Docker
 
-Docker 設定依下列順序執行。
+正常順序為 `engine`、`rootless`、`docker`：
 
 1. `engine` 在所有主機寫入 apt pin（`/etc/apt/preferences.d/docker-official`），並從 Docker 官方 apt 來源安裝 `docker-ce`。
-2. `nvtoolkit` 在 GPU 類別補裝 NVIDIA Container Toolkit。
-3. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，只有在 `/usr/local/sbin/lab-rootless-docker` 存在時才移除系統設定，保留使用者資料。移除時會停止受管的 rootless daemon 和容器。
-4. `docker` 預設為 `CLASS_<類別>_DOCKER=remove`。無論是否啟用 rootless Docker、是否有 drop-in，都會執行 `ldap/install-docker-access.sh remove --yes`。設為 `skip` 時略過清理。
+2. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，只有在 `/usr/local/sbin/lab-rootless-docker` 存在時才移除系統設定，保留使用者資料。移除時會停止受管的 rootless daemon 和容器。
+3. `docker` 預設為 `CLASS_<類別>_DOCKER=remove`。無論是否啟用 rootless Docker、是否有 drop-in，都會執行 `ldap/install-docker-access.sh remove --yes`。設為 `skip` 時略過清理。
 
 若 `rootless` 失敗，流程會在 `docker` 前停下，保留原有的 socket 權限。`remove --yes` 會刪除既有的 `ldap-docker-access.conf`，清除 rootful socket 上所有額外的具名使用者與群組 ACL，並檢查 socket 權限是否為 `root:docker 660`。本機 `docker` 群組成員仍可連線。要完全撤權見 [install-docker-access 的移除](../ldap/README.md#install-docker-access)。
 
@@ -247,7 +254,11 @@ sudo bash ldap/install-rootless-docker.sh check
 
 `CLASS_<類別>_ROOTLESS=no` 時略過手動使用者檢查，`verify` 仍確認 rootless 設定已移除。
 
-GPU 類別啟用 rootless 時，`reboot` 之後的 `rootlessgpu` 會設定 CDI。上線驗證會檢查主機設定。要確認個別帳號能執行 GPU 容器，可另外執行 `sudo bash gpu/install-rootless-gpu.sh check --user <帳號>`，詳見 [GPU 設定](../gpu/README.md)。
+上線流程不會設定 rootless Docker 的 GPU 存取。需要時依 [GPU 設定](../gpu/README.md)備妥腳本，在目標機執行。
+
+```bash
+sudo bash gpu/install-rootless-gpu.sh here
+```
 
 管理帳號建立時若還沒有本機 docker 群組，裝好後用上方單步指令重跑 `admin`，再重新登入確認群組。跳板機先看[SSH 轉送限制](#機器類別)。
 
@@ -297,7 +308,6 @@ bash monitor/zabbix/add-node.sh remove --host box-01
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker:rootful socket 沒有 LDAP 群組的 ACL;rootless 用 `install-rootless-docker.sh check` 檢查(有 `LDAP_CHECK_USER` 時也確認該帳號碰不到 rootful socket、自己的 daemon 有回應),`--rootless no` 的類別確認沒有 rootless 設定
 - syslog 送出一筆 `onboard-verify` 的測試訊息(用 `auth.notice`,在轉送到 NAS 的範圍內;要到 NAS 確認收到)
-- GPU 類別依序檢查驅動、toolkit、已啟用的 rootless GPU 設定和 Jetson 的 jtop 與指標
 - node-exporter 的 9100、GPU exporter 的 9835(Jetson 9101)有回應
 - 安全檢查(`verify.sh audit`):
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -397,7 +407,6 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `apthold` | 設定 APT 自動更新與排除清單 | [`apt-hold.sh`](apt-hold.sh) |
-| `nvdriver` | 檢查或安裝 NVIDIA 驅動，同時鎖定新裝的模組與核心 meta 套件 | [`install-nvidia-driver.sh`](../gpu/install-nvidia-driver.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
@@ -406,7 +415,6 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `sessionkey` | 安裝個人管理帳號的公鑰，未設 `SESSION_USER` 時不用做 | [`session-key.sh`](session-key.sh) |
 | `folders` | 掛載類別指定的 NAS 資料夾 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
-| `nvtoolkit` | 補裝 NVIDIA Container Toolkit | [`install-container-toolkit.sh`](../gpu/install-container-toolkit.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
@@ -416,8 +424,6 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `reboot` | [重開機](#重開機)與 NVIDIA 核心模組檢查 | [`reboot.sh`](reboot.sh) |
-| `rootlessgpu` | 啟用 rootless 時設定 GPU 存取 | [`install-rootless-gpu.sh`](../gpu/install-rootless-gpu.sh) |
-| `jetsonstats` | Jetson 沿用主機 jtop 或用容器提供 jtop 與 GPU 指標 | [`jetson-stats.sh`](../gpu/jetson-stats.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `cleanup` | 移除指定的安裝帳號 | [`remove-account.sh`](remove-account.sh) |
 | `verify` | 驗證主機設定與安全性，不檢查待重開標記 | [`verify.sh`](verify.sh) |
@@ -521,8 +527,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_ROOTLESS` | `yes`(預設)= 裝 rootless docker,`no` = 不裝,有設定就移除 |
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
-| `CLASS_<類別>_GPU` | `yes` 執行 `nvdriver`、`nvtoolkit`、`rootlessgpu`、`jetsonstats` 和 `gpu-exporter`，驗證時略過已跳過的步驟 |
-| `NVIDIA_BRANCH`、`CLASS_<類別>_NVIDIA_BRANCH` | 新裝驅動的三位數分支，預設 `595`，類別值優先 |
+| `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
 | `CLASS_<類別>_SERVER` | `yes` = 改成純 server 模式，不套用桌面修正，預設 `no` |
 | `CLASS_<類別>_OFFLINE_DAYS` | 連不到 NAS 時 LDAP 帳號離線登入的期限天數(交給 `install-sssd-ldap.sh --offline-days`)。沒設 = 30 天,`0` = 不過期(場域主機) |
 | `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
@@ -773,8 +778,7 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet <實驗室網段
   - sudoers 有 `NOPASSWD`、`Defaults !authenticate`,或指向不存在的帳號、群組(含空白的群組名照 sudoers 的 `\ `、雙引號寫法解析;`admin` 群組不存在時，Ubuntu 預設的 `%admin` 也算)
   - sssd 不是 active;可登入群組和預期不同
   - 沒有掛載 NAS 資料夾，或 `/etc/fstab` 的 NAS 資料夾區塊有、但沒有掛載的資料夾(NAS 資料夾是 automount,先 `ls` 觸發再用 `findmnt -T` 檢查，和 `verify.sh` 相同);rsyslog 不是 active 或沒有轉送;沒有校時來源;給了 `--nas`(或設定檔的 `NAS`)時，轉送目標要包含 NAS、校時來源只能是 NAS;`NAS` 是名稱時，在管理用電腦上解析成 IPv4 位址，名稱和位址都算。chrony 只算已選用或可合併的來源(`^*`、`^+`),連不上(`^?`)或判定錯誤(`^x`)的不算
-  - GPU 類別依序檢查驅動、toolkit、已啟用的 rootless GPU 設定和 Jetson 的 jtop 與指標
-- node-exporter 的 9100 沒有在聽
+  - node-exporter 的 9100 沒有在聽
   - 有 failed units(確認原因、處理後才算對齊)
   - subuid/subgid 裡不存在的帳號、`/home` 裡不存在帳號的家目錄
   - 沒有 drop-in 或 `authorized_keys`;sha256 和多數主機不同(兩邊一樣多時都列出)

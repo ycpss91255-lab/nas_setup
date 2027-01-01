@@ -1,71 +1,28 @@
-# NVIDIA GPU 上線設定
+# rootless docker 的 GPU
 
-[上線流程](../onboard/README.md)會替 `GPU=yes` 的類別執行以下模組。單獨操作時，在專案根目錄執行。驅動與 toolkit 遇到 Jetson、DGX 廠商映像或沒有 NVIDIA 顯示卡時會略過。
+這個腳本讓一般使用者的 rootless docker 能用 GPU。`--gpus all` 需要 Docker 29.2 或更新版本，舊版請用 `--device nvidia.com/gpu=all`。
+
+`check` 會在乾淨的環境中執行 Docker，使用者的 rootless dockerd 必須已啟動，且 `/run/user/<uid>/docker.sock` 必須是 socket。
+
+作法是 CDI。不改 `/etc/nvidia-container-runtime/config.toml`、`/etc/docker/daemon.json` 這兩個全域設定，也不設 `no-cgroups`,所以 rootful docker 和 k3s 的 GPU 不受影響。也不重啟 docker、containerd、k3s。
 
 ## 目錄
 
-- [NVIDIA 驅動](#nvidia-驅動)
-- [NVIDIA Container Toolkit](#nvidia-container-toolkit)
-- [Jetson 監控](#jetson-監控)
-- [Rootless Docker 的 GPU](#rootless-docker-的-gpu)
+- [用法](#用法)
 - [here 做的事](#here-做的事)
 - [為什麼這樣做](#為什麼這樣做)
 - [實測結果](#實測結果)
 - [限制](#限制)
 
-## NVIDIA 驅動
-
-```bash
-sudo gpu/install-nvidia-driver.sh here --branch 595
-sudo gpu/install-nvidia-driver.sh check
-sudo gpu/install-nvidia-driver.sh remove
-```
-
-`here` 保留既有驅動，檢查下次開機核心有 NVIDIA 模組。上線時加上 `--require-gpu`，一般主機沒有 NVIDIA 顯示卡會停止，請確認機器類別。
-
-新裝限 x86_64 Ubuntu。依已安裝的核心 meta 套件優先選最新 HWE，其次選 generic。模擬安裝若會移除套件或安裝 DKMS 就停止。安裝完成後檢查預編模組，並一起 hold 核心、模組和同分支 NVIDIA 套件，避免核心先升級而缺模組。未載入驅動時會標記需要重開機。若中斷，可用相同分支重跑。
-
-重開後用 `check` 比對下次核心的模組、目前核心與已載入的版本、`nvidia-smi -L` 和核心與模組 meta 的 hold 狀態。`remove` 依 `/var/lib/onboard/nvidia-driver/` 紀錄解除新增的 hold，只移除自裝的驅動與模組 meta 套件，保留核心。
-
-## NVIDIA Container Toolkit
-
-```bash
-sudo gpu/install-container-toolkit.sh here
-sudo gpu/install-container-toolkit.sh check
-sudo gpu/install-container-toolkit.sh remove
-```
-
-缺少 toolkit 時驗證 NVIDIA 來源的主金鑰指紋，再安裝套件。保留 Docker 設定，不重啟 Docker，也不 hold。`check` 確認有 `nvidia-ctk`。`remove` 只移除 `/var/lib/onboard/nvidia-container-toolkit/packages` 記錄的套件，保留來源與金鑰。
-
-## Jetson 監控
-
-```bash
-sudo gpu/jetson-stats.sh here
-sudo gpu/jetson-stats.sh check
-sudo gpu/jetson-stats.sh remove
-```
-
-主機 jtop 已執行時，沿用主機服務，由後續 `gpu-exporter` 安裝 exporter。否則建置 `local/jetson-stats:7.3.0`，以特權容器 `nas-jetson-stats` 共用主機 PID 和網路，同時執行 jtop 與 exporter。任一程序結束時容器會退出，由 Docker 重新啟動。
-
-`here --src <目錄>` 使用管理端已核對的 `jetson_exporter.py`。未指定目錄時，沿用 [GPU exporter 腳本](../monitor/client/install-gpu-exporter.sh) 下載並核對 SHA256。`check` 要求主機 jtop 或容器執行中，且 9101 提供 `jetson_gpu_usage_percent`。`remove` 只移除容器和映像。
-
-## Rootless Docker 的 GPU
-
-`install-rootless-gpu.sh` 讓一般使用者的 rootless docker 能用 GPU。`--gpus all` 需要 Docker 29.2 或更新版本，舊版請用 `--device nvidia.com/gpu=all`。
-
-`check --user <帳號>` 會在乾淨的環境中執行 Docker，使用者的 rootless dockerd 必須已啟動，且 `/run/user/<uid>/docker.sock` 必須是 socket。
-
-作法是 CDI。不改 `/etc/nvidia-container-runtime/config.toml`、`/etc/docker/daemon.json` 這兩個全域設定，也不設 `no-cgroups`,所以 rootful docker 和 k3s 的 GPU 不受影響。也不重啟 docker、containerd、k3s。
+## 用法
 
 ```bash
 sudo gpu/install-rootless-gpu.sh here
-sudo gpu/install-rootless-gpu.sh check
 sudo gpu/install-rootless-gpu.sh check --user <帳號>
 sudo gpu/install-rootless-gpu.sh remove
 ```
 
-- `check` 檢查 CDI、tmpfiles 和 Jetson udev 規則。動態 spec 有 refresh 單元時，還會檢查 path 和 service 是否永久啟用。
-- `check --user <帳號>` 需要該帳號的 rootless dockerd 已在執行。Jetson 上除了 `nvidia-smi -L`,還會在容器裡讀寫開啟 host1x 的 render node,因為只看 `nvidia-smi` 會漏掉 CUDA 用不了的情況。
+- `check`:該帳號的 rootless dockerd 要已經在跑。Jetson 上除了 `nvidia-smi -L`,還會在容器裡讀寫開啟 host1x 的 render node,因為只看 `nvidia-smi` 會漏掉 CUDA 用不了的情況。
 - `remove`:只還原 `here` 做過的事，做過什麼記在 `/var/lib/rootless-gpu/state`。原本就有的 CDI spec、原本就永久啟用(`systemctl is-enabled` 是 `enabled`)的 `nvidia-cdi-refresh` 都不關。`enabled-runtime` 這類暫時啟用的狀態會被改成永久啟用並記錄,remove 時關掉。Jetson 的節點權限是刪掉規則後重新套用系統原本的 udev 規則，手動改過的權限不會還原。render node 的預設權限只在 udev 的 add 事件套用，所以 remove 對它送 add 事件。
 
 ## here 做的事
