@@ -2,6 +2,7 @@
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/multi-host.sh"
 unset key
+B_DENIED='Permission denied|Too many authentication failures'
 
 batch_hosts_files() {
     local -n batch_list=$1
@@ -44,8 +45,8 @@ batch_save() {
 
 batch_rejected() {
     [ -s "$WORK/pw.$1" ] || return 1
-    case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*) return 0 ;; esac
-    [ ! -S "$WORK/cm-$1" ] && grep -q 'Permission denied' "$WORK/err.$1"
+    case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*) r_ssh "$1" true >/dev/null 2>&1; return ;; esac
+    [ ! -S "$WORK/cm-$1" ] && grep -Eq "$B_DENIED" "$WORK/err.$1"
 }
 
 batch_check_one() {
@@ -60,7 +61,7 @@ batch_check_one() {
 
 batch_no_key() {
     [ ! -e "$WORK/nokey.$1" ] || return 0
-    grep -Eq 'Permission denied|Too many authentication failures' "$WORK/key.$1" || { cat "$WORK/key.$1" >&2; return 1; }
+    grep -Eq "$B_DENIED" "$WORK/key.$1" || { cat "$WORK/key.$1" >&2; return 1; }
     mv "$WORK/key.$1" "$WORK/nokey.$1"
 }
 
@@ -142,22 +143,23 @@ batch_script() {
 }
 
 batch_stop() {
-    local rdir="${T_RDIR[$B_I]:-}" match groups
-    [ "$B_DONE" -eq 0 ] && [[ "$rdir" =~ ^/tmp/[A-Za-z0-9.-]+$ ]] || return 0
+    local rdir="${T_RDIR[$B_I]:-}" left="$WORK/left.$B_I" match groups
+    if [ "$B_DONE" -eq 1 ] || ! [[ "$rdir" =~ ^/tmp/[A-Za-z0-9.-]+$ ]]; then rm -f "$left"; return 0; fi
+    echo "$rdir" > "$left"
     match="[/]${rdir#/}"
-    groups="$(r_ssh "$B_I" "pgrep -f '$match' | xargs -r ps -o pgid= -p | sort -u | paste -sd, - | tr -d ' '")" || groups=lost
-    batch_root "$B_I" "pkill -TERM -f '$match'" || true
-    if [ "$groups" != lost ] && { [ -z "$groups" ] || r_ssh "$B_I" "bash -c 'for n in {1..20}; do pgrep -g $groups >/dev/null || exit 0; sleep 1; done; exit 1'"; }; then
-        r_ssh "$B_I" "rm -rf '$rdir'" || true
-    else
-        echo "遠端可能還在執行,保留 $rdir" >&2
-        echo "$rdir" > "$WORK/left.$B_I"
+    groups="$(batch_root "$B_I" "bash -c 'p=\$(pgrep -d, -f \"$match\") || { [ \$? -eq 1 ]; exit; }; g=\$(ps -o pgid= -p \$p) || exit 3; echo \$g'")" || return 0
+    if [ -n "$groups" ]; then
+        batch_root "$B_I" "pkill -TERM -f '$match'" || true
+        batch_root "$B_I" "bash -c 'for n in {1..20}; do pgrep -g ${groups// /,} >/dev/null; r=\$?; [ \$r -ne 1 ] || exit 0; [ \$r -eq 0 ] || exit 3; sleep 1; done; exit 1'" || return 0
     fi
+    r_ssh "$B_I" "rm -rf '$rdir'" || return 0
+    rm -f "$left"
 }
 
 batch_run_one() {
     local rc=0
     B_I="${B_INDEX[$1]}"; B_DONE=0
+    echo "遠端暫存目錄" > "$WORK/left.$B_I"
     trap batch_stop EXIT
     run_on "$B_I" || rc=$?
     B_DONE=1
@@ -169,7 +171,7 @@ batch_run() {
     local i names=()
     for i; do names+=("${B_NAMES[$i]}"); done
     B_STATUS=0
-    mh_run --jobs "$JOBS" -- batch_run_one "${names[@]}" || B_STATUS=$?
+    mh_run --jobs "$JOBS" --grace 60 -- batch_run_one "${names[@]}" || B_STATUS=$?
     for i; do
         case "${MH_STATE[${B_NAMES[$i]}]}" in
             ok)      results+=("完成    ${T_SHOW[$i]}") ;;
