@@ -240,24 +240,28 @@ bash cleanup-ldap-user.sh --user <帳號> --nas <NAS_IP> --domain <LDAP_DOMAIN> 
 
 ## 4. remove:移除節點(或重裝)
 
-全部在你的電腦執行，用節點的**本機管理員**登入(移除 LDAP 後 LDAP 帳號就登不進去)。沒裝過的略過:
+在管理用電腦的 `ldap/` 目錄執行 [remove-host.sh](../onboard/remove-host.sh)。先預覽並核對名稱、IP、登入者和要移除的項目，確認後再加 `--apply`。`onboard.conf` 必須存在且可讀，腳本會讀取選填的 `SSH_IDENTITY`。請用 `--user` 指定本機管理帳號，移除 SSSD 後 LDAP 帳號將無法登入。
 
 ```sh
-bash install-docker-access.sh --remove --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../monitor/client/remove-gpu-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../monitor/client/remove-node-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../syslog/remove-syslog.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../desktop/remove-desktop-fixes.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
+bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號>
+bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 ```
 
-不再使用這台的話，再到其他地方拿掉它:
+預檢以 `add-host.sh remove --dry-run` 的 `IP:` 為準。`getent`、狀態檔和 `--ip` 有值時必須一致。每次都會查 NAS 的 `DNS_HOSTS` 與 `DHCPD_CONF`，確認這個 IP 沒有配給其他名稱，修改 NAS 前會再核對一次。若狀態檔的 IP 不符，先確認舊紀錄已不適用，再刪除提示中的檔案。`NAS_SSH` 含 `@`、NFS 網段仍允許該 IP，或任一資料夾的允許名單只剩這台時，預檢都會停止。
 
-- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 一定要拿掉這台的 IP。
-- **監控**:從 `nodes.yml` 刪掉這台，再到 Zabbix 網頁刪除主機(見 [monitor/README.md「加減機器」](../monitor/README.md#加減機器))。
-- **DHCP 保留**:刪掉這台的保留 IP(見 [dhcp/README.md](../dhcp/README.md))。
-- **DNS 紀錄**:有替這台建名稱的話一併刪掉。
+SSH 沿用名稱對應的金鑰設定，固定連到核對過的 IP。在線預檢放行登入畫面和 linger 留下的使用者管理程序、桌面背景服務與 Docker 服務，自訂的使用者服務會擋。其他使用者的工作階段、背景工作與執行中的工作容器會擋下移除。root 的非 moby shim，以及 Docker socket 消失後仍在執行的 moby shim 也會擋。移除前另查本機管理帳號與系統 Docker 容器，只允許兩個監控 exporter。若處理 ACL 後 Docker socket 權限不符 `root:docker 660`，`install-docker-access.sh` 會停止。
+
+腳本先移除節點設定，其中 LDAP CA 先於 SSSD 移除，避免更動還原的 `sssd.conf`。人用的本機帳號（含管理與備援帳號）都保留。GPU exporter 會刪除自己建立的 `nas-gpu-exporter` 系統帳號，桌面修正會刪除補建的 malcontent 系統帳號。接著移除 **Zabbix 主機及其歷史資料**、`nodes.yml` 紀錄、NAS 的 NFS 單一 IP 規則、DHCP 保留、DNS、SSH 設定和主機清單。
+
+上次已完成主機端時，續跑仍會登入，並用 sudo 以 root 做唯讀複查，略過主機端移除模組。請自行確認主機已關機或拆走才加 `--offline`。只探測 22 埠無法證明主機已關機。離線時若上次已完成主機端，會顯示「完成（上次已處理）」，否則列為「沒有清到」並保留狀態檔供補清。只有全部完成才刪除狀態檔並清掉管理電腦的舊主機金鑰，還有未涵蓋項目時兩者都保留，補上後重跑會接著做；狀態檔已記錄拿掉網路設定、add-host 卻又查到同名紀錄時（可能已重新上線）會停止，不沿用舊狀態檔。
+
+有 `publish-guides.sh` 的設定檔（`--guide-config`）時，會從 SSH 主機清單與範本拿掉這台，接著重建並發佈連線說明，已簽章的 Windows 腳本不會被蓋掉。mdns、noise、time-sync 沒有移除功能，保留不還原，結尾會列出。缺少 `monitor/zabbix/add-node.sh`、沒有連線說明設定檔、需要發佈卻缺少 `publish-guides.sh`，或主機端沒有清到時，執行後回傳 2。全部完成後再跑同一個指令會顯示「已移除」並回傳 0；沒有連線說明設定檔或缺少 add-node.sh 時無法核對，回傳 2。密碼、續跑與結束碼見[移除主機](../onboard/README.md#移除主機)。
+
+需要個別處理時可直接使用各模組。
+
+- 監控與紀錄可用 [GPU exporter](../monitor/client/remove-gpu-exporter.sh)、[node exporter](../monitor/client/remove-node-exporter.sh)、[主機稽核](../onboard/host-audit.sh)、[syslog](../syslog/remove-syslog.sh)。
+- 節點設定可用 [Docker 存取權](install-docker-access.sh)、[rootless Docker](install-rootless-docker.sh)、[NAS 掛載](remove-nas-folders.sh)、[家目錄權限](install-home-perms.sh)、[桌面修正](../desktop/remove-desktop-fixes.sh)、[SSSD](remove-sssd-ldap.sh)、[LDAP CA](install-ldap-ca.sh)、[APT 自動更新](../onboard/apt-hold.sh)。
+- NAS 與網路可用 [NFS 允許名單](nas-nfs-access.sh)、[DHCP、DNS 與主機清單](../network/add-host.sh)。監控另見[加減機器](../monitor/README.md#加減機器)。
 
 腳本不會還原的:
 

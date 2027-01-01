@@ -13,8 +13,9 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /etc/rsyslog.d/40-nas-audit-filter.conf /etc/rsyslog.d/10-sshd-log.conf
        /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf
-       /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /var/lib/onboard/apt-hold /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(access-sync admin-account admin-key admin-password admin-rename apt-hold cleanup-orphans docker-engine docker-gc fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns migrate-local-account new-host nfs-access onboard publish-guides release-upgrade remove-tailscale ssh-guide sshd-glob sshd-log sudo-variant time-sync user-ssh-key verify wifi-group)
+       /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /var/lib/onboard/apt-hold /home/alice /etc/audit /etc/profile.d/nas-history.sh /usr/local/bin/lab-device /etc/lab-device /var/lib/lab-device
+       /etc/udev/rules.d/71-lab-device.rules /etc/systemd/system/lab-device-sync.service /etc/systemd/system/lab-device-sync.timer "/etc/guard.bak-$(date +%Y%m%d)")
+TARGETS=(access-sync admin-account admin-key admin-password admin-rename apt-hold cleanup-orphans docker-engine docker-gc fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns migrate-local-account new-host nfs-access onboard publish-guides release-upgrade remove-host remove-tailscale ssh-guide sshd-glob sshd-log sudo-variant time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -57,7 +58,8 @@ setup() {
              /etc/rsyslog.d/10-sshd-log.conf /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \
              /root/.ssh/config /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf \
-             /var/spool/cron/crontabs/old-admin /home/alice/guard "/etc/guard.bak-$(date +%Y%m%d)" \
+             /var/spool/cron/crontabs/old-admin /home/alice/guard /usr/local/bin/lab-device /etc/lab-device/config /var/lib/lab-device/state.json \
+             /etc/udev/rules.d/71-lab-device.rules /etc/systemd/system/lab-device-sync.service /etc/systemd/system/lab-device-sync.timer "/etc/guard.bak-$(date +%Y%m%d)" \
              /etc/sudoers.d/99-guard /root/backup-guard/guard /srv/old-admin/guard \
              /var/lib/systemd/linger/old-admin; do
         mkdir -p "$(dirname "$p")"
@@ -118,6 +120,7 @@ guard() {
 @test "teardown 防護:new-host.bats 在非容器環境不動真實檔案" { guard new-host; }
 @test "teardown 防護:nfs-access.bats 在非容器環境不動真實檔案" { guard nfs-access; }
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
+@test "teardown 防護:remove-host.bats 在非容器環境不動真實檔案" { guard remove-host; }
 @test "teardown 防護:publish-guides.bats 在非容器環境不動真實檔案" { guard publish-guides; }
 @test "teardown 防護:release-upgrade.bats 在非容器環境不動真實檔案" { guard release-upgrade; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
