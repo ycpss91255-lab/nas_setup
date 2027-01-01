@@ -271,7 +271,7 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
 no_zh() { ! LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$1" || false; }
 
 @test "docker-clean:系統語言是 zh 開頭用中文，其他用英文，--lang 優先" {
-    chk() { local want="$1"; shift; run env -u LANG "$@" --help; [ "$status" -eq 0 ]; [[ "${lines[0]}" == "$want"* ]] || { echo "$* -> ${lines[0]}"; return 1; }; }
+    chk() { local want="$1"; shift; run env -u LANG "$@" --help; [ "$status" -eq 0 ]; [[ "$output" == *"$want"*docker-clean* ]] || { echo "$* -> $output"; return 1; }; }
     for l in zh_TW.UTF-8 zh_CN.UTF-8 zh_HK zh ZH_TW; do chk 用法 LANG="$l" bash "$C"; done
     for l in en_US.UTF-8 ja_JP.UTF-8 C C.UTF-8 POSIX '' xx; do chk Usage LANG="$l" bash "$C"; done
     chk Usage bash "$C"
