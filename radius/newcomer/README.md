@@ -28,7 +28,7 @@
 
 未經核准，不得在任何設備（主機、容器、虛擬機）安裝或啟用私人 VPN、反向代理或內網穿透工具，例如 Tailscale、ZeroTier、WireGuard、OpenVPN、Ngrok、Cloudflare Tunnel。
 
-### 管理員（Admin）權限
+### 管理員 (Admin) 權限
 
 - 需要 Admin 權限：可以申請，但要一起負責管理、維護、修正問題。改壞了要負責修好。
 - 不想負責管理：維持一般使用者權限，專心使用自己的程式，環境由管理員決定。
@@ -38,7 +38,7 @@
 
 ## Wi-Fi
 
-- 照 [Wi-Fi/README.md](Wi-Fi/README.md) 操作：先查出裝置的網卡位址（MAC）交給管理員，等管理員開通後再連線。
+- 照 [Wi-Fi/README.md](Wi-Fi/README.md) 操作：先查出裝置的網卡位址 (MAC) 交給管理員，等管理員開通後再連線。
 
 ## NAS
 
@@ -84,7 +84,7 @@ NAS 要在實驗室網路裡才打得開，所以先連 Wi-Fi。
 - **Windows**
   1. 點兩下 `nas-ca.crt`，點「安裝憑證 (Install Certificate)」。
   2. 選「目前使用者 (Current User)」→「將所有憑證放入以下的存放區 (Place all certificates in the following store)」→「受信任的根憑證授權單位 (Trusted Root Certification Authorities)」。
-  3. 跳出警告時，指紋（sha1）是 `YOUR_NAS_CA_SHA1` 才選「是 (Yes)」。
+  3. 跳出警告時，指紋 (sha1) 是 `YOUR_NAS_CA_SHA1` 才選「是 (Yes)」。
 - **Linux**：在瀏覽器設定搜尋「憑證 (Certificates)」，匯入 `nas-ca.crt`，勾選信任網站。
 - **macOS**
   1. 點兩下 `nas-ca.crt`，加入「鑰匙圈存取 (Keychain Access)」。
