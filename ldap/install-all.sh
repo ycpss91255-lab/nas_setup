@@ -257,8 +257,8 @@ if [ ${#HOSTS[@]} -gt 1 ]; then
         mh_valid "$a" || exit 1
         [ -z "${LOGIN_OF[$a]:-}" ] || die "目標機器重複:$a"
         LOGIN_OF[$a]="$h"; ACTIVE+=("$a")
-        key="$(ssh -G "$a" 2>/dev/null | awk '$1=="hostname" {h=$2} $1=="port" {p=$2} END {print h":"p}' || true)"
-        [ "${key%%:*}" ] || key="$a"
+        key="$(ssh -G "$a" 2>/dev/null | awk '$1=="hostname" {h=$2} $1=="port" {p=$2} END {if (h) print h":"p}' || true)"
+        key="${key:-$a}"
         [ -z "${SEEN[${key,,}]:-}" ] || die "目標機器重複:${SEEN[${key,,}]} 和 $a 是同一台"
         SEEN[${key,,}]="$a"
     done
@@ -349,7 +349,7 @@ step_one() {
     start="$(stat -c %s -- "$MH_LOG_DIR/$1.log")"
     INSTALL_ALL_SECRETS="$S23" bash "${STEP[@]}" --host "${LDAP_ADMIN}@$1" --yes && return 0
     out="$(tail -c "+$((start+1))" -- "$MH_LOG_DIR/$1.log")"
-    ! grep -Eq 'Permission denied \(|無法使用 (sudo|docker)\(' <<< "$out" || return 77
+    ! grep -Eq 'Permission denied \(|無法使用 sudo\(' <<< "$out" || return 77
     if grep -Eq 'SSH (密碼)?登入失敗' <<< "$out" && ! grep -Eq '^(ssh|kex_exchange_identification): |^Connection |^Host key ' <<< "$out"; then return 77; fi
     return 1
 }

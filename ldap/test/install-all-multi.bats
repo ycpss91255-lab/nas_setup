@@ -20,7 +20,7 @@ case "$h" in
 esac
 SH
     chmod +x "$T/bin/ssh"
-    sed -i '2i if [ "$1" = -G ]; then case "$2" in alias*) echo "hostname same" ;; *) echo "hostname $2" ;; esac; echo "port 22"; exit 0; fi' "$T/bin/ssh"
+    sed -i '2i if [ "$1" = -G ]; then case "$2" in alias*) echo "hostname same" ;; six*) echo "hostname ::ffff:192.0.2.1" ;; *) echo "hostname $2" ;; esac; echo "port 22"; exit 0; fi' "$T/bin/ssh"
     for s in 1:ldap/install-sssd-ldap 2:ldap/fix-local-uid 3:ldap/install-nas-folders 4:syslog/install-syslog \
              5:monitor/client/install-node-exporter 6:ldap/install-docker-access; do
         { printf '#!/bin/bash\nn=%s\n' "${s%%:*}"; cat <<'SH'; } > "$T/r/${s#*:}.sh"
@@ -113,13 +113,12 @@ later() {
     [[ "$output" == *"失敗(密碼被拒或無法使用 sudo)  n2"*"未執行  n3"*"--from 3 --host op@n2,op@n3"* ]]
 }
 
-@test "第 5 步用密碼執行 sudo 失敗也不再試還沒做的" {
-    grep -qF '無法使用 docker(不在 docker 群組' /repo/monitor/client/install-node-exporter.sh
+@test "第 5 步有一台 docker 不能用，其他台照做" {
     FAIL="sudo5:n2" run later --from 5 --jobs 1 --host op@n1,op@n2,op@n3
     echo "$output"
     [ "$status" -eq 1 ]
-    ! grep -q '^5 alice@n3' "$T/steps" || false
-    [[ "$output" == *"未執行  n3"* ]]
+    grep -q '^5 alice@n3' "$T/steps"
+    [[ "$output" == *"失敗  n2"* ]]
 }
 
 @test "第 3 步登入失敗沒有說明原因時停止，連不上的不影響其他台" {
@@ -135,12 +134,14 @@ later() {
 }
 
 @test "兩個名稱指到同一台時，從第 3 步開始也在連線前停止" {
-    run later --from 3 --host op@alias1,op@alias2
-    echo "$output"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"重複"* ]]
-    [ ! -e "$T/steps" ]
-    [ ! -e "$T/logins" ]
+    for n in alias six; do
+        run later --from 3 --host "op@${n}1,op@${n}2"
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"重複"* ]]
+        [ ! -e "$T/steps" ]
+        [ ! -e "$T/logins" ]
+    done
 }
 
 @test "空的主機清單停止，不改用 CFG_HOSTS" {
