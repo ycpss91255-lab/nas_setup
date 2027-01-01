@@ -117,10 +117,10 @@ def timestamp(stamp):
     return datetime.fromisoformat(stamp).timestamp()
 
 
-def confirm_key(state, connection, now):
+def confirm_key(state, connection, stamp, now):
     entry = state["pending"].pop(connection)
     host, ip, port = json.loads(connection)
-    return record(state, host, ip, entry["user"], "key", 1, entry["stamp"], now)
+    return record(state, host, ip, entry["user"], "key", 1, stamp, now)
 
 
 def sudo_event(message, host, missing):
@@ -156,14 +156,14 @@ def notify(state, source, group, now):
 def process(state, line):
     match = re.match(r"<\d+>1 (\S+) (\S+) (sshd(?:-session)?|sudo) \S+ - - \3(?:\[\d+\])?:\s*(.*)", line)
     if not match:
-        return
+        return []
     stamp, host, program, message = match.groups()
     message = message.rstrip()
     try:
         when = datetime.fromisoformat(stamp)
         event_time = when.timestamp()
     except (ValueError, OverflowError, OSError):
-        return
+        return []
     now = time.time()
     if event_time > now + 300:
         event_time = now
@@ -176,6 +176,14 @@ def process(state, line):
         state["suppressed"] = {k: t for k, t in state.get("suppressed", {}).items() if t > now}
         state["cleanup"] = now + 60
         state["counted"] = {k: t for k, t in state.get("counted", {}).items() if now - t < 1800}
+    alerts = list(confirm_expired(state, event_time, now))
+    alert = process_event(state, host, program, message, stamp, event_time, now)
+    if alert:
+        alerts.append(alert)
+    return alerts
+
+
+def process_event(state, host, program, message, stamp, event_time, now):
     if program == "sudo":
         event = sudo_event(message, host, state.setdefault("missing", {}))
         if event:
@@ -200,13 +208,17 @@ def process(state, line):
     if method == "end":
         counted.pop(connection, None)
         if connection in pending:
-            return confirm_key(state, connection, now)
+            return confirm_key(state, connection, stamp, now)
         return
     pending.pop(connection, None)
     if method == "password":
         counted[connection] = now
     else:
         counted.pop(connection, None)
+        for other, entry in list(pending.items()):
+            if (entry["user"] == user and json.loads(other)[:2] == [host, ip]
+                    and timestamp(entry["stamp"]) < event_time):
+                del pending[other]
     return record(state, host, ip, user, method, count, stamp, now)
 
 
@@ -318,24 +330,34 @@ def read_log(source, state, final=False):
     for line in source:
         if not final and not line.endswith(b"\n"):
             break
-        alert = process(state, line.decode(errors="replace"))
+        alerts = process(state, line.decode(errors="replace"))
         state.update(inode=info.st_ino, offset=source.tell())
-        if alert:
+        for alert in alerts:
             syslog_err(*alert)
+        if alerts:
             save(state)
+
+
+def confirm_expired(state, cutoff, now):
+    pending = state.get("pending", {})
+    expired = [k for k, entry in pending.items() if cutoff - timestamp(entry["stamp"]) >= 180]
+    for connection in sorted(expired, key=lambda k: timestamp(pending[k]["stamp"])):
+        state.setdefault("counted", {})[connection] = now
+        first = datetime.fromisoformat(pending[connection]["stamp"])
+        stamp = datetime.fromtimestamp(first.timestamp() + 180, first.tzinfo).isoformat()
+        alert = confirm_key(state, connection, stamp, now)
+        if alert:
+            yield alert
 
 
 def expire_pending(state):
     now = time.time()
     pending = state.get("pending", {})
-    expired = [k for k, entry in pending.items() if now - timestamp(entry["stamp"]) >= 180]
-    for connection in sorted(expired, key=lambda k: timestamp(pending[k]["stamp"])):
-        state.setdefault("counted", {})[connection] = now
-        alert = confirm_key(state, connection, now)
-        if alert:
-            syslog_err(*alert)
-            save(state)
-    return bool(expired)
+    before = len(pending)
+    for alert in confirm_expired(state, now, now):
+        syslog_err(*alert)
+        save(state)
+    return len(pending) != before
 
 
 STATE_ERRORS = (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError)

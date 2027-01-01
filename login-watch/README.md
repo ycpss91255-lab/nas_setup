@@ -20,8 +20,8 @@ SSH 同時接受 `sshd` 和 `sshd-session`。來源取自紀錄尾端最後一�
 以目標主機、來源 IP 和來源埠識別同一條 SSH 連線，前後紀錄的 PID 可以不同。
 
 - 收到 `Failed publickey` 時，先記下帳號與最早被拒的時間。同一條連線即使有多把公鑰被拒，或紀錄合併為 `message repeated N times`，也只保留一筆待定紀錄。待定紀錄最多 1,000 筆，超過時先丟棄最舊的紀錄。
-- 同一條連線若出現 `Accepted`，就清除待定紀錄並照常處理登入成功。若出現 `Failed password`，就清除待定紀錄，逐次計算密碼錯誤。這條連線後續被拒的公鑰也不再計次。
-- 收到含 `authenticating user` 或 `invalid user` 的 `Connection closed by`、`Connection reset by`、`Disconnected from` 或 `Disconnecting` 時，有待定紀錄才計一次公鑰失敗。若未收到結束紀錄，待定滿 180 秒也計一次。兩者都以首次被拒的時間為失敗時間。每輪輪詢都依容器時間檢查，即使沒有新紀錄也會處理，並沿用上述時差修正與補讀規則。
+- 同一條連線若出現 `Accepted`，就清除該連線的待定紀錄，以及同主機、同來源 IP、同帳號在登入成功前的其他待定紀錄，並照常處理登入成功。若出現 `Failed password`，就清除待定紀錄，逐次計算密碼錯誤。這條連線後續被拒的公鑰也不再計次。
+- 收到含 `authenticating user` 或 `invalid user` 的 `Connection closed by`、`Connection reset by`、`Disconnected from` 或 `Disconnecting` 時，有待定紀錄才計一次公鑰失敗。若未收到結束紀錄，待定滿 180 秒也計一次。收到結束紀錄時，以該行的時間為失敗時間；逾時則以首次被拒的時間加上 180 秒為失敗時間。處理每行 sshd 或 sudo 紀錄前，會先依時間順序確認截至該行時間已逾時的待定紀錄。每輪輪詢都依容器時間檢查，即使沒有新紀錄也會處理，並沿用上述時差修正與補讀規則。
 
 同一來源 IP、目標主機和帳號的公鑰與密碼失敗合併計算，共用上述 3 次門檻、通知上限、恢復與靜默重設規則。信件類型只看達到門檻時仍在 10 分鐘內的失敗紀錄，分為 `(ssh password)`、`(ssh key)` 和 `(ssh key and password)`。恢復信沿用發生信的類型。sudo 仍顯示 `(sudo)`。
 
