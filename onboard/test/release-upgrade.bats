@@ -663,6 +663,8 @@ CONF
     sleep 0.05
     echo current > "$D/upgrade.boot-id"
     sleep 0.05
+    chmod 600 "$L/old.sources.distUpgrade"
+    echo other > "$R/etc/apt/other.conf.distUpgrade"
     for f in "$R/etc/apt/sources.list" "$L/ubuntu.sources"; do
         echo 'Suites: noble' > "$f.distUpgrade"
         echo 'Suites: resolute' > "$f"
@@ -679,6 +681,7 @@ CONF
     done
     [ ! -e "$L/ubuntu.sources.distUpgrade" ]
     [ -e "$L/old.sources.distUpgrade" ]
+    [ ! -e "$R/etc/apt/other.conf" ]
     [ "$(calls | grep -c '^apt-get update')" -eq 1 ]
     invoke abort
     [ "$status" -eq 0 ]
@@ -691,10 +694,21 @@ CONF
     stub apt-get 'exit 100'
     echo 24.04 > "$D/version.before"
     echo current > "$D/upgrade.boot-id"
+    mkdir -p "${cfg%/*}"
+    touch "$cfg"
     sleep 0.05
     echo 'Suites: noble' > "$R/etc/apt/sources.list.distUpgrade"
     invoke abort
     [ "$status" -eq 1 ]
     [[ $output == *"apt-get update"* ]]
     grep noble "$R/etc/apt/sources.list"
+    [ -e "$cfg" ]
+    invoke abort
+    [ "$status" -eq 1 ]
+    stub apt-get
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/etc/apt/sources.list.distUpgrade" ]
+    [ ! -e "$cfg" ]
+    [ "$(calls | grep -c '^lslocks ')" -eq 3 ]
 }

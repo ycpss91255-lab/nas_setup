@@ -529,3 +529,25 @@ at_phase() { [ "$(cat "$A/phase")" = "$1" ]; }
     grep 升級中斷 "$A/reason"
     if calls | grep -E '^ru (update|start)'; then false; fi
 }
+
+@test "中斷後來源已被改過就停下要求放棄，內容相同才重新啟動" {
+    prepare_auto
+    L=$R/etc/apt/sources.list.d/ubuntu.sources
+    for rc in '' 1; do
+        echo upgrade > "$A/phase"
+        rm -f "$D/upgrade.rc"
+        touch "$A/started" "$D/upgrade.boot-id"
+        if [[ $rc ]]; then echo "$rc" > "$D/upgrade.rc"; fi
+        sleep 0.05
+        echo noble > "$L.distUpgrade"
+        echo resolute > "$L"
+        drive
+        [ "$status" -eq 1 ]
+        at_phase upgrade
+        grep '套件來源.*放棄' "$A/reason"
+    done
+    if calls | grep '^ru start'; then false; fi
+    echo noble > "$L"
+    drive
+    at_phase rebooted2
+}
