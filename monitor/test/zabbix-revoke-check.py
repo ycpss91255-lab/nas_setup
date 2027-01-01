@@ -77,10 +77,10 @@ def token(session, label, owner="cat"):
 
 
 class Browser:
-    def __init__(self):
+    def __init__(self, name="cat"):
         self.client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.client.open(WEB + "index.php", timeout=30).read()
-        form = urllib.parse.urlencode(dict(name="cat", password="pw-cat", autologin="1", enter="Sign in"))
+        form = urllib.parse.urlencode(dict(name=name, password="pw-" + name, autologin="1", enter="Sign in"))
         self.client.open(WEB + "index.php", form.encode(), timeout=30).read()
 
     def active(self):
@@ -162,7 +162,7 @@ def recipient(session):
     before, = users("example")
     web, untouched = Browser(), Browser()
     reserve = login("cat")
-    key = token(session, "example-recipient")
+    key = token(admin, "example-recipient")
     check("收件人停權前各種存取有效", web.active() and untouched.active() and all(access(a) for a in (session, reserve, key)))
     operation = {"operationtype": "0", "esc_step_from": "1", "esc_step_to": "1",
                  "opmessage": {"default_msg": "1", "mediatypeid": "0"}, "opmessage_usr": [{"userid": uid}]}
@@ -198,7 +198,16 @@ def recipient(session):
     return fresh
 
 
+def ordinary(names):
+    group, = api("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": "LDAP admins"}}, admin)
+    api("userdirectory.update", {"userdirectoryid": directory()["userdirectoryid"],
+                                 "provision_groups": [{"name": "example-admins", "roleid": "2",
+                                                       "user_groups": [{"usrgrpid": group["usrgrpid"]}]}]}, admin)
+    api("user.provision", [users(name)[0]["userid"] for name in names], admin)
+
+
 def collision():
+    ordinary(["cat"])
     original, = users("cat")
     group, = api("usergroup.create", {"name": "ExampleInternal", "gui_access": "1"}, admin)["usrgrpids"]
     local, = api("user.create", {"username": "CAT", "passwd": "Example-Local-927!", "roleid": "1",
@@ -211,11 +220,13 @@ def collision():
     api("user.delete", [local], admin)
     api("usergroup.delete", [group], admin)
     revoke("restore", "cat")
+    setup()
     check("重建 LDAP 帳號", access(login("cat")) and groups() == {"LDAP admins"})
 
 
 def concurrent():
     names = ("example", "unseen")
+    ordinary(names)
     barrier = threading.Barrier(2)
 
     def suspend(name):
@@ -233,6 +244,7 @@ def concurrent():
     for name in names:
         check(f"並行停權後 {name} 已排除", f"(uid={name})" in value and not users(name) and denied(login, name))
         revoke("check", name)
+    setup()
     check("並行停權後沒有殘鎖", not api("usergroup.get", {"filter": {"name": "zabbix-revoke lock"}}, admin))
 
 
@@ -280,23 +292,46 @@ def exercise():
         return True
 
     check("停權前本人擁有儀表板和地圖", owns(owner))
-    started = time.monotonic()
-    revoke("suspend", "cat")
-    check("工作階段、網頁 cookie、token 失效", denied(access, current) and not web.active() and denied(access, key))
-    check("預設撤銷代建給超級管理者的 token", denied(access, delegated))
-    print(f"ok   - 停權至確認失效耗時 {time.monotonic() - started:.3f} 秒")
+    for args in (("suspend", "cat"), ("preview", "suspend", "cat")):
+        result = run_cli(*args)
+        check("超級管理者改用鎖定流程", result.returncode == 1 and "zabbix-lockdown.sh cat" in result.stdout
+              and access(current) and web.active() and owns(owner) and not directory()["search_filter"])
+    local_group, = api("usergroup.create", {"name": "ExtraLocal", "gui_access": "1"}, admin)["usrgrpids"]
+    local_password = "Local-Example-987!"
+    for name, role in (("LocalAdmin", "3"), ("LocalUser", "1")):
+        api("user.create", {"username": name, "passwd": local_password, "roleid": role,
+                            "usrgrps": [{"usrgrpid": local_group}]}, admin)
+    local_session = login("LocalAdmin", local_password)
+    second, = api("userdirectory.create", {"name": "Second", "idp_type": "1", "host": "ldaps://ldap.example.test",
+                  "port": "636", "base_dn": "ou=people,dc=example,dc=com", "search_attribute": "uid"}, admin)["userdirectoryids"]
+    linked, = api("usergroup.create", {"name": "SecondGroup", "gui_access": "2",
+                                       "userdirectoryid": second}, admin)["usrgrpids"]
+    old_admin = admin
+    check("一般 LDAP 帳號可登入", Browser("regular").active())
+    print("lockdown", flush=True)
+    check("鎖定流程完成", input() == "done")
+    admin = login("Admin")
+    check("清理後本機只留操作者可登入", denied(access, old_admin) and denied(access, local_session)
+          and all(denied(login, name, local_password) for name in ("LocalAdmin", "LocalUser")))
+    check("第二目錄與群組關聯已清除", len(api("userdirectory.get", {}, admin)) == 1
+          and api("usergroup.get", {"usrgrpids": [linked], "output": ["userdirectoryid"]}, admin)[0]["userdirectoryid"] == "0")
+    remaining, = api("token.get", {"output": ["name", "userid"]}, admin)
+    check("只留佈建 token", remaining["name"] == "provision" and remaining["userid"] == users("zbx-provision")[0]["userid"])
+    check("工作階段、網頁 cookie、token 失效", denied(access, current) and not web.active()
+          and denied(access, key) and denied(access, delegated))
+    check("其他 LDAP 帳號仍可登入", access(other) and access(login("example")) and Browser("regular").active())
+    check("收到鎖定紀錄", any(b"action=lockdown target=cat " in line for line in MESSAGES))
     for name in ("cat", "CAT", " cat", "cat "):
         check(f"{name!r} 無法重新登入", denied(login, name))
     check("所有同名帳號已清除", not users("cat"))
     check("儀表板與地圖轉給操作者", owns(operator))
-    for name, session in (("example", other), ("Admin", admin)):
-        check(f"{name} 舊工作階段與重新登入正常", access(session) and access(login(name)))
     sync()
     revoke("restore", "cat")
     current = login("cat")
     check("重新授權後依 LDAP 重建群組", access(current) and groups() == expected)
     check("停權期間未用過的工作階段、cookie、token 仍失效",
           denied(access, reserve) and not untouched.active() and denied(access, spare))
+    ordinary(["cat"])
     current = recipient(current)
     revoke("remove", "cat", "--groups", "lab", rc=1)
     check("LDAP 尚未移除時保留工作階段", access(current) and groups() == expected)
@@ -320,7 +355,7 @@ def exercise():
           all(line.startswith(b"<37>") and PASSWORD.read_bytes().strip() not in line for line in MESSAGES))
 
 
-with socketserver.ThreadingTCPServer(("127.0.0.1", 514), Receiver) as server:
+with socketserver.ThreadingTCPServer(("0.0.0.0", 514), Receiver) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     os.environ.update(SYSLOG_HOST="127.0.0.1", ZBX_PASSWORD_FILE=str(PASSWORD))
     try:

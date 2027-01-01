@@ -18,15 +18,15 @@ def user(uid, name, directory, role, groups):
 def initial():
     groups = [
         dict(usrgrpid=str(i), name=name, users_status=str(int(i == 4)), gui_access={0: "1", 5: "3"}.get(i, "0"))
-        for i, name in enumerate(["Local", "LDAP lab", "LDAP team", "LDAP admins", "Disabled", "Service"])
+        for i, name in enumerate(["Local", "LDAP lab", "LDAP team", "LDAP admins", "Disabled", "API service", "Guests"])
     ]
     users = [
         user("1", "Admin", "0", "19", ["0"]),
         user("2", "guest", "0", "1", ["0"]),
-        user("3", "zbx-provision", "0", "3", ["5"]),
-        user("4", "cat", "8", "3", ["1", "2"]),
-        user("5", " CAT", "8", "3", ["1", "2"]),
-        user("6", "Cat ", "8", "3", ["1", "2"]),
+        user("3", "zbx-provision", "0", "20", ["5"]),
+        user("4", "cat", "8", "1", ["1", "2"]),
+        user("5", " CAT", "8", "1", ["1", "2"]),
+        user("6", "Cat ", "8", "1", ["1", "2"]),
         user("7", "example", "8", "1", ["1"]),
     ]
     tokens = [
@@ -36,9 +36,13 @@ def initial():
             ("delegated", "7", "5"), ("protected", "3", "4"), ("unrelated", "7", "1")
         ], 11)
     ]
-    return dict(user=users, token=tokens, usergroup=groups, authentication={"authentication_type": "1"},
-                role=[dict(roleid=i, type=i, name="Role " + i) for i in "123"] +
-                     [dict(roleid="19", type="3", name="Example admin")],
+    return dict(user=users, token=tokens, usergroup=groups, authentication=dict(authentication_type="1",
+                ldap_userdirectoryid="8", saml_auth_enabled="1", saml_jit_status="1", http_auth_enabled="1"),
+                script=[dict(name="Script1")], action=[dict(name="Action1")],
+                report=[dict(name="Report1")], connector=[dict(name="Connector1")],
+                role=[dict(roleid=i, type=i, name="User role" if i == "1" else "Role " + i) for i in "123"] +
+                     [dict(roleid="19", type="3", name="Example admin"),
+                      dict(roleid="20", type="3", name="Provisioner"), dict(roleid="21", type="1", name="Guest role")],
                 userdirectory=[dict(userdirectoryid="8", name="LDAP", idp_type="1", search_filter=""),
                                dict(userdirectoryid="9", name="Other", idp_type="1", search_filter="custom")],
                 dashboard=[dict(dashboardid="21", name="ExampleBoard", userid="5")],
@@ -87,6 +91,8 @@ def get_rows(d, table, p):
 
 def dispatch(d, method, p, auth):
     safe = dict(p, password="hidden") if method == "user.login" else p
+    if method == "user.update":
+        safe = {k: "hidden" if "passwd" in k else v for k, v in p.items()}
     d["calls"].append([method, safe])
     count = sum(m == method for m, _ in d["calls"])
     if d["fail"].get(method) == count or d.get("fail_next") == method:
@@ -118,13 +124,36 @@ def dispatch(d, method, p, auth):
     table, action = method.split(".")
     if method == "authentication.get":
         return project(d["authentication"], p.get("output", "extend"))
+    if method == "authentication.update":
+        d["authentication"].update(p)
+        return list(p)
+    if method == "user.update":
+        u = next(u for u in d["user"] if u["userid"] == p["userid"])
+        if "passwd" in p:
+            if u["username"] == d["operator"]:
+                if p["passwd"] != secret or p.get("current_passwd") != secret:
+                    raise ValueError("current_passwd")
+                d["sessions"].clear()
+            elif len(p["passwd"]) < 16 or p["passwd"] == secret:
+                raise ValueError("passwd")
+        else:
+            u.update(roleid=p["roleid"], groups=[g["usrgrpid"] for g in p["usrgrps"]])
+        return {"userids": [u["userid"]]}
+    if method == "usergroup.update":
+        next(g for g in d["usergroup"] if g["usrgrpid"] == p["usrgrpid"]).update(p)
+        return {"usrgrpids": [p["usrgrpid"]]}
+    if method == "userdirectory.delete":
+        if any(r.get("userdirectoryid") in p for r in d["usergroup"] + d["user"]):
+            raise ValueError("directory in use")
+        d["userdirectory"] = [r for r in d["userdirectory"] if r["userdirectoryid"] not in p]
+        return {"userdirectoryids": p}
     if method == "usergroup.create":
         group, = many(p)
         if any(g["name"] == group["name"] for g in d["usergroup"]):
             raise ValueError("duplicate group")
         uid = str(d.get("next_group", 80))
         d["next_group"] = int(uid) + 1
-        d["usergroup"].append(dict(usrgrpid=uid, name=group["name"], users_status="0", gui_access="0"))
+        d["usergroup"].append(dict(usrgrpid=uid, name=group["name"], users_status=group.get("users_status", "0"), gui_access="0"))
         d.update(d.pop("on_lock", {}))
         return {"usrgrpids": [uid]}
     if method == "usergroup.delete":

@@ -4,6 +4,7 @@ setup() {
     D=$(mktemp -d)
     CLI="$BATS_TEST_DIRNAME/../zabbix/zabbix-revoke.py"
     export ZBX_PASSWORD_FILE="$D/password" SYSLOG_HOST=127.0.0.1
+    export ZBX_ENTRY_CLOSED=1
     unset ZBX_ADMIN
     printf 'Example-secret-927!\n' > "$ZBX_PASSWORD_FILE"
     python3 "$BATS_TEST_DIRNAME/zabbix-revoke-fake.py" "$D" >"$D/server.log" 2>&1 3>&- &
@@ -796,9 +797,9 @@ logged_out()'
 
 @test "同名本機及其他目錄留待人工確認，仍完成 LDAP 停權" {
     collisions
+    q 'users["30"]["roleid"]="1"'
     change 1 suspend cat
     [[ "$output" == *需要人工確認* ]]
-    grep 'cAT' <<<"$output" | grep -vE '非超級管理者|不是超級管理者|超級管理者.*否' | grep -q '超級管理者'
     grep 'CaT' <<<"$output" | grep -Eq '非超級管理者|不是超級管理者|超級管理者.*否|一般'
     untouched
     q 'assert f==block("cat")'
@@ -1104,4 +1105,142 @@ PY
     [[ "$output" == *已取消* && "$output" != *密碼檔* && "$output" != *Traceback* ]]
     readonly_calls
     q 'logged_out()'
+}
+
+@test "任何目錄同名超級管理者都在預覽和停權前攔截" {
+    for did in 8 9 0; do
+        q "users['5'].update(roleid='19',userdirectoryid='$did')"
+        invoke 1 preview suspend CAT
+        [[ "$output" == *NAS*zabbix-lockdown.sh*cat* ]]
+        change 1 suspend cat
+        [[ "$output" == *NAS*zabbix-lockdown.sh*cat* ]]
+    done
+    readonly_calls
+}
+
+@test "鎖定只接受本機超級管理者並保留受保護帳號" {
+    for name in Admin guest zbx-provision; do invoke 1 lockdown prepare "$name"; done
+    q 'users["1"]["roleid"]="1"'
+    invoke 1 lockdown prepare cat
+    q 'users["1"].update(roleid="19",userdirectoryid="8")'
+    invoke 1 lockdown prepare cat
+    readonly_calls
+}
+
+@test "prepare 清除全部 token、關閉驗證、修正 Disabled 並可重跑" {
+    q 'd["usergroup"][4]["users_status"]="0"'
+    invoke 0 lockdown prepare cat
+    [[ "$output" == *protected* && "$output" == *saml_auth_enabled* ]]
+    invoke 0 lockdown prepare cat
+    [[ "$output" != *saml_auth_enabled* ]]
+    q 'assert not tokens and d["usergroup"][4]["users_status"]=="1"
+assert writes==["token.delete","authentication.update","usergroup.update"]
+assert params("authentication.update")==[dict(http_auth_enabled="0",saml_auth_enabled="0",saml_jit_status="0")]'
+    grep -q 'action=lockdown .*step=prepare.3 result=ok' "$D/messages"
+}
+
+@test "prepare 缺少 Disabled 時建立，HTTP 欄位未提供時略過" {
+    q 'del d["usergroup"][4], d["authentication"]["http_auth_enabled"]'
+    invoke 0 lockdown prepare cat
+    q 'assert d["usergroup"][-1]["users_status"]=="1"
+assert "http_auth_enabled" not in params("authentication.update")[0]'
+}
+
+lockdown_data() {
+    q 'directory["search_filter"]=block("prior")
+users["4"]["roleid"]="19"
+users["7"]["roleid"]="19"
+d["user"].extend([dict(users["1"],userid="8",username="Local2"),
+                  dict(users["7"],userid="9",username="Other",userdirectoryid="9")])
+d["map"].append(dict(sysmapid="30",name="OtherMap",userid="9"))
+d["userdirectory"].append(dict(userdirectoryid="10",name="SAML",idp_type="2"))
+d["usergroup"][1]["userdirectoryid"]="9"'
+}
+
+@test "clean 清理後本機只留操作者與服務帳號，轉交物件、同步與重新登入" {
+    lockdown_data
+    invoke 0 lockdown clean cat
+    [[ "$output" == *Local2*"Example admin"*Local* ]]
+    q 'assert f==block("prior","cat") and refs.items() <= directory.items()
+assert users["8"]["groups"]==["4"] and users["8"]["roleid"]=="1"
+assert users["2"]["groups"]==["6","4"] and users["2"]["roleid"]=="21"
+assert not cats and "9" not in users and all(r["userid"]=="1" for r in d["dashboard"]+d["map"])
+assert params("user.provision")==[list("456"),["7"]]
+assert ids("userdirectory.delete")==["9","10"] and d["usergroup"][1]["userdirectoryid"]=="0"
+assert methods.count("user.login")==2 and not d["sessions"]
+assert [p["userid"] for p in params("user.update") if "passwd" in p]==["3","1"]
+d["calls"]=[]'
+    invoke 0 lockdown clean cat
+    q 'assert writes==["user.update","user.provision","user.update"]'
+}
+
+@test "clean 無法解析時列出原值，只排除對象，拒刪只剩 Disabled 可繼續" {
+    q 'directory["search_filter"]="custom"
+d["fail"]["user.delete"]=1'
+    invoke 0 lockdown clean cat
+    [[ "$output" == *custom*警告*Disabled* ]]
+    q 'assert f==block("cat") and cats==[users["4"]] and cats[0]["groups"]==["4"]
+assert params("user.provision")[-1]==["4","7"]'
+}
+
+@test "clean 其他目錄或未停用帳號刪除失敗就停止" {
+    lockdown_data
+    q 'd["fail"]["user.delete"]=1
+d["after"]={"4":["1"]}'
+    invoke 1 lockdown clean cat
+    q 'd["calls"]=[]
+d["fail"]["user.delete"]=4'
+    invoke 1 lockdown clean cat
+    q 'assert "9" in users and not params("userdirectory.delete")'
+}
+
+@test "clean 超長、寫入未生效、重新登入失敗都回傳 1" {
+    fill_filter 256
+    invoke 1 lockdown clean cat
+    readonly_calls
+    q 'directory["search_filter"]=""
+d["ignore_filter"]=True'
+    invoke 1 lockdown clean cat
+    q 'd["ignore_filter"]=False
+d["fail"]["user.login"]=4'
+    invoke 1 lockdown clean cat
+    [[ "$output" == *登入失敗* ]]
+}
+
+@test "verify 唯讀列出每項不符、LDAP 管理者與人工檢查清單" {
+    lockdown_data
+    invoke 1 lockdown verify cat
+    for label in Local2 token http_auth_enabled saml_auth_enabled user_ref_attr group_filter 排除清單 殘留帳號 example Script1 Action1 Report1 Connector1; do
+        [[ "$output" == *"$label"* ]]
+    done
+    readonly_calls
+    invoke 0 lockdown prepare cat
+    invoke 0 lockdown clean cat
+    q 'd["token"]=[dict(tokenid="40",name="provision",userid="3",creator_userid="1")]
+d["calls"]=[]'
+    invoke 0 lockdown verify cat
+    invoke 4 --no-syslog lockdown verify cat
+    readonly_calls
+    q 'd["token"][0]["userid"]="1"
+users["3"].update(groups=["0"],roleid="1")
+d["authentication"]["ldap_userdirectoryid"]="9"
+d["usergroup"][4]["users_status"]="0"'
+    invoke 1 lockdown verify cat
+    [[ "$output" == *Disabled*"API service"*Provisioner*擁有者*預設* ]]
+    readonly_calls
+}
+
+@test "lockdown API 失敗保留失敗碼並記錄步驟" {
+    q 'd["fail"]["token.delete"]=1'
+    invoke 1 lockdown prepare cat
+    grep -q 'action=lockdown .*step=prepare.1 result=failed' "$D/messages"
+    invoke 4 --no-syslog lockdown prepare cat
+    invoke 1 --no-syslog lockdown verify cat
+}
+
+
+@test "入口尚未確認關閉時拒絕鎖定" {
+    unset ZBX_ENTRY_CLOSED
+    invoke 1 lockdown prepare cat
+    q 'assert not calls'
 }

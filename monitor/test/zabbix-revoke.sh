@@ -31,7 +31,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 phase="準備 Zabbix 與 LDAP"
 mkdir -p "$Z/secrets/provision" "$Z/alertscripts" "$WORK/share/monitor-data/zabbix" "$WORK/ldap"
-cp "$REPO"/monitor/zabbix/{ldap.conf,zabbix-setup.py,zabbix-provision.py,zabbix-revoke.py} "$Z/"
+cp "$REPO"/monitor/zabbix/{ldap.conf,zabbix-setup.py,zabbix-provision.py,zabbix-revoke.py,zabbix-lockdown.sh} "$Z/"
 printf 'admins example-admins super\nlab example-users node-.*\n' > "$Z/access"
 printf -- "- targets: ['192.0.2.21:9100']\n  labels: {host: node-example}\n" > "$Z/nodes.yml"
 printf 'example-db-password' > "$Z/secrets/db_password"
@@ -70,13 +70,13 @@ CONF
     for ou in people group; do
         printf 'dn: ou=%s,dc=example,dc=com\nobjectClass: organizationalUnit\nou: %s\n\n' "$ou" "$ou"
     done
-    for name in ldap-reader cat example unseen; do
+    for name in ldap-reader cat example unseen regular; do
         password="pw-$name"
         if [ "$name" = ldap-reader ]; then password=example-bind-password; fi
         printf 'dn: uid=%s,ou=people,dc=example,dc=com\nobjectClass: account\nobjectClass: simpleSecurityObject\nuid: %s\nuserPassword: %s\n\n' "$name" "$name" "$password"
     done
     printf 'dn: cn=example-admins,ou=group,dc=example,dc=com\nobjectClass: posixGroup\ncn: example-admins\ngidNumber: 5001\nmemberUid: cat\nmemberUid: example\nmemberUid: unseen\n\n'
-    printf 'dn: cn=example-users,ou=group,dc=example,dc=com\nobjectClass: posixGroup\ncn: example-users\ngidNumber: 5002\nmemberUid: cat\n'
+    printf 'dn: cn=example-users,ou=group,dc=example,dc=com\nobjectClass: posixGroup\ncn: example-users\ngidNumber: 5002\nmemberUid: cat\nmemberUid: regular\n'
 } > data.ldif
 [ -f db/data.mdb ] || slapadd -f slapd.conf -l data.ldif
 exec slapd -d 0 -f slapd.conf -h "ldaps:/// ldap:///"
@@ -96,6 +96,12 @@ sed -e "s#/share/#$WORK/share/#g" -e "s#container_name: zabbix-#container_name: 
     "$REPO/monitor/zabbix/compose.yaml" > "$WORK/compose.yaml"
 cat > "$WORK/test.yaml" <<YAML
 services:
+  outer:
+    extends: {file: compose.yaml, service: web}
+    container_name: $P-outer
+  inner:
+    extends: {file: compose.yaml, service: web}
+    container_name: $P-inner
   ldap:
     build: ./ldap
     volumes:
@@ -105,7 +111,7 @@ services:
         aliases: [ldap.example.test]
 YAML
 compose build ldap
-compose up -d db server web ldap setup
+compose up -d db server web ldap setup outer inner
 phase="首次執行 zabbix-setup"
 for i in {1..100}; do
     if [ "$(docker inspect -f '{{.State.Status}}' "$P-setup")" = exited ]; then break; fi
@@ -114,13 +120,29 @@ done
 docker logs "$P-setup" 2>&1 | grep 'setup done'
 echo "ok   - $phase"
 run_check() {
-    compose run --rm --no-deps -T -v "$Z:/z" -v "$REPO/monitor/test/zabbix-revoke-check.py:/check.py:ro" \
+    compose run --name "$P-check" --rm --no-deps -T -v "$Z:/z" -v "$REPO/monitor/test/zabbix-revoke-check.py:/check.py:ro" \
         ldap python3 -u /check.py "$@"
 }
 phase="LDAP 登入名精確比對"
 run_check login
 phase="Zabbix 緊急撤權"
-run_check
+coproc CHECK { run_check; }
+pid=$CHECK_PID
+exec 5<&"${CHECK[0]}" 6>&"${CHECK[1]}"
+while IFS= read -r line <&5; do
+    echo "$line"
+    if [ "$line" = lockdown ]; then
+        phase="超級管理者鎖定"
+        DOCKER=docker ENTRY="$P-outer $P-inner" SETUP="$P-setup" NETWORK="${P}_default" SYSLOG_HOST="$P-check" \
+            sh "$Z/zabbix-lockdown.sh" --yes cat
+        for entry in "$P-outer" "$P-inner"; do
+            [ "$(docker inspect -f '{{.State.Running}}' "$entry")" = true ]
+        done
+        echo done >&6
+    fi
+done
+wait "$pid"
+exec 5<&- 6>&-
 phase="LDAP 停機時部分移除"
 compose stop ldap
 run_check offline
