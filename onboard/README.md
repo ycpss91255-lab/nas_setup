@@ -726,7 +726,7 @@ bash onboard/admin-key.sh check  --host <主機一> --user <管理帳號> --key 
 - 新 key 登入不了時，這次加進去的新公鑰會拿掉;`authorized_keys` 最後一行沒有換行時先補上;移除舊 key 時寫到暫存檔再整個取代。
 - 其他 key(例如備用 key)保留。`check` 列出 `authorized_keys` 的指紋，有 `--expect` 時確認剛好只有這些 key。
 - 舊 key 已經登入不了、新 key 可以時視為已經換好，重跑結果相同。
-- 多台時 `--host` 用逗號分隔或重複給，也可用 `--hosts-file`(每行 `名稱 [SSH 目標]`)。`rotate` 先換一台，確認新 key 能登入才同時換其他台，最多一半。連不上的略過，其他失敗就不再開始下一台。`--jobs` 調整上限，預設 5。結尾列出每台結果、紀錄檔與只重跑失敗主機的指令。多台時 ssh 用 BatchMode,需先有 ssh-agent(已載入 key)與已知主機金鑰。
+- 多台時 `--host` 用逗號分隔或重複給，也可用 `--hosts-file`(每行 `名稱 [SSH 目標]`)。`rotate` 先換一台，確認新 key 能登入才同時換其他台，最多一半。連不上的略過，其他失敗就不再開始下一台。`--jobs` 調整上限，預設 5。結尾列出每台結果、紀錄檔與只重跑失敗主機的指令。多台時 ssh 用 BatchMode,需先備妥可非互動登入的 key(例如已載入 ssh-agent)與已知主機金鑰。
 
 設 sudo 密碼:
 
@@ -742,7 +742,7 @@ bash onboard/admin-password.sh check --host <主機一> --user <管理帳號> --
 - `--hash-file` 用現成的 hash(`openssl passwd -6` 或 `mkpasswd` 產生,格式要完整),檔案權限要是 600 或 400,擁有者是執行者;用 sudo 執行時可以是執行 sudo 的人自己的檔案。
 - 設定後確認 `passwd -S` 是 `P`;輸入明碼時再確認 hash 對得上(`remote` 實際用新密碼 sudo 一次)。
 - 目前的 sudo 密碼輸入錯誤時 sudo 失敗、密碼不變;機器有 `pam_faillock` 時連續錯誤會暫時鎖住帳號。
-- `remote`、`check` 可以一次多台，`--host`、`--hosts-file`、`--jobs` 和 `admin-key.sh` 相同。新密碼和目前的 sudo 密碼各問一次。先改一台，確認新密碼能 sudo 才同時改其他台；主機 sudo 免密碼時改成比對主機上的 hash。密碼錯誤就停下，不拿去試還沒開始的主機。多台不能用 `--hash-file`，因為沒有明碼可以確認。這支腳本不會自動還原，某台驗證沒過時請依紀錄檔處理。多台時 ssh 用 BatchMode,需先有 ssh-agent(已載入 key)與已知主機金鑰。
+- `remote`、`check` 可以一次多台，`--host`、`--hosts-file`、`--jobs` 和 `admin-key.sh` 相同。新密碼和目前的 sudo 密碼各問一次。先改一台，確認新密碼能 sudo 才同時改其他台；主機 sudo 免密碼時改成比對主機上的 hash。密碼錯誤就停下，不拿去試還沒開始的主機。多台不能用 `--hash-file`，因為沒有明碼可以確認。這支腳本不會自動還原，某台驗證沒過時請依紀錄檔處理。多台時 ssh 用 BatchMode,需先備妥可非互動登入的 key(例如已載入 ssh-agent)與已知主機金鑰。
 
 多台一起輪換 sudo 密碼(在管理用電腦執行,用 ssh-agent 或 `~/.ssh/config` 的 key 登入):
 
@@ -858,7 +858,7 @@ bash onboard/fleet.sh --hosts <主機一>,<主機二> --admin <管理帳號> --s
 sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet <實驗室網段>
 ```
 
-- 兩台以上時同時收集，`--jobs` 調整上限，預設 10。也可用 `--hosts-file`(每行 `主機[:類別] [SSH 目標]`)。報告照輸入順序，有主機失敗時在標準錯誤印出重跑指令。多台時 ssh 用 BatchMode,需先有 ssh-agent(已載入 key)與已知主機金鑰。結尾在標準錯誤列出每台結果與總數。
+- 兩台以上時同時收集，`--jobs` 調整上限，預設 10。也可用 `--hosts-file`(每行 `主機[:類別] [SSH 目標]`)。報告照輸入順序，有主機失敗時在標準錯誤印出重跑指令。多台時 ssh 用 BatchMode,需先備妥可非互動登入的 key(例如已載入 ssh-agent)與已知主機金鑰。結尾在標準錯誤列出每台結果與總數。
 - 收集腳本用 ssh 送過去執行，要 root 權限:
   - 登入帳號是 root:收集腳本從 stdin 送過去(`bash -s`)
   - 不是 root 而且有多台:在終端機開頭問一次密碼，所有主機共用(免密碼的主機也會問)，經 stdin 送給 `sudo -S`。密碼錯誤就不再試其他主機
@@ -900,7 +900,7 @@ bash onboard/access-sync.sh import  --csv ~/Downloads/匯出.csv --roles roles.c
   - 腳本從 stdin 送過去，不在主機留檔;sudo 紀錄只有一行短命令
   - 有密碼檔時 stdin 第一行是密碼(`sudo -S -k`,不用快取的認證),接著一行分隔記號，再來才是腳本;sudo 沒有讀走密碼(例如 NOPASSWD)時分隔記號對不上，目標不執行任何東西
   - ssh 用 `StrictHostKeyChecking=yes`,不接受沒見過的主機金鑰
-- 兩台以上同時處理，`--jobs` 調整上限，預設 5。也可用 `--hosts-file`(每行 `主機 [SSH 目標]`)。`apply` 先同時檢查哪些要改，再先改一台，通過才同時改其他台，最多一半。有一台修改失敗就不再開始下一台，連不上的略過。sudo 密碼錯誤時不再試其他主機。多台時 ssh 用 BatchMode,需先有 ssh-agent(已載入 key)與已知主機金鑰。
+- 兩台以上同時處理，`--jobs` 調整上限，預設 5。也可用 `--hosts-file`(每行 `主機 [SSH 目標]`)。`apply` 先同時檢查哪些要改，再先改一台，通過才同時改其他台，最多一半。有一台修改失敗就不再開始下一台，連不上的略過。sudo 密碼錯誤時不再試其他主機。多台時 ssh 用 BatchMode,需先備妥可非互動登入的 key(例如已載入 ssh-agent)與已知主機金鑰。
 - `apply`:一定要用 `--hosts` 或 `--hosts-file` 指定主機。只改兩個地方，作法和 onboard 的 ldap 步驟相同:
   - sssd.conf 的 `simple_allow_groups`(只改這一行;沒有這一行時補在 `access_provider` 後面;檔案原本的擁有者、群組、權限不變),之後重新啟動 sssd
   - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`,同目錄暫存檔再 `mv` 換上);表裡沒有 sudo 角色時移除這個檔
@@ -986,7 +986,7 @@ bash onboard/access-sync.sh import  --csv ~/Downloads/匯出.csv --roles roles.c
 - `map` 每行填一組對照，例如 `team-1=grp-a`。代號只能用小寫英文字母、數字和連字號，不能重複。
 - `template.md` 只放一個 Markdown 表格，第一欄填主機名稱，「完整名稱」欄用反引號包住完整網域名稱，例如 `host-a.example.org`。資料行須以 `|` 開頭，表格與後續文字之間須留空行。指南沿用範本順序，表格外的文字會保留給所有群組。
 
-先核對每個 SSH 目的地的主機金鑰並存入管理端的 `known_hosts`。`hostkeys` 只透過已驗證的連線讀取主機公鑰，請將 `example.org` 換成實際網域。`collect` 以標準輸入傳送 sudo 密碼。能直接讀取設定時省略 `--password-file`。主機必須能讀取 `sssd.conf` 和 `conf.d` 下所有 `*.conf`，後者可以沒有檔案。結束碼為 `3` 時，先檢查略過的主機，輸出只包含成功的資料。兩台以上同時連線，`--jobs` 調整上限，預設 10。輸出仍照清單順序。sudo 密碼錯誤時不再試其他主機。多台時 ssh 用 BatchMode,需先有 ssh-agent(已載入 key)與已知主機金鑰。結尾在標準錯誤列出每台結果與總數。
+先核對每個 SSH 目的地的主機金鑰並存入管理端的 `known_hosts`。`hostkeys` 只透過已驗證的連線讀取主機公鑰，請將 `example.org` 換成實際網域。`collect` 以標準輸入傳送 sudo 密碼。能直接讀取設定時省略 `--password-file`。主機必須能讀取 `sssd.conf` 和 `conf.d` 下所有 `*.conf`，後者可以沒有檔案。結束碼為 `3` 時，先檢查略過的主機，輸出只包含成功的資料。兩台以上同時連線，`--jobs` 調整上限，預設 10。輸出仍照清單順序。sudo 密碼錯誤時不再試其他主機。多台時 ssh 用 BatchMode,需先備妥可非互動登入的 key(例如已載入 ssh-agent)與已知主機金鑰。結尾在標準錯誤列出每台結果與總數。
 
 ```bash
 bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > access.tsv
