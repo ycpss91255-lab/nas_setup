@@ -144,6 +144,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     ls -la /var/spool/rsyslog
     ls /var/spool/rsyslog/nas_fwd* >/dev/null
     receiver_start
+    exec 4<>"/dev/tcp/127.0.0.1/$PORT"
     systemctl start rsyslog
     wait_mark MARK-Q-WL
     wait_mark MARK-Q-NOISE
@@ -152,6 +153,23 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     [ "$(pri_of MARK-Q-NOISE)" = 12 ]
     [ "$(pri_of MARK-Q-INFO)" = 38 ]
     ! grep -aq '^<>' "$S/received" || false
+}
+
+@test "斷線時停止 rsyslog，重新啟動後一筆都不漏" {
+    install_syslog
+    systemctl stop rsyslog
+    rm -f /var/spool/rsyslog/nas_fwd*
+    systemctl start rsyslog
+    for i in $(seq -w 20); do logger -t lab-uplink -p user.err "MARK-ALL-$i"; done
+    sleep 1
+    systemctl restart rsyslog
+    sleep 1
+    systemctl stop rsyslog
+    receiver_start
+    systemctl start rsyslog
+    for i in $(seq -w 20); do wait_mark "MARK-ALL-$i"; done
+    [ "$(grep -ac MARK-ALL- "$S/received")" = 20 ]
+    [ "$(pri_of MARK-ALL-01)" = 11 ]
 }
 
 write_legacy_conf() {
