@@ -19,6 +19,7 @@ jobs:
       onboard: ${{ steps.diff.outputs.onboard }}
       jump: ${{ steps.diff.outputs.jump }}
       gateway: ${{ steps.diff.outputs.gateway }}
+      dhcp: ${{ steps.diff.outputs.dhcp }}
       tools: ${{ steps.diff.outputs.tools }}
       dns: ${{ steps.diff.outputs.dns }}
       radius: ${{ steps.diff.outputs.radius }}
@@ -61,6 +62,7 @@ jobs:
           flag onboard onboard/test/run.sh onboard ldap syslog monitor/client
           flag jump jump/test/run.sh jump gateway
           flag gateway gateway/test/run.sh gateway
+          flag dhcp dhcp/test/deploy.bats dhcp
           flag tools tools/test/run.sh tools
           flag dns dns/test/run.sh dns tools
           flag radius radius/test/run.sh radius
@@ -128,6 +130,23 @@ jobs:
         with:
           persist-credentials: false
       - run: bash gateway/test/run.sh
+
+  dhcp:
+    needs: changes
+    if: needs.changes.outputs.dhcp == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo ubuntu:24.04 bash -euc '
+              apt-get update -q
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bats curl python3 isc-dhcp-server
+              command -v dhcpd
+              bats --filter "ISC dhcpd" dhcp/test/deploy.bats
+          '
 
   tools:
     needs: changes
@@ -226,7 +245,7 @@ jobs:
 
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, log-forwarder, monitor, dns, welcome-mail]
+    needs: [changes, harness, onboard, jump, gateway, dhcp, tools, radius, radius-macos, log-forwarder, monitor, dns, welcome-mail]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
