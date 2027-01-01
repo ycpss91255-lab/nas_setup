@@ -4,7 +4,7 @@ set -euo pipefail
 set +a
 unset password
 umask 077
-trap 'echo "已取消,主機上沒有開始升級"; exit 130' INT
+trap 'echo "已取消，這次沒有啟動升級"; exit 130' INT
 
 usage() {
     cat <<'TXT'
@@ -134,7 +134,7 @@ read_state() {
     if [[ $1 == poll ]]; then
         data=$(timeout 30 ssh "${opts[@]}" "${direct[@]}" "$host" "$(shell_command "$snapshot")" </dev/null 2>/dev/null) || rc=$?
     else
-        data=$(pre "$snapshot" </dev/null) || rc=$?
+        data=$(timeout 30 ssh "${opts[@]}" -S "$tmp/ctl" "$host" "$(shell_command "$snapshot")" </dev/null) || rc=$?
     fi
     if (( rc == 255 || rc == 124 )); then problem=暫時連不上; fi
     (( rc == 0 )) || return 1
@@ -157,7 +157,7 @@ read_state() {
     done <<< "$data"
     [[ $complete == 1 && -n $boot && -n $unit ]] || return 1
     if [[ -z ${result//[[:space:]]/} ]]; then
-        [[ $1 == initial && -z $has_phase && -z $phase ]]
+        [[ $1 == initial && ( $phase == prepare || ( -z $has_phase && -z $phase ) ) ]]
     else
         [[ $result =~ ^(running|stopped|done|aborted)$ && -n $phase && ( $result != running || $unit =~ ^(active|activating|inactive|failed)$ ) ]]
     fi
@@ -340,5 +340,6 @@ else
     read -r digest archive <<< "${prepared##*$'\n'}"
 fi
 if [[ -n $destination ]]; then save_backup; fi
+trap 'echo "已停止追蹤，升級可能已在主機上開始，請用 status 查詢"; exit 130' INT
 auto launch
 track

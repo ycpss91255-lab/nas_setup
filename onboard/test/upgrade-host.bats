@@ -248,7 +248,7 @@ invoke() {
     touch cancel
     invoke
     [ "$status" -eq 130 ]
-    [[ $output == *已取消,主機上沒有開始升級* ]]
+    [[ $output == *已取消，這次沒有啟動升級* ]]
     [ ! -e launched ]
     rm cancel
     stub sleep 'kill -INT "$PPID"'

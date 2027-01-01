@@ -413,7 +413,7 @@ at_phase() { [ "$(cat "$A/phase")" = "$1" ]; }
 
 @test "未滿一天沿用備份，已開始且 audit 不乾淨不備份" {
     prepare_auto
-    touch -d '23 hours ago' "$D/backup-test.tar.gz"
+    touch -d '22 hours ago' "$D/backup-test.tar.gz"
     touch "$T/early"
     drive
     [ "$(calls | grep -c 'ru backup')" -eq 1 ]

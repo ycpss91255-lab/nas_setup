@@ -497,7 +497,7 @@ require_complete() {
 }
 
 upgrade_stage() {
-    local retry=0 path before times marked=0
+    local retry=0 cut=0 path before times marked=0
     if [[ -e $A/started ]]; then marked=1; fi
     if query_upgrade || [[ -e $A/started && -f $BASE/upgrade.boot-id && ! -s $BASE/upgrade.rc ]]; then
         wait_upgrade
@@ -516,12 +516,13 @@ upgrade_stage() {
         [[ $rc =~ ^[1-9][0-9]*$ ]] || interrupted
         retry=1
     elif [[ -e $A/started && -f $BASE/upgrade.boot-id ]]; then
-        interrupted
+        cut=1
     fi
     if ! checks upgrade; then
-        if (( retry )); then interrupted; fi
+        if (( retry || cut )); then interrupted; fi
         return 1
     fi
+    if (( cut && (need || pending) )); then interrupted; fi
     if (( need && !pending )); then
         if (( marked && !retry )) || ! audit_clean; then interrupted; fi
         advance reboot1
@@ -536,7 +537,7 @@ upgrade_stage() {
         return
     fi
     path=$(get backup)
-    if [[ ! -s $path ]] || (( EPOCHSECONDS - $(stat -c %Y "$path") >= 86400 )); then
+    if [[ ! -s $path ]] || (( EPOCHSECONDS - $(stat -c %Y "$path") >= 82800 )); then
         if (( marked )); then
             audit_clean || interrupted
             backup
