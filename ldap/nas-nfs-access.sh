@@ -70,8 +70,22 @@ api_close() {
     API_PID=""
 }
 
+LOCK=/tmp/nas-nfs-access.lock; LOCKED=0
+lock() {
+    local end=$((SECONDS + ${NFS_LOCK_WAIT:-120})) told=0 rc
+    while :; do
+        rc=0; ssh -T "$SSH_HOST" "mkdir $LOCK" </dev/null 2>"$WORK/lock.err" || rc=$?
+        [ "$rc" -ne 0 ] || { LOCKED=1; return 0; }
+        [ "$rc" -ne 255 ] || die "ssh ${SSH_HOST} 連不上 NAS,全部都不改($(head -c 300 "$WORK/lock.err"))"
+        [ "$SECONDS" -lt "$end" ] || die "NAS 上的 ${LOCK} 一直被占用,可能有另一個 nas-nfs-access 正在改,全部都不改。確定沒有人在執行後,在 NAS 上執行 rmdir ${LOCK} 再重跑"
+        [ "$told" = 1 ] || { log "另一個 nas-nfs-access 正在改,等它做完"; told=1; }
+        sleep 1
+    done
+}
+
 cleanup() {
     api_close
+    [ "$LOCKED" = 0 ] || ssh -T "$SSH_HOST" "rmdir $LOCK" </dev/null >/dev/null 2>&1 || echo "警告:NAS 上的 ${LOCK} 沒有刪掉,請在 NAS 上執行 rmdir ${LOCK}" >&2
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -379,6 +393,7 @@ rootacl() {
     for s in "$@"; do [ -n "${GOT[${s%%=*}]:-}" ] || return 1; done
 }
 
+[ "$ACTION" = list ] || [ "$DRY" -eq 1 ] || lock
 api_start
 login
 for s in "${SHARE_LIST[@]}"; do

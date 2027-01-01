@@ -35,11 +35,11 @@ if [[ "$cmd" == *"' nfsapi" ]]; then
     if [ -e "$N/api-linger" ]; then trap '' TERM; FAKE_ON_NAS=1 sh -c "$cmd"; exec sleep 60 </dev/null >/dev/null 2>&1; fi
     FAKE_ON_NAS=1 exec sh -c "$cmd"
 fi
-[ ! -e "$N/ssh-down" ] || exit 255
 case "$cmd" in
     "mkdir /tmp/nas-nfs-access.lock") echo lock >> "$N/order"; mkdir "$N/lock" 2>/dev/null; exit ;;
     "rmdir /tmp/nas-nfs-access.lock") echo unlock >> "$N/order"; rmdir "$N/lock"; exit ;;
 esac
+[ ! -e "$N/ssh-down" ] || exit 255
 [[ "$cmd" == *"' rootacl "* ]] || exit 9
 read -ra w <<< "${cmd##*\' rootacl }"
 cat > "$N/rootacl-stdin"
