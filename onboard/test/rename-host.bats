@@ -61,6 +61,7 @@ DOCKER=$T/bin/docker
 ZBX_WAIT=2
 REPO_EXCLUDE=history/*
 LOCAL_FILES=$HOME/readme
+DNS_WAIT=0
 CONF
     cp "$CONF" "$T/conf/rename-host.conf"
     : > "$T/events"
@@ -125,6 +126,8 @@ esac
 SH
     chmod +x "$ROOT/onboard/"*.sh
     stub hostname 'cat "$R/etc/hostname"'
+    stub dpkg-query '[ ! -f "$T/no-avahi" ] || exit 1
+printf "install ok installed"'
     stub hostnamectl 'cat "$R/etc/hostname"'
     stub sleep 'echo sleep >> "$T/events"
 exec /usr/bin/sleep "$@"'
@@ -273,7 +276,7 @@ case "$1" in
             *) exit 2 ;;
         esac ;;
     ls-files)
-        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit docs/hosts.md node-1/node-2/x node-1/node-2/x/y node-2/node-1/x node-2/node-1/x/y; do
+        for f in node-1 node-2 node-1.md node-2.md node-10.md node-1.conf node-2.conf history/audit docs/hosts.md node-1/node-2/x node-1/node-2/x/y node-2/node-1/x node-2/node-1/x/y; do
             [ -f "$f" ] || continue
             if [[ " $* " == *" -z "* ]]; then printf "%s\0" "$f"; else echo "$f"; fi
         done ;;
@@ -862,10 +865,17 @@ check_failure() {
 
 fake_dns() {
     stub dig 'rcode=NOERROR
+stale=0
+if [ -s "$T/stale-alias" ] && [[ " $* " == *" ip.lab.node-2 "* ]]; then
+    stale=$(cat "$T/stale-alias")
+    echo $((stale - 1)) > "$T/stale-alias"
+fi
 case " $* " in
+    *" ip.lab.node-2 "*) [ "$stale" -le 0 ] || rcode=NXDOMAIN ;;&
     *" -x "*|*" PTR "*) answer="${PTR:-node-2.lab.example}." ;;
     *" ip.lab.node-2 "*)
-        if [ -n "$ALIAS_IP" ] || grep -qwF ip.lab.node-2 "$N/dns"; then answer="${ALIAS_IP:-192.0.2.21}"
+        if [ "$rcode" = NXDOMAIN ]; then :
+        elif [ -n "$ALIAS_IP" ] || grep -qwF ip.lab.node-2 "$N/dns"; then answer="${ALIAS_IP:-192.0.2.21}"
         else rcode=NXDOMAIN; fi ;;
     *" node-2.lab.example "*) answer=${FQDN_IP:-192.0.2.21} ;;
     *" node-1.lab.example "*|*" ip.lab.node-1 "*)
@@ -1607,4 +1617,134 @@ reject_nested_destinations() {
 
 @test "B11-4 同批 git mv 後一目的地是前一目的地的父路徑，preflight 停止且整份 repo 不變" {
     reject_nested_destinations node-1/node-2/x/y node-2/node-1/x
+}
+
+@test "C1 check 遇到 NAS DNS 快取尚未更新時等到快取過期再判定" {
+    apply_name
+    echo 2 > "$T/stale-alias"
+    sed -i 's/^DNS_WAIT=.*/DNS_WAIT=4/' "$CONF"
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NAS DNS 快取"* ]]
+    [[ "$output" == *"OK NAS DNS"* ]]
+}
+
+@test "C1 check 等到 DNS_WAIT 仍未更新才回報 NAS DNS 失敗" {
+    apply_name
+    echo 99 > "$T/stale-alias"
+    sed -i 's/^DNS_WAIT=.*/DNS_WAIT=1/' "$CONF"
+    check_failure "NAS DNS"
+}
+
+@test "C2 主機沒裝 mDNS 時改名不安裝，只探測名稱衝突，check 略過 mDNS" {
+    touch "$T/no-avahi"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'probe node-2' "$T/events"
+    if grep -qx mdns "$T/events"; then false; fi
+    [ "$(cat "$R/mdns")" = node-1 ]
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"略過 mDNS"* ]]
+}
+
+pristine() {
+    mkdir -p "$T/pristine"
+    for d in "$HOME" "$N" "$R" "$G"; do cp -a "$d" "$T/pristine/$(basename "$d")"; done
+}
+
+restore_pristine() {
+    for d in "$HOME" "$N" "$R" "$G"; do
+        rm -rf "$d"
+        cp -a "$T/pristine/$(basename "$d")" "$d"
+    done
+}
+
+reverse_done() {
+    python3 - "$STATE" "$T/backups/rename-host/node-2-node-1.state" "${1:-}" <<'PY2'
+import json, os, sys
+s = json.load(open(sys.argv[1]))
+s["old"], s["new"] = s["new"], s["old"]
+if sys.argv[3]:
+    s["hostid"] = sys.argv[3]
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, json.dumps(s).encode())
+os.close(fd)
+PY2
+    touch -d '+1 minute' "$T/backups/rename-host/node-2-node-1.state"
+}
+
+@test "C3 改名後改回、再改一次：自動清除舊的完成紀錄並重新改名" {
+    pristine
+    apply_name
+    assert_done
+    restore_pristine
+    reverse_done
+    : > "$T/events"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"清除舊的完成紀錄"* ]]
+    grep -qx network "$T/events"
+    grep -qx hostname "$T/events"
+    assert_done
+    [ "$(cat "$R/etc/hostname")" = node-2 ]
+    [ -f "$T/backups/rename-host/node-2-node-1.state" ]
+    run rename_host check
+    [ "$status" -eq 0 ]
+}
+
+@test "C3 改回紀錄的 hostid 不同時不清除完成紀錄" {
+    pristine
+    apply_name
+    cp "$STATE" "$T/done-state"
+    restore_pristine
+    reverse_done 999
+    : > "$T/events"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    cmp "$STATE" "$T/done-state"
+    if grep -qx network "$T/events"; then false; fi
+}
+
+@test "C3 改回紀錄比完成紀錄舊時只做檢查" {
+    pristine
+    apply_name
+    cp "$STATE" "$T/done-state"
+    restore_pristine
+    reverse_done
+    touch -d '-1 day' "$T/backups/rename-host/node-2-node-1.state"
+    : > "$T/events"
+    run apply_name
+    [ "$status" -ne 0 ]
+    cmp "$STATE" "$T/done-state"
+    if grep -qx network "$T/events"; then false; fi
+}
+
+@test "C4 檔名為「舊名.副檔名」時用 git mv 改檔名並更新引用" {
+    echo node-1 > "$G/node-1.conf"
+    echo 'include node-1.conf' > "$G/node-1"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -Eq '^git .*mv (-- )?node-1\.conf node-2\.conf$' "$T/log/calls"
+    [ ! -e "$G/node-1.conf" ]
+    grep -Fxq node-2 "$G/node-2.conf"
+    grep -Fxq 'include node-2.conf' "$G/node-2"
+}
+
+@test "C5 第一次沒給 --repo，完成後 check 指出文件殘留並提醒第一次就要給 --repo" {
+    run bash "$ROOT/onboard/rename-host.sh" here node-1 node-2 --config "$CONF" --yes
+    [ "$status" -eq 0 ]
+    [ "$(cat "$G/node-1")" = "node-1 node-10" ]
+    run rename_host check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"舊名仍在:$G/node-1"* ]]
+    [[ "$output" == *"第一次執行就要給 --repo"* ]]
+    [ "$(cat "$G/node-1")" = "node-1 node-10" ]
 }
