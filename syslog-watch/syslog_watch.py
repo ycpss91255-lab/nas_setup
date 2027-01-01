@@ -10,7 +10,7 @@ from pathlib import Path
 
 LOG = Path("/logs/messages")
 STATE = Path("/state/watch.json")
-NODES = Path("/nodes.yml")
+NODES = Path("/nodes") / os.environ.get("NODES_NAME", "nodes.yml")
 NODE = re.compile(
     r"""^[ \t]*-\s*targets:\s*\[\s*['"]([^'"\s:]+):(\d{1,5})['"]\s*\][ \t]*\n"""
     r"""[ \t]*labels:\s*\{\s*host:\s*['"]?([^'",}\s]+)['"]?\s*[,}]""", re.M)
