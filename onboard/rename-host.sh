@@ -37,7 +37,7 @@ if not all(re.fullmatch("[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", n) for n 
     parser.error("名稱不合法")
 if old == new:
     parser.error("新舊名稱相同")
-if args.user is not None and not re.fullmatch("[a-z_][a-z0-9_.-]{0,31}", args.user):
+if args.user is not None and (not args.user or args.user.startswith("-") or re.search(r"\s", args.user)):
     parser.error("--user 帳號名稱不合法")
 sys.path.insert(0, str(here.parent / "network"))
 import rename_state
@@ -551,7 +551,7 @@ def repo_files(root, preflight=False):
         excluded = any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
         dest = Path(*(new if part == old else part for part in Path(name).parts))
         if path.name.startswith(old + "."):
-            dest = dest.with_name(new + path.name[len(old):])
+            dest = dest.with_name(token.sub(new, path.name))
         moved = str(dest) != name
         if moved:
             reject_links((root / dest).parent)
@@ -675,7 +675,7 @@ def check_dns(address):
                 or (c["HOSTS_PREFIX"] + "." + old).lower() in ptr
                 or bool(query(old + "." + c["DOMAIN"], "A") or query(c["HOSTS_PREFIX"] + "." + old, "A")))
 
-    deadline = time.monotonic() + float(c.get("DNS_WAIT") or 310)
+    deadline = time.monotonic() + dns_wait
     while stale():
         left = deadline - time.monotonic()
         if left <= 0:
@@ -737,6 +737,14 @@ def check_zabbix():
     return host != new or state and state["hostid"] and hostid != state["hostid"]
 
 
+def check_mdns(connection):
+    if "ok installed" in ssh(connection[0], "dpkg-query -W -f='${Status}' avahi-daemon 2>/dev/null || true", opts=connection[1]):
+        module(connection, "mdns.sh", "check")
+    else:
+        print("略過 mDNS（未安裝）")
+    return False
+
+
 def check():
     try:
         connection = connect([new, old])
@@ -746,10 +754,7 @@ def check():
     else:
         inspect_item("hostname", lambda: stale([ssh(connection[0], "hostname -s", opts=connection[1]).strip()]))
         inspect_item("/etc/hosts", lambda: module(connection, "hostname.sh", "check --name " + new))
-        if "ok installed" in ssh(connection[0], "dpkg-query -W -f='${Status}' avahi-daemon 2>/dev/null || true", opts=connection[1]):
-            inspect_item("mDNS", lambda: module(connection, "mdns.sh", "check"))
-        else:
-            print("略過 mDNS（未安裝）")
+        inspect_item("mDNS", lambda: check_mdns(connection))
         inspect_item("/etc", lambda: scan_machine(connection))
     address = None
     try:
@@ -804,6 +809,8 @@ def apply():
         raise ValueError(f"{new} 已存在，缺少改名狀態檔")
     if state and (mac, address) != (state["mac"], state["ip"]):
         raise ValueError("DHCP MAC/IP 與狀態檔不符")
+    if superseded and (mac, address, hostid) != (superseded["mac"], superseded["ip"], superseded["hostid"]):
+        raise ValueError("DHCP 或 Zabbix 身分與舊的完成紀錄不符")
     if any(r not in rows and (r["MAC_address"].lower() == mac or r["IP_address"] == ip) for r in records):
         raise ValueError("DHCP MAC/IP 已被其他名稱使用")
     rename_state.dns_preflight(net.get("DNS_SERVER"), new, c["DOMAIN"], c["HOSTS_PREFIX"], address)
@@ -830,10 +837,16 @@ def apply():
                 raise ValueError("已取消")
     cmd = ["bash", c["ADD_HOST"], "rename", old, new, "--config", c["ADD_HOST_CONF"], "--yes"]
     if args.dry_run:
-        subprocess.run([*cmd, "--dry-run"], stdin=3, check=True,
-                       env=dict(os.environ, RENAME_HOSTID=state["hostid"] if state else ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            if superseded:
+                conf = Path(tmp) / "add-host.conf"
+                text = Path(c["ADD_HOST_CONF"]).read_text()
+                conf.write_text(re.sub(r"^BACKUP_DIR=.*$", lambda m: "BACKUP_DIR=" + tmp, text, flags=re.M))
+                cmd[cmd.index("--config") + 1] = str(conf)
+            subprocess.run([*cmd, "--dry-run"], stdin=3, check=True,
+                           env=dict(os.environ, RENAME_HOSTID=state["hostid"] if state else ""))
         print(f"hostname 和 /etc/hosts: {old} -> {new}")
-        print(f"mDNS: {old}.local -> {new}.local")
+        print(f"mDNS: 有安裝才更新 {old}.local -> {new}.local")
         print(f"k3s 標籤: ci-cluster/host={old} -> ci-cluster/host={new}")
         print(f"SSH .pub 註解: @{old} -> @{new}")
         print("rsyslog: 執行中且需要套用新名時重啟")
@@ -872,7 +885,9 @@ def apply():
         initial["explicit_access"] = explicit
         initial["access"] = matches
         initial["access_fields"] = fields
-        rename_state.save(state_path, initial, create=state is None)
+        if superseded:
+            print("清除舊的完成紀錄", state_path)
+        rename_state.save(state_path, initial, create=state is None and not superseded)
     try:
         subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker),
                                              RENAME_HOSTID=hostid), check=True)
@@ -938,15 +953,22 @@ try:
     directory = Path(net["BACKUP_DIR"])
     state_path = directory / "rename-host" / f"{old}-{new}.state"
     state = rename_state.load(state_path, old, new)
-    reverse_path = directory / "rename-host" / f"{new}-{old}.state"
-    reverse = rename_state.load(reverse_path, new, old) if not checking else None
-    if (state and state.get("status") == "done" and reverse and reverse.get("status") == "done"
-            and (reverse["hostid"], reverse["mac"]) == (state["hostid"], state["mac"])
-            and reverse_path.stat().st_mtime_ns > state_path.stat().st_mtime_ns):
-        print("已改回舊名，" + ("預演不會" if args.dry_run else "") + "清除舊的完成紀錄", state_path)
-        if not args.dry_run:
-            state_path.unlink()
-        state = None
+    try:
+        dns_wait = float(c.get("DNS_WAIT") or 310)
+    except ValueError:
+        raise ValueError("DNS_WAIT 必須是秒數")
+    superseded = None
+    if not checking and state and state["hostid"] and state.get("status") == "done":
+        reverse_path = directory / "rename-host" / f"{new}-{old}.state"
+        try:
+            reverse = rename_state.load(reverse_path, new, old)
+        except Exception:
+            reverse = None
+        if (reverse and reverse.get("status") == "done"
+                and (reverse["hostid"], reverse["mac"], reverse["ip"]) == (state["hostid"], state["mac"], state["ip"])
+                and reverse_path.stat().st_mtime_ns > state_path.stat().st_mtime_ns):
+            print("已改回舊名，預檢和確認通過後才清除舊的完成紀錄", state_path)
+            superseded, state = state, None
     if state and state["hostid"] and state.get("status") == "done":
         checking = True
     sys.exit(check() if checking else apply())

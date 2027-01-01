@@ -57,7 +57,7 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 
 逐項看 `OK`、`舊名仍在:` 和 `無法檢查:`。後兩者使結束碼非零。檢查不使用 sudo，掃描 /etc 時會說明哪些檔案無權讀取。要完整掃描須由改名流程的 root 步驟執行。兩種模式查詢 Zabbix 時都會在 NAS 暫存程式，容器與程式用完即清除。
 
-檢查需要 `SSH_CONF` 和 `DNS_SERVER`。NAS DNS 原本只有 FQDN 時，本機 hosts 仍可有別名。原本有的 NAS 別名和 HOSTS_LIST 項目必須保留，原本沒有就不新增。PTR 須包含新名 FQDN，不得保留舊名 FQDN 或 `HOSTS_PREFIX.舊名`，其他反解可並存。查詢回覆 SERVFAIL、REFUSED 或缺少狀態碼都算無法檢查。NAS 上的 hosts 檔正確但 DNS 查詢結果還是舊的時，會等到 `DNS_WAIT` 秒內快取更新再判定。目標機沒裝 mDNS 時略過 mDNS 檢查。
+檢查需要 `SSH_CONF` 和 `DNS_SERVER`。NAS DNS 原本只有 FQDN 時，本機 hosts 仍可有別名。原本有的 NAS 別名和 HOSTS_LIST 項目必須保留，原本沒有就不新增。PTR 須包含新名 FQDN，不得保留舊名 FQDN 或 `HOSTS_PREFIX.舊名`，其他反解可並存。查詢回覆 SERVFAIL、REFUSED 或缺少狀態碼都算無法檢查。NAS 上的 hosts 檔正確但 DNS 查詢結果還是舊的時，會等到 `DNS_WAIT` 秒內快取更新再判定；DNS 真的設錯時也要等滿 `DNS_WAIT` 才回報。目標機沒裝 mDNS 時略過 mDNS 檢查。
 
 沒有狀態檔時，check 只能核對現況，無法比對原 hostid、SSH 設定摘要、金鑰或 access 命中行號與權限欄位。有無狀態檔都要求 access 至少有一條有效的 `super` 規則，即使原本沒有規則命中目標也一樣。SSH 的 Host 可用萬用字元涵蓋新名，有狀態檔時仍須核對 ssh -G 的設定摘要。沒有狀態檔時，兩份 known_hosts 的明文主機欄都不能列出四種舊名，現行 known_hosts 至少要有一種新名的金鑰。
 
@@ -68,7 +68,7 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 3. 複製 hostname.sh、mdns.sh 和包裝程式到目標機暫存目錄。更新 hostname、/etc/hosts、mDNS、k3s 設定中的 `ci-cluster/host` 和 SSH 公鑰註解。目標機沒裝 mDNS（avahi-daemon）時不安裝，只做前面的名稱衝突探測。執行 hostname.sh 前先將 127.0.1.1 的名稱存進狀態檔。若改名後中斷，重跑時即使 hostname 已是新名也會補回別名。包裝程式會合併 127.0.1.1 各列的別名，更新舊短名與對應 FQDN，保留其他別名。rsyslog 有執行才重啟，讓新訊息使用新名。最後掃描 /etc 的完整舊名。
 4. 先等 zabbix-setup 停止，超過 ZBX_WAIT 秒或 nodes.yml、access 任一檔案無法寫入就停止。用現有 setup 容器的映像、網路及唯讀 secrets 執行一次性程式。先用 host.get 核對 nodes.yml 的其他主機，缺少任一主機就列出名稱並停止。以相同 hostid 更新 host 和 name，保留歷史。原地覆寫 nodes.yml 的 target 與 host 標籤、access 的主機正規式，讓單檔掛載繼續使用同一 inode。啟動 setup 前再次確認兩份檔案的掛載來源與內容，再檢查結束碼、完成訊息、錯誤和意外新增主機的紀錄。任何 `host created:` 都算失敗，即使是其他主機。最後核對 hostid。
 5. Zabbix 驗證成功後才更新 known_hosts 和 known_hosts.old 的主機欄，涵蓋短名、完整網域名稱、hosts 與 SSH 前綴名稱。也會改寫與檢查未雜湊的 `[名稱]:port`，保留埠號、金鑰與註解。各名稱、埠號和檔案分開核對，歷史金鑰不能用來信任現行連線。金鑰基準只取會移轉的舊名明文列。雜湊列原樣保留，舊名只有雜湊列也能完成改名。改寫後與有狀態檔的 check 都要求新名能查到全部基準金鑰，且包含雜湊列在內不能多出其他金鑰。
-6. 預檢會先檢查所有 `--repo` 的 git mv 目的地，任一目的地已存在、同批目的地重複或其中一個目的地是另一個的上層路徑就停止。通過後才會依序更新 Git 追蹤的文字檔與 LOCAL_FILES。檔名或目錄名等於舊名、或檔名為「舊名.副檔名」時，用 git mv 移動追蹤檔，例如 `node-1.md` 改為 `node-2.md`、`node-1.conf` 改為 `node-2.conf`，文件裡的引用也一起換成新檔名。改名會進入 Git 暫存區，腳本不 commit 或 push。
+6. 預檢會先檢查所有 `--repo` 的 git mv 目的地，任一目的地已存在、同批目的地重複或其中一個目的地是另一個的上層路徑就停止。通過後才會依序更新 Git 追蹤的文字檔與 LOCAL_FILES。檔名或目錄名等於舊名、或檔名為「舊名.副檔名」時，用 git mv 移動追蹤檔，例如 `node-1.md` 改為 `node-2.md`、`node-1.conf` 改為 `node-2.conf`。檔名和文件內容用同一套名稱替換，引用會指向新檔名。改名會進入 Git 暫存區，腳本不 commit 或 push。
 
 ## 保留項目
 
@@ -91,7 +91,7 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 
 整體成功後會清除這次流程登記的 add-host 備份和備份清單，保留標記為 `done` 的狀態檔。單獨執行 add-host 的備份仍保留。以同一組參數重跑只執行檢查，資料一致就成功，不重寫完成紀錄。身分或設定不符時會報錯。
 
-改名後又改回舊名，再改成同一個新名時（例如 node-1 改 node-2、node-2 改回 node-1、再改 node-2），只要改回的完成紀錄比較新，且 hostid 和 MAC 相同，就會自動清除舊的完成紀錄並重新改名。預演只顯示會清除，不刪檔。
+改名後又改回舊名，再改成同一個新名時（例如 node-1 改 node-2、node-2 改回 node-1、再改 node-2），只要改回的完成紀錄比較新，且兩份紀錄和目前 DHCP、Zabbix 的 hostid、MAC、IP 都相同，就會在預檢與確認通過後，用新的進度取代舊的完成紀錄並重新改名。預檢失敗或取消時保留舊紀錄；預演不動紀錄。
 
 要放棄改名，先停止流程，核對各系統並還原已套用的修改。再將下方的 `BACKUP_DIR` 設成設定檔裡的實際目錄，僅刪除這一組名稱的狀態檔。刪檔本身不會回復任何設定，也會失去續跑與完成驗證所需的身分資料。
 
