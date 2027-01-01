@@ -55,6 +55,7 @@ setup() {
     [[ "$cmd" == *"docker exec welcome-mail"*"load_state"*"/state/notified.json"* ]]
     [[ "$cmd" == *"test ! -e state/fault"* ]]
     [[ "$cmd" == *"test ! -e state/fault-mail"* ]]
+    [[ "$cmd" == *"test ! -e state/fault-login"* ]]
 }
 
 @test "check 在狀態目錄唯讀時失敗" {
