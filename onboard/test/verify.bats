@@ -433,10 +433,10 @@ add_ghost() {
 }
 
 @test "verify:dockergc 用 docker-gc.sh check 檢查，--skip dockergc 時不檢查" {
-    run bash /repo/onboard/verify.sh here --admin labadmin --subnet 192.0.2.0/24 \
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
         --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
     [[ "$output" == *"Docker，不需要清理"* ]]
-    run bash /repo/onboard/verify.sh here --admin labadmin --subnet 192.0.2.0/24 \
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
         --skip hostname,admin,tailscale,timesync,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
     [[ "$output" != *"Docker，不需要清理"* ]]
 }

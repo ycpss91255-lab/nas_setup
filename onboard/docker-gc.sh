@@ -149,7 +149,7 @@ clean() {
         [ "$repo" = '<none>' ] || continue
         names="$(dk 60 image inspect -f '{{join .RepoTags " "}}' "$id" 2>/dev/null)" || continue
         [ -z "${names//[[:space:]]/}" ] || continue
-        if dk 300 image rm "$id" >/dev/null 2>&1; then n=$(( n + 1 )); elif [ $? -eq 124 ]; then return 1; fi
+        if dk 300 image rm "$id" >/dev/null 2>&1; then n=$(( n + 1 )); elif [ $? -ge 124 ]; then return 1; fi
     done <<< "$images"
     log "建置快取 ${cache}，沒有名稱的映像刪除 $n 個"
 }
