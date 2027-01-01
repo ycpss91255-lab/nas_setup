@@ -5,7 +5,7 @@ usage() {
     cat <<'TXT'
 上線完成後刪掉安裝系統時建立的本機帳號(連同家目錄),之後只用 LDAP 帳號和管理帳號。
 刪之前先確認:管理帳號只用 key 從實驗室網段登入的設定正確、LDAP 帳號用 getent 查得到;
-任何一項沒過就停下,不刪。刪之前先結束這個帳號的所有程序。
+任何一項沒過就停下,不刪。刪之前先結束這個帳號的所有程序。刪完後更新主機稽核規則。
 
 用法(在目標機器上,用 root 執行):
   sudo bash remove-account.sh here --user NAME --admin ADMIN --subnet CIDR --ldap-user LDAP_USER
@@ -16,7 +16,7 @@ usage() {
   --ldap-user NAME   用來確認 LDAP 查得到的帳號(onboard.conf 的 LDAP_CHECK_USER)
   -h, --help         顯示這份說明
 
-帳號已經不在時不做事,結束碼 0。不刪 root、管理帳號、UID 小於 1000 的系統帳號,不在 /etc/passwd 的帳號(LDAP 帳號)不刪,結束碼 0。
+帳號已經不在時只更新主機稽核規則,結束碼 0。不刪 root、管理帳號、UID 小於 1000 的系統帳號,不在 /etc/passwd 的帳號(LDAP 帳號)不刪,結束碼 0。
 TXT
     exit "${1:-1}"
 }
@@ -48,6 +48,7 @@ line="$(awk -F: -v u="$USER_NAME" '$1==u' /etc/passwd)"
 if [ -z "$line" ]; then
     if getent passwd "$USER_NAME" >/dev/null 2>&1; then log "$USER_NAME 不是本機帳號(不在 /etc/passwd,例如已合併成 LDAP 帳號),不用刪"; exit 0; fi
     log "已經沒有本機帳號 $USER_NAME,不用刪"
+    bash "$DIR/host-audit.sh" refresh
     exit 0
 fi
 [ "$(cut -d: -f3 <<< "$line")" -ge 1000 ] || die "$USER_NAME 是系統帳號(UID 小於 1000),不刪"
@@ -83,3 +84,4 @@ out="$(userdel -r "$USER_NAME" 2>&1)" || { printf '%s\n' "$out" >&2; die "userde
 ! awk -F: -v u="$USER_NAME" '$1==u{f=1} END{exit !f}' /etc/passwd || die "$USER_NAME 沒有刪掉(userdel 失敗)"
 [ -z "$home" ] || [ "$home" = / ] || [ ! -e "$home" ] || die "$USER_NAME 已刪除,但家目錄 $home 還在"
 log "已刪除 $USER_NAME"
+bash "$DIR/host-audit.sh" refresh || die "$USER_NAME 已刪除,但主機稽核規則沒有更新,看上面的訊息"
