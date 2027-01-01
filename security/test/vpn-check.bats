@@ -353,6 +353,58 @@ has() { [[ $output == *"$1"* ]]; }
     [[ $output != *1194/udp* ]]
 }
 
+@test "抓到打洞與內網穿透程式" {
+    n=100
+    for name in zerotier-one netbird frpc ngrok cloudflared autossh bore npc gost cpolar natapp localxpose playit zrok ziti-edge-tunnel tmate code-tunnel openp2p; do
+        process a "$n" "$name" "/opt/$name" [1]
+        n=$((n+1))
+    done
+    echo 'installed autossh' > a/pkgs
+    scan a
+    [ "$(grep -c $'RUN\t程序' <<< "$output")" = 18 ]
+    has $'INST\t套件\troot\tautossh'
+}
+
+@test "反向 SSH 要列出，一般 SSH 不列，也不寫出連到哪裡" {
+    n=100
+    while IFS= read -r line; do
+        process a "$n" ssh /usr/bin/ssh [1]
+        tr ' ' '\0' <<< "$line" | tr -d '\n' > "a/proc/$n/cmdline"
+        n=$((n+1))
+    done <<'LINES'
+ssh -R 8080:localhost:80 secret-host
+ssh -fNR 8080:localhost:80 secret-host
+ssh -p 22 secret-host -R 1:localhost:2
+ssh -o RemoteForward=1:localhost:2 secret-host
+ssh -oremoteforward=1:localhost:2 secret-host
+ssh -w 0:0 secret-host
+ssh secret-host ls -R /tmp
+ssh -L 80:localhost:80 secret-host
+ssh -i -R secret-host
+ssh -J jump -l -w secret-host
+ssh -- secret-host -R
+LINES
+    scan a
+    [ "$(grep -c $'RUN\t反向 SSH\troot\tssh\t' <<< "$output")" = 6 ]
+    [[ $output != *secret-host* ]]
+}
+
+@test "遠端桌面分開列，不算例外" {
+    process a 21 anydesk /usr/bin/anydesk [1]
+    process a 22 rustdesk /usr/bin/rustdesk [1]
+    echo 'installed teamviewer' > a/pkgs
+    mkdir -p a/home/user-a
+    printf x > a/home/user-a/AnyDesk
+    chmod 755 a/home/user-a/AnyDesk
+    check --hosts host-a
+    [ "$status" = 0 ]
+    report=${output#*## 遠端桌面}
+    report=${report%%'## 已允許'*}
+    [[ $report == *anydesk*rustdesk*teamviewer*AnyDesk* ]]
+    report=${output#*## 執行中}
+    [[ ${report%%'## 遠端桌面'*} != *desk* ]]
+}
+
 @test "整台逾時就停止，不算讀完" {
     tool systemctl 'sleep 20'
     VPN_SCAN_LIMIT=1 VPN_SCAN_ROOT=$T/a run timeout 10 bash /repo/security/vpn-scan.sh
