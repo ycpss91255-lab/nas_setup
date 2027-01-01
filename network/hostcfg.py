@@ -184,17 +184,24 @@ def entry_line(ip, fqdn, alias):
 def cmd_dns_insert(path, ip, fqdn, alias):
     text = read(path)
     lines = text.splitlines()
+    own = {fqdn, alias}
+    hits = []
     for i, raw in enumerate(lines):
         f = raw.split("#", 1)[0].split()
-        if len(f) >= 2 and f[0] == ip and fqdn in f[1:]:
-            if alias in f[1:]:
+        if len(f) >= 2 and f[0] == ip and own & set(f[1:]):
+            if own <= set(f[1:]):
                 sys.stdout.write(text)
                 return
-            body, sep, comment = raw.partition("#")
-            body = entry_line(ip, fqdn, alias) if len(f) == 2 else body.rstrip().replace("\t", "  ") + "  " + alias
-            lines[i] = body + ((" " + sep + comment) if sep else "")
-            sys.stdout.write("\n".join(lines) + "\n")
-            return
+            if not set(f[1:]) <= own:
+                fail("%s 那一行還有其他名稱，請手動處理:%s" % (fqdn, raw.strip()), 3)
+            hits.append(i)
+    if hits:
+        notes = [lines[i].partition("#")[2].strip() for i in hits]
+        note = " ".join(n for n in notes if n)
+        lines[hits[0]] = entry_line(ip, fqdn, alias) + (" # " + note if note else "")
+        lines = [raw for i, raw in enumerate(lines) if i not in hits[1:]]
+        sys.stdout.write("\n".join(lines) + "\n")
+        return
     key = int(ipaddress.IPv4Address(ip))
     pos = len(lines)
     while pos > 0 and not lines[pos - 1].strip():

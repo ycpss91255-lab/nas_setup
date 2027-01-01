@@ -151,7 +151,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     v="${BASH_REMATCH[2]}"; while [[ "$v" == *" " ]]; do v="${v% }"; done
     A["${BASH_REMATCH[1]}"]="$v"
 done < "$AH_CONF"
-for k in NAS_SSH DHCP_IF HOSTS_PREFIX; do [ -n "${A[$k]:-}" ] || die "add-host 設定檔缺少 $k"; done
+for k in NAS_SSH DHCP_IF HOSTS_PREFIX DNS_SERVER DOMAIN; do [ -n "${A[$k]:-}" ] || die "add-host 設定檔缺少 $k"; done
 [[ "${A[NAS_SSH]}" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "add-host 設定檔的 NAS_SSH 不正確"
 [[ "${A[DHCP_IF]}" =~ ^[A-Za-z0-9._-]+$ ]] || die "add-host 設定檔的 DHCP_IF 不正確"
 LEASES="${A[LEASES]:-/var/state/dhcp/dhcpd_${A[DHCP_IF]}.leases}"
@@ -212,7 +212,11 @@ resume() {
 stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1" "${@:4}"; exit "${3:-1}"; }
 
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
-reserved_ip() { { getent hosts "${A[HOSTS_PREFIX]}.$1" || { [ -z "${A[DOMAIN]:-}" ] || getent hosts "$1.${A[DOMAIN]}"; }; } 2>/dev/null | awk '{print $1; exit}' || true; }
+reserved_ip() {
+    local ip
+    ip="$(dig +short +time=2 +tries=2 "@${A[DNS_SERVER]}" "$1.${A[DOMAIN]}" A 2>/dev/null | sort -u || true)"
+    [[ ! "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || echo "$ip"
+}
 at_ip() {
     local ip="$1" mac="$2" ok=0 seen st
     [ -n "$ip" ] && [ -n "$mac" ] || return 1
@@ -442,7 +446,7 @@ fi
 for n in "${NAMES[@]}"; do
     if [ "$FROM" = zabbix ]; then RIP[$n]="-"; continue; fi
     RIP[$n]="$(reserved_ip "$n")"
-    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n${A[DOMAIN]:+ 或 $n.${A[DOMAIN]}});add-host 做完了嗎?"
+    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(NAS DNS 要剛好有一個 IP);add-host 做完了嗎?"
 done
 
 if in_range nfs; then

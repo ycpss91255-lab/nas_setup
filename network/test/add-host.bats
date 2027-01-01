@@ -74,8 +74,21 @@ while [ $# -gt 0 ]; do
         *) name="$1"; shift ;;
     esac
 done
-if [ -z "$rev" ] && [ -f "$T/nodig-alias" ] && [[ "$name" == ip.lab.* ]]; then
+if [ -z "$rev" ] && [ -s "$T/fqdn-delay" ]; then
+    n="$(cat "$T/fqdn-delay")"
+    if [[ "$name" == ip.lab.* ]]; then touch "$T/alias-early"; fi
+    if [ "$n" -gt 1 ]; then echo $((n-1)) > "$T/fqdn-delay"; else rm -f "$T/fqdn-delay"; fi
     out=""
+elif [ -z "$rev" ] && [ -f "$T/nodig-alias" ] && [[ "$name" == ip.lab.* ]]; then
+    out=""
+elif [ -z "$rev" ] && [ -f "$T/dig-stale" ] && [[ "$name" == ip.lab.* ]]; then
+    out=192.0.2.45
+elif [ -z "$rev" ] && [ -f "$T/dig-other" ] && [[ "$name" == ip.lab.* ]]; then
+    out="$(cat "$T/dig-other")"
+elif [ -n "$rev" ] && [ -f "$T/ptr-servfail" ]; then
+    out=""
+elif [ -z "$rev" ] && [ -f "$T/dig-stale-fqdn" ]; then
+    out=192.0.2.45
 elif [ -z "$rev" ] && [ -f "$T/dig-extra" ] && [[ "$name" == ip.lab.* ]]; then
     out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts"; echo 192.0.2.251)"
 elif [ -n "$rev" ]; then
@@ -85,6 +98,8 @@ else
 fi
 if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
+elif [ -n "$rev" ] && [ -f "$T/ptr-servfail" ]; then
+    echo ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1"
 elif [ -f "$T/dig-late" ] && [[ "$name" == ip.lab.* ]]; then
     printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1\n%s. 60 IN A 192.0.2.251\n' "$name"
 elif [ -f "$T/dig-servfail" ] && [[ "$name" == ip.lab.* ]]; then
@@ -292,7 +307,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     [ -z "$(ls -A "$T/backup")" ]
 }
 
-@test "add-host:新增一台，四個地方都寫好並驗證" {
+@test "add-host:新增一台，每個地方都寫好並驗證" {
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
@@ -460,7 +475,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     [[ "$output" == *"600"* ]]
 }
 
-@test "add-host:remove 拿掉四個地方，再跑一次沒有變更" {
+@test "add-host:remove 拿掉每個地方，再跑一次沒有變更" {
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -eq 0 ]
     run ah remove box-02
@@ -653,7 +668,8 @@ PY
 }
 
 @test "add-host:DNS 那行有行尾註解，重跑不會重複加" {
-    sed -i 's/^192.0.2.45     box-01.lab.example$/192.0.2.45     box-01.lab.example # gpu/' "$T/nas/lab.hosts"
+    sed -i 's/^192.0.2.45 .*$/& # gpu/' "$T/nas/lab.hosts"
+    grep -q ' # gpu$' "$T/nas/lab.hosts"
     before="$(snapshot)"
     run ah add box-01 02:00:00:00:01:45
     echo "$output"
@@ -1393,4 +1409,82 @@ EOF
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -ne 0 ]
+}
+
+@test "add-host:設定檔還有 HOSTS_FILE、檔案已經刪掉時照常新增" {
+    rm -f "$T/home/hosts.d/02-lab.hosts"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/home/hosts.d/02-lab.hosts" ]
+}
+
+@test "add-host:NAS DNS 只有 <前綴>.<名稱> 或分成兩行時，合併成一行" {
+    sed -i 's/^192.0.2.45 .*$/192.0.2.45     ip.lab.box-01 # gpu/' "$T/nas/lab.hosts"
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '192.0.2.45     box-01.lab.example  ip.lab.box-01 # gpu' "$T/nas/lab.hosts"
+    [ "$(grep -c '^192.0.2.45 ' "$T/nas/lab.hosts")" -eq 1 ]
+    sed -i 's/^192.0.2.45 .*$/192.0.2.45     box-01.lab.example\n192.0.2.45     ip.lab.box-01/' "$T/nas/lab.hosts"
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '192.0.2.45     box-01.lab.example  ip.lab.box-01' "$T/nas/lab.hosts"
+    [ "$(grep -c '^192.0.2.45 ' "$T/nas/lab.hosts")" -eq 1 ]
+}
+
+@test "add-host:remove 後 <前綴>.<名稱> 還回舊 IP(快取)、但 lab.hosts 已拿掉時只警告" {
+    touch "$T/dig-stale"
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告"*"ip.lab.box-01"*"快取"* ]]
+    ! grep -q box-01 "$T/nas/lab.hosts" || false
+}
+
+@test "add-host:remove 後 <名稱>.<網域> 還查得到時算失敗" {
+    touch "$T/dig-stale-fqdn"
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"box-01.lab.example"*"192.0.2.45"* ]]
+}
+
+@test "add-host:remove 後查 <前綴>.<名稱> 回 SERVFAIL 時算失敗" {
+    touch "$T/nodig-alias" "$T/dig-servfail"
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SERVFAIL"* ]]
+}
+
+@test "add-host:<名稱>.<網域> 生效之前不查 <前綴>.<名稱>,避免把查不到存進快取" {
+    sed -i 's/^WAIT_SECONDS=.*/WAIT_SECONDS=3/' "$T/add-host.conf"
+    echo 2 > "$T/fqdn-delay"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/alias-early" ]
+    [[ "$output" == *"DNS 已確認:box-02.lab.example、ip.lab.box-02"* ]]
+}
+
+@test "add-host:remove 後別名回別的 IP、多個 IP 或查詢逾時都算失敗,不當成快取" {
+    for a in 192.0.2.251 $'192.0.2.45\n192.0.2.251' ';; communications error to 192.0.2.2#53: timed out'; do
+        cp "$T/nas/lab.hosts" "$T/keep.hosts"
+        printf '%s\n' "$a" > "$T/dig-other"
+        run ah remove box-01
+        echo "$output"
+        [ "$status" -ne 0 ]
+        rm "$T/dig-other"
+        cp "$T/keep.hosts" "$T/nas/lab.hosts"
+    done
+}
+
+@test "add-host:remove 後反查回 SERVFAIL 時算失敗" {
+    touch "$T/ptr-servfail"
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SERVFAIL"* ]]
 }

@@ -66,12 +66,14 @@ CONF
 NAS_SSH=nas.lab
 DHCP_MODE=helper
 DHCP_IF=eth0
+DNS_SERVER=192.0.2.2
 DOMAIN=lab.example
 HOSTS_PREFIX=ip.lab
 SSH_PREFIX=lab
 NAS_USER=nasowner
 CONF
     printf '192.0.2.45 ip.lab.box-01\n192.0.2.46 ip.lab.box-02\n' > "$T/hosts"
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n' > "$T/nas-dns"
     printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.45"
     printf '02:00:00:00:00:02\n' > "$T/mac.192.0.2.46"
     touch "$T/up.192.0.2.45" "$T/up.192.0.2.46"
@@ -100,6 +102,11 @@ STUB
     cat > "$T/bin/ping" <<STUB
 #!/bin/bash
 [ ! -f $T/noping.\${!#} ] && [ -f $T/up.\${!#} ]
+STUB
+    cat > "$T/bin/dig" <<STUB
+#!/bin/bash
+[[ " \$* " == *" @192.0.2.2 "* ]] || exit 9
+for n in "\$@"; do awk -v n="\$n" '\$2==n{print \$1}' $T/nas-dns; done
 STUB
     cat > "$T/bin/getent" <<STUB
 #!/bin/bash
@@ -535,13 +542,42 @@ L
     grep -qx 'docker remove' <<< "$output"
 }
 
-@test "new-host:還查不到 <前綴>.<名稱>(DNS 快取)時,改用 <名稱>.<網域> 找保留 IP" {
-    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n' > "$T/hosts"
+@test "new-host:保留 IP 直接問 NAS DNS,不用這台電腦快取的舊 IP" {
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n' > "$T/nas-dns"
+    printf '192.0.2.60 ip.lab.box-01\n192.0.2.60 box-01.lab.example\n' > "$T/hosts"
     run two
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(kinds)" = "add-host nfs onboard onboard " ]
     grep -q -- '--ip 192.0.2.45 --ip 192.0.2.46' "$T/log/steps"
+    ! grep -q '192.0.2.60' "$T/log/steps" || false
+}
+
+@test "new-host:NAS DNS 沒有答案或有多個 IP 時停下,不加進 NFS 名單" {
+    printf '192.0.2.45 box-01.lab.example\n' > "$T/nas-dns"
+    run two
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"box-02"* ]]
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n192.0.2.60 box-02.lab.example\n' > "$T/nas-dns"
+    run two
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"box-02"* ]]
+    ! grep -q '^nfs' "$T/log/steps" || false
+}
+
+@test "new-host:add-host 設定檔缺 DNS_SERVER 或 DOMAIN 時停下" {
+    for k in DNS_SERVER DOMAIN; do
+        cp "$T/add-host.conf" "$T/keep"
+        sed -i "/^$k=/d" "$T/add-host.conf"
+        run two --from nfs
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"缺少 $k"* ]]
+        cp "$T/keep" "$T/add-host.conf"
+    done
+    [ ! -s "$T/log/steps" ]
 }
 
 @test "new-host:--skip nfs,folders 不登入 NAS,folders 交給 onboard 跳過,其他步驟照做" {
