@@ -3,8 +3,8 @@
 load helper
 
 setup() {
-    mkdir -p /run/sshd
     common_setup
+    mkdir -p /run/sshd
     main=/etc/ssh/sshd_config
     drop=/etc/ssh/sshd_config.d/10-sshd-log.conf
     early=/etc/ssh/sshd_config.d/05-sshd-log-test.conf
