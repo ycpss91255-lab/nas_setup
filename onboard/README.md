@@ -22,6 +22,7 @@
   - [機器類別](#機器類別)
 - [維護](#維護)
   - [升級 Docker](#升級-docker-engine)
+  - [升級 Ubuntu 版本](#升級-ubuntu-版本)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
@@ -527,6 +528,60 @@ Pin-Priority: 700
 ```
 
 Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源會移除 `nvidia-jetpack`。
+
+### 升級 Ubuntu 版本
+
+[release-upgrade.sh](release-upgrade.sh) 把主機升到下一個 Ubuntu LTS。腳本不會自己重開機，要重開時由管理者執行。整個流程在目標主機的 repo 根目錄用管理帳號操作。
+
+- 升級會中斷服務，先確認沒有人登入，也沒有使用者的容器在跑。
+- 主機下線超過 3 分鐘，監控會寄一封 `Host down`，恢復時再寄一封 `Host up`。
+- 更新到新核心後，Ubuntu 的升級工具要求先重開一次。升級完再重開一次。
+
+1. 備份並更新目前的版本。備份在 `/var/lib/onboard/release-upgrade/`，含密碼與主機金鑰，要複製到 NAS 的私密備份區。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh backup
+   sudo bash onboard/release-upgrade.sh update
+   ```
+
+2. 顯示需要重開機時，先檢查再重開。有任何 `NG` 就不要重開。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh precheck --stage update
+   sudo reboot
+   ```
+
+3. 檢查並開始升級。升級在 systemd 服務裡執行，SSH 斷線不受影響。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh check
+   sudo bash onboard/release-upgrade.sh start
+   ```
+
+4. 查進度。結束碼 `3` 是執行中，`0` 是完成，`1` 是失敗。完整紀錄在 `/var/lib/onboard/release-upgrade/upgrade.log`。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh status
+   ```
+
+5. 完成後換成新版的 Docker 來源，再檢查並重開。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh finish
+   sudo bash onboard/release-upgrade.sh precheck --ldap-user <LDAP帳號>
+   sudo reboot
+   ```
+
+6. 重開後驗證，通過才清掉舊套件。最後再跑一次[驗證](#驗證)。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh postcheck
+   sudo bash onboard/release-upgrade.sh cleanup
+   ```
+
+改過的設定檔一律保留，新版的預設檔存成 `*.dpkg-dist` 或 `*.ucf-dist`，`finish` 會列出來。升級工具不會移除過時套件，避免 Docker 這類第三方套件被刪，清理由 `cleanup` 負責。
+
+重開後連不回來時，到現場接螢幕和鍵盤，在開機時按 `Esc` 進 GRUB 選單，從 `Advanced options` 選舊核心，再查 `journalctl -b -1` 和 `ip -br link`。
 
 ### 管理帳號的維護
 
