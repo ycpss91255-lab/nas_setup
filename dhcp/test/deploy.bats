@@ -6,6 +6,7 @@ setup() {
     cd "$T"
     mkdir -p bin "$HOME" "$TMPDIR" nas/{etc/config,etc/dhcp,var/lib/dhcpd,var/state/dhcp,proc/4321}
     export PATH="$T/bin:$PATH"
+    install -D -m 755 "$BATS_TEST_DIRNAME/transport" station/bin/docker
     for tool in ssh curl ip getcfg; do
         install -m 755 "$BATS_TEST_DIRNAME/transport" "bin/$tool"
     done
@@ -55,6 +56,7 @@ invoke() {
     : > calls
     : > writes
     : > argv
+    : > docker.calls
     : > backups
     local start=$SECONDS
     run timeout 60 bash "$BATS_TEST_DIRNAME/../deploy.sh" "$@" --nas nas.example.com \
@@ -524,27 +526,68 @@ rollback() {
     done
 }
 
-@test "沒有探測工具且未指定 ALLOW_OTHER_DHCP 時預覽明示需要確認" {
+@test "沒有映像檔或探測失敗時需要人工確認" {
     sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    touch no-image
     snapshot
     invoke plan
     [ "$status" = 0 ]
-    [[ "$output" == *DHCP* && "$output" == *確認* ]]
+    [[ "$output" == *無法探測* && "$output" == *人工確認* ]]
+    grep -q '^image inspect python:' docker.calls
+    [ ! -e probe.py ]
     unchanged
     invoke plan --strict
     [ "$status" = 1 ]
     [[ "$output" == *ALLOW_OTHER_DHCP* ]]
     unchanged
-    printf '%s\n' '#!/bin/sh' 'echo "Server Identifier: 192.0.2.9"' > bin/nmap
-    chmod +x bin/nmap
+    rm no-image
+    touch probe-failed
+    invoke here
+    [ "$status" = 1 ]
+    [[ "$output" == *無法探測* && "$output" == *ALLOW_OTHER_DHCP* ]]
+    unchanged
+}
+
+@test "未啟用且無回應或只有本機回應時自動通過" {
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    snapshot
+    invoke plan --strict
+    [ "$status" = 0 ]
+    [[ "$output" == *"ok 探測沒有收到任何 DHCP 回應"* ]]
+    image=$(awk '/^python:/ {print $1; exit}' "$BATS_TEST_DIRNAME/../../monitor/zabbix/images.lock")
+    grep -Fx "image inspect $image" docker.calls
+    grep -Fx "run --rm -i --pull never --network host --cap-drop ALL --cap-add NET_RAW --security-opt no-new-privileges --memory 64m --cpus 0.5 --read-only $image python - eth0" docker.calls
+    cmp "$BATS_TEST_DIRNAME/../probe.py" probe.py
+    unchanged
+    invoke here
+    [ "$status" = 0 ]
+    echo 192.0.2.2 > servers
+    snapshot
+    invoke check
+    [ "$status" = 0 ]
+    [[ "$output" == *"ok 探測只收到本機 DHCP 回應"* ]]
+    unchanged
+}
+
+@test "混合回應只列其他伺服器，預設禁止寫入" {
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    printf '%s\n' 192.0.2.2 192.0.2.9 > servers
+    snapshot
     invoke plan
     [ "$status" = 0 ]
-    [[ "$output" == *192.0.2.9* ]]
+    grep -Fx 192.0.2.9 output
+    [ "$(grep -Fxc 192.0.2.2 output || true)" = 0 ]
     unchanged
     invoke plan --strict
     [ "$status" = 1 ]
     [[ "$output" == *ALLOW_OTHER_DHCP* ]]
     unchanged
+    invoke here
+    [ "$status" = 1 ]
+    unchanged
+    echo ALLOW_OTHER_DHCP=yes >> conf
+    invoke here
+    [ "$status" = 0 ]
 }
 
 @test "停用後再執行 here 會帶完整欄位重新啟用" {
@@ -566,12 +609,13 @@ PY
     grep -q 'dhcp_status = enable' "$nm"
 }
 
-@test "無法探測其他 DHCP 時，check 和沒有變更的 here 仍通過，要寫入才停止" {
+@test "已啟用卻無回應時，check 和沒有變更的 here 仍通過，要寫入才停止" {
     create
     sed -i '/^ALLOW_OTHER_DHCP=/d' conf
     snapshot
     invoke plan --strict
     [ "$status" = 0 ]
+    [[ "$output" == *未收到可辨識* ]]
     unchanged
     for mode in check plan here; do
         invoke "$mode"
@@ -583,4 +627,48 @@ PY
     [ "$status" = 1 ]
     [[ "$output" == *ALLOW_OTHER_DHCP* ]]
     unchanged
+}
+
+@test "組成 DISCOVER 並只接受同一筆交易的完整 OFFER" {
+    python3 -B - "$BATS_TEST_DIRNAME/.." <<'PY'
+import socket
+import struct
+import sys
+sys.path.insert(0, sys.argv[1])
+from probe import discover, offer
+
+xid = 0x12345678
+mac = bytes.fromhex("020102030405")
+frame = discover(xid, mac)
+assert frame[:14] == b"\xff" * 6 + mac + b"\x08\x00"
+assert frame[14] == 0x45 and frame[23] == 17
+assert frame[26:34] == b"\0" * 4 + b"\xff" * 4
+assert sum(struct.unpack("!10H", frame[14:34])) % 65535 == 0
+assert struct.unpack_from("!H", frame, 16)[0] == len(frame) - 14
+assert struct.unpack_from("!HHH", frame, 34) == (68, 67, len(frame) - 34)
+assert frame[42:54] == struct.pack("!BBBBIHH", 1, 1, 6, 0, xid, 0, 0x8000)
+assert frame[70:76] == mac
+assert frame[278:286] == bytes.fromhex("63825363350101ff")
+assert offer(frame, xid) is None
+
+reply = bytearray(frame)
+reply[26:30] = socket.inet_aton("192.0.2.1")
+reply[24:26] = b"\0\0"
+total = sum(struct.unpack("!10H", reply[14:34]))
+struct.pack_into("!H", reply, 24, 65535 - total % 65535)
+struct.pack_into("!HH", reply, 34, 67, 68)
+reply[42] = 2
+reply[284] = 2
+assert offer(reply, xid) == "192.0.2.1"
+reply[285:292] = bytes.fromhex("3604c0000209ff")
+assert offer(reply, xid) == "192.0.2.9"
+assert offer(reply, xid + 1) is None
+for end in range(len(reply)):
+    assert offer(reply[:end], xid) is None
+reply[284] = 5
+assert offer(reply, xid) is None
+reply[284] = 2
+reply[286] = 255
+assert offer(reply, xid) is None
+PY
 }
