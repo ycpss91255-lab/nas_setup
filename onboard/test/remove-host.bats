@@ -193,7 +193,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $(calls) == *"ops@node-05 bash -s"*"rm -rf -- /tmp/remove-host.ABC123"*"setsid -w bash $R/monitor/zabbix/add-node.sh"*"setsid -w bash $R/ldap/nas-nfs-access.sh"* ]]
     cmp "$T/sudo" "$T/stdin"
     grep -qx onboard/remove-host.sh "$T/tar"
-    [ "$(cat "$XDG_STATE_HOME/remove-host/node-05")" = "192.0.2.5 done" ]
+    [ "$(cat "$XDG_STATE_HOME/remove-host/node-05")" = "192.0.2.5 done net" ]
 }
 
 @test "終端機可改 NAS 帳號，兩個密碼不回顯且暫存檔會刪除" {
@@ -385,6 +385,9 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $output == *需重新簽章*重建或發佈失敗*修好後再跑一次同一個指令會接著做* ]]
     [ -f "$XDG_STATE_HOME/remove-host/node-05" ]
     cmp "$T/home/.ssh/known_hosts" "$T/original"
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
     : > "$T/log/steps"
     HOME="$T/home" run apply_remove --guide-config "$T/guide.conf"
     [ "$status" -eq 0 ]
@@ -565,7 +568,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     mv "$R/onboard/publish-guides.sh" "$T/publish-guides.sh"
     run apply_remove --guide-config "$T/guide.conf"
     [ "$status" -eq 2 ]
-    [ "$(cat "$XDG_STATE_HOME/remove-host/node-05")" = "192.0.2.5 done" ]
+    [ "$(cat "$XDG_STATE_HOME/remove-host/node-05")" = "192.0.2.5 done net publish" ]
     touch "$T/no-network"
     : > "$T/getent"
     echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
@@ -585,14 +588,91 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
     printf 'ip.lab.node-05 %s\nip.lab.node-06 %s\n' "$key" "$key" > "$T/home/.ssh/known_hosts"
     ssh-keygen -H -f "$T/home/.ssh/known_hosts" >/dev/null 2>&1
+    printf 'ip.lab.node-05,ip.lab.node-07 %s\n' "$key" >> "$T/home/.ssh/known_hosts"
+    cp "$T/home/.ssh/known_hosts" "$T/original"
     touch "$T/no-network"
     : > "$T/getent"
     echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
-    HOME="$T/home" run "${cmd[@]}" --apply
+    guide_conf
+    HOME="$T/home" run "${cmd[@]}" --guide-config "$T/guide.conf"
     [ "$status" -eq 0 ]
-    [[ $output == *已移除*known_hosts* ]]
+    cmp "$T/home/.ssh/known_hosts" "$T/original"
+    HOME="$T/home" run "${cmd[@]}" --apply --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    [[ $output == *known_hosts*已移除* ]]
     ! ssh-keygen -F ip.lab.node-05 -f "$T/home/.ssh/known_hosts" >/dev/null || false
     ssh-keygen -F ip.lab.node-06 -f "$T/home/.ssh/known_hosts" >/dev/null
+    grep -qx "ip.lab.node-07 $key" "$T/home/.ssh/known_hosts"
+    cmp "$T/home/.ssh/known_hosts.old" "$T/original"
+}
+
+@test "沒有連線說明設定檔或缺少 add-node 時，已移除仍回 2" {
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
+    run "${cmd[@]}"
+    [ "$status" -eq 2 ]
+    [[ $output == *已移除*未涵蓋*連線說明* ]]
+    guide_conf
+    rm "$R/monitor/zabbix/add-node.sh"
+    run "${cmd[@]}" --guide-config "$T/guide.conf"
+    [ "$status" -eq 2 ]
+    [[ $output == *已移除*未涵蓋*Zabbix* ]]
+}
+
+@test "狀態檔存在但內容不對時停止，不當成已移除" {
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
+    guide_conf
+    mkdir -p "$XDG_STATE_HOME/remove-host"
+    for content in '' '192.0.2.5 maybe' '192.0.2.5 done extra'; do
+        printf '%s\n' "$content" > "$XDG_STATE_HOME/remove-host/node-05"
+        chmod 600 "$XDG_STATE_HOME/remove-host/node-05"
+        run "${cmd[@]}" --guide-config "$T/guide.conf"
+        [ "$status" -eq 1 ]
+        [[ $output == *狀態檔* && $output != *已移除* ]]
+    done
+}
+
+@test "還有未涵蓋項目時保留 known_hosts 金鑰，之後在線續跑才登得進去" {
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\n' "$key" > "$T/home/.ssh/known_hosts"
+    cp "$T/home/.ssh/known_hosts" "$T/original"
+    HOME="$T/home" run apply_remove
+    [ "$status" -eq 2 ]
+    cmp "$T/home/.ssh/known_hosts" "$T/original"
+    [[ $output == *known_hosts*續跑* ]]
+}
+
+@test "清單原本就沒有這台時，只因其他項目未涵蓋而續跑不會要求發佈" {
+    guide_conf
+    mv "$R/onboard/publish-guides.sh" "$T/publish-guides.sh"
+    mv "$R/monitor/zabbix/add-node.sh" "$T/add-node.sh"
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 2 ]
+    mv "$T/add-node.sh" "$R/monitor/zabbix/add-node.sh"
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
+    : > "$T/log/steps"
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    [[ $output != *重建與發佈* && $(steps) == *add-node.sh* ]]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+}
+
+@test "上次已拿掉網路設定卻又出現同名紀錄時停止，不沿用舊的完成狀態" {
+    run apply_remove
+    [ "$status" -eq 2 ]
+    [ "$(cat "$XDG_STATE_HOME/remove-host/node-05")" = "192.0.2.5 done net" ]
+    : > "$T/log/steps"
+    : > "$T/log/modules"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *狀態檔*重新上線* ]]
+    [[ $(steps) != *"here "* && $(steps) != *add-node* && ! -s $T/log/modules ]]
 }
 
 @test "getent 查不到時使用 add-host 的 IP" {
@@ -957,7 +1037,7 @@ done_state() {
     for line in "${connections[@]}"; do
         [[ $line == *"-o HostName=192.0.2.5 -o HostKeyAlias=ip.lab.node-05 "*"ops@node-05 "* ]]
     done
-    rm "$T/alias"
+    rm "$T/alias" "$XDG_STATE_HOME/remove-host/node-05"
     run "${cmd[@]}"
     [ "$status" -eq 0 ]
     [[ $(calls) == *"-o HostName=192.0.2.5 -o HostKeyAlias=ip.lab.node-05 "*"ops@192.0.2.5 bash -s"* ]]
@@ -981,8 +1061,9 @@ done_state() {
     mkdir -p "$T/home/.ssh"
     key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
     printf 'ip.lab.node-05 %s\n192.0.2.5 %s\nip.lab.node-06 %s\n' "$key" "$key" "$key" > "$T/home/.ssh/known_hosts"
-    HOME="$T/home" run apply_remove
-    [ "$status" -eq 2 ]
+    guide_conf
+    HOME="$T/home" run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
     [ -z "$(grep -E '^(ip\.lab\.node-05|192\.0\.2\.5) ' "$T/home/.ssh/known_hosts")" ]
     grep -q '^ip.lab.node-06 ' "$T/home/.ssh/known_hosts"
     [[ $output == *"known_hosts"* ]]
@@ -996,8 +1077,9 @@ done_state() {
     known="$T/home/.ssh/known_hosts"
     { printf '  ip.lab.node-05,ip.lab.node-06 %s\n\t192.0.2.5,192.0.2.6 %s\n' "$key" "$key"; cat "$T/hashed"; } > "$known"
     cp "$known" "$T/original"
-    HOME="$T/home" run apply_remove
-    [ "$status" -eq 2 ]
+    guide_conf
+    HOME="$T/home" run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
     grep -qx "  ip.lab.node-06 $key" "$known"
     grep -qx $'\t'"192.0.2.6 $key" "$known"
     [ "$(grep -c '^|1|' "$known")" -eq 1 ]
