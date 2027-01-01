@@ -26,7 +26,7 @@
   labels: {host: node-1, gpu: nvidia}
 ```
 
-為避免容器讀到同目錄的機密檔案，只唯讀掛載 `nodes.yml` 單檔。以新檔取代舊檔後，容器可能仍讀到舊內容。**更新節點清單後請重跑 install，或在 NAS 執行 `docker restart syslog-watch`。**
+為避免容器讀到同目錄的機密檔案，只唯讀掛載 `nodes.yml` 單檔。以新檔取代舊檔後，容器可能仍讀到舊內容。**更新節點清單（包括主機改名）後請重跑 install，或在 NAS 執行 `docker restart syslog-watch`。**
 
 ## 安裝與檢查
 
@@ -40,7 +40,7 @@ bash syslog-watch.sh check --nas "$NAS" --syslog-host "$SYSLOG_HOST" \
   --syslog-dir "$SYSLOG_DIR" --nodes-file "$NODES_FILE"
 ```
 
-可在安裝指令前加上 `SILENCE_MINUTES=60` 調整等待分鐘數，限正整數，預設為 120。安裝會上傳到 `/share/Container/syslog-watch`，建置映像並重建容器，保留狀態。`check` 確認容器能讀取紀錄、解析節點清單，且最近 5 分鐘內更新過狀態檔。
+可在安裝指令前加上 `SILENCE_MINUTES=60` 調整等待分鐘數，限正整數，預設為 120。安裝會上傳到 `/share/Container/syslog-watch`，建置映像並重建容器，保留狀態。`check` 確認容器能讀取紀錄、解析節點清單、至少連得到一台節點，且最近 5 分鐘內更新過狀態檔。
 
 ## 移除
 
