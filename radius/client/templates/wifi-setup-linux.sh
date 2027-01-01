@@ -272,7 +272,10 @@ umask 022
 ca_pem > "$CA_FILE.tmp"
 [ "$(sha256sum "$CA_FILE.tmp" | cut -d' ' -f1)" = "$CA_SHA256" ] || { rm -f "$CA_FILE.tmp"; die "CA checksum mismatch. Download a fresh copy of the script" "CA 憑證內容不對，腳本可能被改過，請重新下載"; }
 delete_own
-mv -f "$CA_FILE.tmp" "$CA_FILE"
+if ! mv -f "$CA_FILE.tmp" "$CA_FILE"; then
+    rm -f "$CA_FILE.tmp" "$RECORD"
+    die "Could not write the CA file $CA_FILE. No connection was created. Check the file permissions and run this script again." "無法寫入 CA 檔 $CA_FILE，沒有建立連線。請檢查檔案權限後重跑這個腳本。"
+fi
 if command -v restorecon >/dev/null 2>&1; then restorecon -R "$CERT_DIR" >/dev/null 2>&1 || true; fi
 
 rm -f "$RECORD"
