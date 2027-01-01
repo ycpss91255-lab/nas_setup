@@ -268,7 +268,10 @@ def apply(name, path):
                 if (sys_path(devpath) / "dev").read_text().strip() != number:
                     raise ValueError("設備號不符")
                 record = load().get(name)
-                if not record or not physical(devpath, Device(*record["device"])):
+                if not record:
+                    raise ValueError("設備與狀態不符")
+                device = Device(*record["device"])
+                if device not in parse_table(TABLE.read_text()) or not physical(devpath, device):
                     raise ValueError("設備與狀態不符")
                 config = parse_config(CONFIG.read_text())
                 last = record["last_success"]
@@ -727,8 +730,6 @@ def install(rows, config, table_data, config_data, kill):
                     save({})
                 except ERRORS:
                     STATE.unlink(missing_ok=True)
-        with suppress(ERRORS):
-            reconcile(nodes(), {})
         if backup[TIMER] is None:
             with suppress(ERRORS):
                 run("systemctl", "disable", "--now", TIMER.name)
@@ -738,6 +739,8 @@ def install(rows, config, table_data, config_data, kill):
                     path.unlink(missing_ok=True)
                 elif data != files[path]:
                     write(path, data)
+        with suppress(ERRORS):
+            reconcile(nodes(), {})
         with suppress(ERRORS):
             run("systemctl", "daemon-reload")
         with suppress(ERRORS):
