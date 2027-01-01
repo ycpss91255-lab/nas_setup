@@ -169,7 +169,10 @@ collect() {
             status=3
         fi
     done
-    if ((status && ${#names[@]} > 1)); then retry_hosts --hosts "${ARGS[@]}" >&2; fi
+    if ((${#names[@]} > 1)); then
+        mh_summary >&2
+        ((!status)) || retry_hosts --hosts "${ARGS[@]}" >&2
+    fi
     return "$status"
 }
 

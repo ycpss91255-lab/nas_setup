@@ -343,7 +343,7 @@ fetch_many() {
 
 note_states() {
     local h
-    for h in "$@"; do STATE["$h"]="${MH_STATE[$h]}"; done
+    for h in "$@"; do STATE["$h"]="${MH_STATE[$h]}" RCS["$h"]="${MH_RC[$h]}" SECS["$h"]="${MH_SEC[$h]}"; done
 }
 
 collect_many() {
@@ -375,7 +375,7 @@ collect_many() {
     note_states "${ready[@]}"
 }
 
-declare -A V=() BAD=() HOSTCLASS=() SEENH=() TARGET=() FUID=() STATE=() SPEC=() MH_TARGET=()
+declare -A V=() BAD=() HOSTCLASS=() SEENH=() TARGET=() FUID=() STATE=() RCS=() SECS=() SPEC=() MH_TARGET=()
 declare +x SUDO_PW=""
 LIST=()
 DEVS=()
@@ -585,14 +585,16 @@ fleet() {
     echo "## 偏差清單"
     echo
     if [ ${#DEVS[@]} -eq 0 ]; then echo "沒有偏差"; else printf '%s\n' "${DEVS[@]}"; fi
-    if [ "$UNREACH" -ne 0 ]; then
-        if [ ${#LIST[@]} -gt 1 ]; then
-            MH_ORDER=("${LIST[@]}")
-            for h in "${LIST[@]}"; do MH_STATE["$h"]="${STATE[$h]}"; done
-            retry_hosts --hosts-file "${ARGS[@]}" >&2
-        fi
-        return 3
+    if [ ${#LIST[@]} -gt 1 ]; then
+        MH_ORDER=("${LIST[@]}")
+        for h in "${LIST[@]}"; do
+            MH_STATE["$h"]="${STATE[$h]}" MH_RC["$h"]="${RCS[$h]}" MH_SEC["$h"]="${SECS[$h]}"
+            [ "${STATE[$h]}" != fail ] || [ "${RCS[$h]}" -ne 0 ] || MH_RC["$h"]=1
+        done
+        mh_summary >&2
+        [ "$UNREACH" -eq 0 ] || retry_hosts --hosts-file "${ARGS[@]}" >&2
     fi
+    [ "$UNREACH" -eq 0 ] || return 3
     [ ${#DEVS[@]} -eq 0 ] || return 2
     return 0
 }
