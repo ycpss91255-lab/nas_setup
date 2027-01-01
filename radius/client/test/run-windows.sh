@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-IMAGE="nas-setup-test:24.04"
+IMAGE="nas-setup-test:26.04"
 docker build -q -t "$IMAGE" test >/dev/null
 WORK="$(mktemp -d "$PWD/radius/client/test/.work.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT

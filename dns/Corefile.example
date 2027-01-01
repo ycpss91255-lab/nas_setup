@@ -18,6 +18,12 @@ corp.example {
 
 . {
     bind 192.0.2.2
+    hosts /etc/coredns/lab.hosts {
+        ttl 60
+        reload 10s
+        no_reverse
+        fallthrough
+    }
     forward . 192.0.2.1 192.0.2.3 {
         max_concurrent 1000
     }

@@ -10,6 +10,7 @@
   - [compose 的寫法](#compose-的寫法)
   - [產生 lock 的一行](#產生-lock-的一行)
   - [搬到 NAS](#搬到-nas)
+  - [恢復原狀](#恢復原狀)
   - [部署前檢查](#部署前檢查)
   - [升級映像檔](#升級映像檔)
   - [限制與前提](#限制與前提)
@@ -93,6 +94,19 @@ tools/stage-image.sh --nas <SSH 目標> <功能>/images.lock
 - 管理電腦上的 `name:tag` 會被改指向 lock 的那一版。中途失敗時，已經拉下、改過 tag 的映像檔會留在管理電腦，不會還原。
 - 結束碼:0 成功,1 失敗(拉不到、ID 不符、load 失敗、找不到 Container Station),2 參數或 lock 檔錯誤,3 SSH 連不到 NAS。
 
+### 恢復原狀
+
+在管理電腦指定搬映像檔時用的 lock 檔，可以一次給多份。
+
+```bash
+tools/stage-image.sh remove --nas <SSH 目標> --dry-run <功能>/images.lock
+tools/stage-image.sh remove --nas <SSH 目標> <功能>/images.lock
+```
+
+確認後（加 `-y` 略過詢問），`remove` 會再次比對 NAS 上 `name:tag` 的 Image ID 和 lock。找不到 tag 或 ID 不同時會提示並跳過。ID 相同時，先用 `docker ps -a -q --filter ancestor=<Image ID>` 查詢，連已停止的容器也算。只要有容器使用該 ID，即使有多個 tag，也會保留該 tag 並列出容器 ID。沒有容器使用時才執行 `docker rmi name:tag`，不加 `-f`。查詢失敗會立即停止。映像檔使用中或移除失敗時會繼續處理其他 tag，最後以結束碼 1 結束。
+
+要回到舊版，切到舊的 Git 版本，用該版的 `images.lock` [再搬一次](#搬到-nas)，再重新部署服務。未納入 Git 的檔案可從 NAS 快照還原。
+
 ### 部署前檢查
 
 ```bash
@@ -124,6 +138,6 @@ tools/check-images.sh --nas <SSH 目標> <功能>/images.lock
 tools/test/run.sh
 ```
 
-- 在 `ubuntu:24.04` 容器裡執行，沒有網路,repo 唯讀掛載。
+- 在 `ubuntu:26.04` 容器裡執行，沒有網路,repo 唯讀掛載。
 - `ssh`、管理電腦的 `docker`、NAS 上的 `docker` 與 `getcfg` 都用假指令代替，不會連線到 NAS,也不會拉映像檔。
 - 換映像檔:`TEST_IMAGE=ubuntu:22.04 tools/test/run.sh`。

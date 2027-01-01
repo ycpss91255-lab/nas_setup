@@ -44,6 +44,46 @@ install_with() { export SYNC="$1"; run bash /repo/syslog/install-syslog.sh here 
     [[ "$output" == *"時間同步"*$'\n'"no"* ]]
 }
 
+change_timezone_only() {
+    mkdir -p /run/systemd/system
+    install_with yes
+    [ "$status" -eq 0 ]
+    export FAIL_AT="$1"
+    cat > "$S/rsyslogd" <<'F'
+#!/bin/bash
+echo "rsyslogd $*" >> "$S/steps"
+if [ "$FAIL_AT" = check ]; then echo "設定檔語法錯誤" >&2; exit 1; fi
+F
+    cat > "$S/systemctl" <<'F'
+#!/bin/bash
+[ "$1" = restart ] || exit 0
+echo "$*" >> "$S/steps"
+[ "$FAIL_AT" != restart ]
+F
+    run bash /repo/syslog/install-syslog.sh here --nas 192.0.2.10 --timezone UTC
+    echo "$output"
+    grep -qx 'set-timezone UTC' "$S/calls"
+}
+
+@test "只改時區時，設定檢查失敗會顯示檢查輸出且不重新啟動" {
+    change_timezone_only check
+    [ "$status" -ne 0 ]
+    [ "$(cat "$S/steps")" = 'rsyslogd -N1' ]
+    [[ "$output" == *"設定檔語法錯誤"*"時區已經改好，修正設定後要自己執行 sudo systemctl restart rsyslog"* ]]
+}
+
+@test "只改時區時，重新啟動失敗會報錯並提示手動指令" {
+    change_timezone_only restart
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重新啟動 rsyslog 失敗。時區已經改好，修正設定後要自己執行 sudo systemctl restart rsyslog"* ]]
+}
+
+@test "只改時區時，設定只檢查一次，通過後才重新啟動" {
+    change_timezone_only none
+    [ "$status" -eq 0 ]
+    [ "$(cat "$S/steps")" = $'rsyslogd -N1\nrestart rsyslog' ]
+}
+
 @test "網路就緒設定只在寫入與移除時重新載入" {
     local file=/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf
     rm -f "$file"

@@ -17,3 +17,10 @@ web_volumes() {
     web_volumes | grep -Fx '/share/Container/monitor/zabbix/ldap.conf:/etc/openldap/ldap.conf:ro'
     web_volumes | grep -Fx '/share/Container/monitor/zabbix/ldap-ca.pem:/etc/openldap/ldap-ca.pem:ro'
 }
+
+@test "provision 預留 LDAP 主機、預設使用 636 並唯讀掛入 LDAP CA" {
+    provision="$(awk '/^  provision:/{p=1; next} /^  [a-z]/{p=0} p' "$Z/compose.yaml")"
+    grep -Fx '      LDAP_HOST: ""' <<< "$provision"
+    grep -Fx '      LDAP_PORT: "636"' <<< "$provision"
+    grep -Fx '      - /share/Container/monitor/zabbix/ldap-ca.pem:/run/zabbix/ldap-ca.pem:ro' <<< "$provision"
+}

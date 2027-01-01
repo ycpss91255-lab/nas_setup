@@ -199,7 +199,10 @@ TXT
 
 @test "networkd 執行中但找不到 networkctl 時保留" {
     rm "$ROOT/bin/networkctl"
-    run noise check
+    mkdir "$ROOT/system"
+    find /usr/sbin -mindepth 1 -maxdepth 1 ! -name networkctl -exec ln -sf -t "$ROOT/system" {} +
+    find /usr/bin -mindepth 1 -maxdepth 1 ! -name networkctl -exec ln -sf -t "$ROOT/system" {} +
+    PATH="$ROOT/bin:$ROOT/system" run noise check
     [[ "$output" == *networkctl*"跳過 networkd"* ]]
 }
 
