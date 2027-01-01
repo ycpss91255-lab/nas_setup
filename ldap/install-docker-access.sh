@@ -2,8 +2,8 @@
 # 讓所有 LDAP 帳號在目標機器上直接用 docker(不用 sudo、不用加入本機 docker 群組)。
 # 先用 install-sssd-ldap.sh 設好 LDAP 登入、機器上已有 docker,再執行這支。
 #
-# 注意:能連 docker socket 就等同 root 權限。設定後,所有能登入這台機器的
-# LDAP 帳號實質上都有這台的 root 權限。
+# 注意:能連 docker socket 就等同 root 權限。一般帳號請改用
+# install-rootless-docker.sh。
 #
 # 主要用法:在你自己的電腦上執行,不帶參數,依序回答問題。
 #   bash install-docker-access.sh
@@ -25,8 +25,8 @@
 #
 # 再執行一次:結果相同(已設定的不再修改);換 --group 會拿掉舊群組的 ACL。
 # 有機器被跳過(例如沒有 docker)或失敗時,結束碼是 1。
-# 移除:加 --remove(刪 drop-in、拿掉 ACL,同樣不重啟 docker)。只擋新的連線,已經連上的連線
-# 與之前建立的容器不受影響。
+# 移除:加 --remove(刪 drop-in、拿掉 ACL,同樣不重啟 docker)。要完全撤權,
+# 另外排時間重啟 docker 並盤點容器(見 README)。
 #
 # 在單一機器上直接執行:
 #   bash install-docker-access.sh install [參數]   # 只設定這一台
