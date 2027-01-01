@@ -272,6 +272,7 @@ assert 'bind_password' not in d['saved']['before']['userdirectory']['16']"
     [[ "$output" == *bind_dn* ]]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
 @test "setup 移除時依還原後的 LDAP 目錄重新同步既有帳號的角色與群組" {
@@ -415,6 +416,7 @@ assert d['state']==d['initial'], d['state']"
     [[ "$output" == *provisioning* ]]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
 @test "setup remove 在 LDAP 查不到資料時不同步帳號、回報失敗並保留狀態檔" {
@@ -518,6 +520,81 @@ assert d['exit']==0 and d['state']==d['initial'], d['state']"
     [[ "$output" == *"group filter"* ]]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+}
+
+@test "setup 既有目錄的群組過濾條件缺少 %{user} 時拒絕套用且不留狀態檔" {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    export FAKE_OBJECTS="${FAKE_OBJECTS/(member=%\{user\})/(member=*)}"
+    [[ "$FAKE_OBJECTS" == *"(member=*)"* ]]
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+}
+
+check_inconsistent_lookup() {
+    existing_directory
+    run python3 -c "
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('fake', '/repo/monitor/test/zabbix-fake.py')
+fake = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fake)
+api = fake.api
+lookups = 0
+def query(method, params):
+    global lookups
+    result = api(method, params)
+    if method == 'userdirectory.test':
+        lookups += 1
+        if lookups == $1:
+            return dict(result, roleid=0, usrgrps=[])
+    return result
+fake.api = query
+fake.main()
+" /repo/monitor/zabbix/zabbix-setup.py "$D/out.json"
+    [ "$status" -eq 0 ]
+    q "calls=calls[d['remove_start']:]
+assert len(find('userdirectory.test'))==2
+assert not find('user.provision')
+assert d['state']['user'][1]==d['applied']['user'][1]
+assert d['exit']==1"
+    [ -s "$SECRETS_DIR/state/setup.json" ]
+}
+
+@test "setup remove LDAP 預查先查無群組再查到時不同步也不停權" {
+    check_inconsistent_lookup 1
+}
+
+@test "setup remove LDAP 預查先查到群組再查無時不同步也不停權" {
+    check_inconsistent_lookup 2
+}
+
+@test "setup remove 假伺服器依萬用字元比對還原後的 LDAP 群組" {
+    existing_directory
+    export FAKE_OBJECTS="${FAKE_OBJECTS/\"name\":\"example\"/\"name\":\"ex*le\"}"
+    [[ "$FAKE_OBJECTS" == *'"name":"ex*le"'* ]]
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('user.provision')==[['17']]
+assert d['state']['user']==d['initial']['user']"
+}
+
+@test "setup remove 假伺服器在多個 LDAP 群組符合時選最高角色" {
+    existing_directory
+    export FAKE_OBJECTS="$(python3 -c "import json,os
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['role']=[dict(roleid='1',name='Low',type='1'),dict(roleid='3',name='High',type='3')]
+groups=d['userdirectory'][0]['provision_groups']
+groups.append(dict(groups[0],name='second',roleid='3'))
+print(json.dumps(d))")"
+    export FAKE_MEMBERS="${FAKE_MEMBERS/\"example\"/\"example\",\"second\"}"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('user.provision')==[['17']]
+assert d['state']['user'][1]['roleid']=='3'"
 }
 
 @test "setup remove 列出同步後被停權的帳號" {
