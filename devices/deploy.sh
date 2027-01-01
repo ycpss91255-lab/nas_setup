@@ -102,6 +102,14 @@ multi=0
 if (( ${#selected[@]} > 1 )); then
     multi=1
     source "$dir/../multi-host/multi-host.sh"
+    if [[ $action != check ]]; then
+        declare -A owners=()
+        for key in "${selected[@]}"; do
+            target=${targets[$key]#*@}
+            [[ ! ${owners[$target]:-} ]] || fail "主機清單有不同名稱指向同一台：${owners[$target]}、$key"
+            owners[$target]=$key
+        done
+    fi
 fi
 declined=()
 if [[ $kill ]] && (( multi )); then
@@ -253,7 +261,7 @@ record() {
 
 run_all() {
     local key retry status=0 stop=0
-    local -a waiting=("${selected[@]}") batch ready=() done=() failed=() options=(--jobs "$jobs")
+    local -a waiting=("${selected[@]}") batch ready=() done=() failed=() skipped=() options=(--jobs "$jobs")
     local -A state=() seconds=() code=()
     for key in "${selected[@]}"; do state[$key]=skipped seconds[$key]=0 code[$key]=0; done
     while (( ${#waiting[@]} && !stop )); do
@@ -297,6 +305,7 @@ run_all() {
         printf '%s\n' "$key"
         if [[ -f ${MH_LOG_DIR:-}/$key.log ]]; then cat -- "$MH_LOG_DIR/$key.log"; fi
         [[ ${state[$key]} == ok ]] || failed+=("$key")
+        [[ ${state[$key]} != skipped ]] || skipped+=("$key")
     done
     [[ $action == check ]] || mh_summary
     if (( ${#declined[@]} )); then printf '沒有確認，未執行：%s\n' "${declined[*]}"; fi
@@ -306,6 +315,7 @@ run_all() {
         printf '只重跑這些主機\n%s--host %s\n' "$retry" "$(IFS=,; printf '%s' "${failed[*]}")"
     fi
     if [[ $action == check ]]; then
+        (( ! ${#skipped[@]} )) || printf '沒有執行：%s\n' "${skipped[*]}"
         printf '共檢查 %d 台，失敗主機：%s\n' "${#selected[@]}" "${failed[*]:-無}"
     fi
     (( status < 128 )) || exit "$status"

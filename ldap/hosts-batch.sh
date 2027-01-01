@@ -40,7 +40,7 @@ batch_precheck() {
         case "$REASON" in
             "SSH 密碼登入失敗")
                 login=0
-                ! grep -qE 'Permission denied|Too many authentication failures' "${WORK}/err.$i" || rc=77 ;;
+                if [ -e "${WORK}/pw.$i.used" ] || grep -qE 'Permission denied|Too many authentication failures' "${WORK}/err.$i"; then rc=77; fi ;;
             *" 無法使用 sudo("*) login=0; rc=77 ;;
         esac
     fi
