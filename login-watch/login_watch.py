@@ -14,7 +14,6 @@ CONF = Path("/conf")
 LEASES = Path("/leases")
 DEVICES = Path("/devices.txt")
 REPEATED = re.compile(r"message repeated (\d{1,9}) times:\s*\[\s*(.*)\]")
-CLOSED = re.compile(r"Connection closed by authenticating user (.+) (\S+) port \d+ \[preauth\]")
 
 
 def syslog_err(when, message):
@@ -80,7 +79,7 @@ def device(ip, when):
     return f"{hostname} (self-reported)" if hostname else "unknown device"
 
 
-def parse(program, message, connections, pid, now):
+def parse(message):
     repeated = REPEATED.fullmatch(message)
     if repeated:
         if not int(repeated[1]):
@@ -94,26 +93,16 @@ def parse(program, message, connections, pid, now):
                 return
             message = prefix + " ssh2"
     login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2", message)
-    closed = CLOSED.fullmatch(message)
-    if login:
-        method, user, ip = login.groups()
-    elif closed and os.environ["COUNT_CLOSED"] == "yes":
-        user, ip = closed.groups()
-    else:
+    if not login:
         return
+    method, user, ip = login.groups()
     try:
         ip = str(ipaddress.ip_address(ip))
     except ValueError:
         return
-    if closed:
-        if now - connections.pop(pid, now - 1800) >= 1800:
-            return ip, user, 1
-    elif method == "Failed password":
-        connections[pid] = now
+    if method == "Failed password":
         return ip, user, int(repeated[1]) if repeated else 1
-    else:
-        connections.pop(pid, None)
-        return ip, user, 0
+    return ip, user, 0
 
 
 def sudo_event(message, host, missing):
@@ -147,10 +136,10 @@ def notify(state, source, group, now):
 
 
 def process(state, line):
-    match = re.match(r"<\d+>1 (\S+) (\S+) (sshd(?:-session)?|sudo) (\S+) - - \3(?:\[\d+\])?:\s*(.*)", line)
+    match = re.match(r"<\d+>1 (\S+) (\S+) (sshd(?:-session)?|sudo) \S+ - - \3(?:\[\d+\])?:\s*(.*)", line)
     if not match:
         return
-    stamp, host, program, pid, message = match.groups()
+    stamp, host, program, message = match.groups()
     message = message.rstrip()
     try:
         when = datetime.fromisoformat(stamp)
@@ -164,15 +153,9 @@ def process(state, line):
         stamp = when.isoformat()
     stale = now - event_time > 1800
     groups = state["groups"]
-    connections = state["connections"]
     cleanup = state.get("cleanup", 0)
     if now >= cleanup or cleanup > now + 60:
-        if program != "sudo" and os.environ["COUNT_CLOSED"] == "no":
-            repeated = REPEATED.fullmatch(message)
-            if CLOSED.fullmatch(repeated[2].rstrip() if repeated else message):
-                return
         groups = state["groups"] = {k: g for k, g in groups.items() if now - g["last"] < 1800}
-        connections = state["connections"] = {k: t for k, t in connections.items() if now - t < 1800}
         state["alerts"] = {k: v for k, v in state.get("alerts", {}).items() if v and now - v[-1] < 600}
         state["suppressed"] = {k: t for k, t in state.get("suppressed", {}).items() if t > now}
         state["cleanup"] = now + 60
@@ -181,7 +164,7 @@ def process(state, line):
         event = sudo_event(message, host, state.setdefault("missing", {}))
     else:
         kind = "ssh"
-        event = parse(program, message, connections, f"{host} {pid}", now)
+        event = parse(message)
     if not event:
         return
     ip, user, count = event
@@ -227,9 +210,8 @@ def load():
             raise ValueError(key)
     if not number(state.get("cleanup", 0)):
         raise ValueError("cleanup")
-    for values in (state["connections"], state.get("suppressed", {})):
-        if not all(number(t) for t in values.values()):
-            raise ValueError("timestamp")
+    if not all(number(t) for t in state.get("suppressed", {}).values()):
+        raise ValueError("timestamp")
     if not all(v is True for v in state.get("missing", {}).values()):
         raise ValueError("missing")
     for times in state.get("alerts", {}).values():
@@ -286,7 +268,7 @@ def poll():
             corrupt = not isinstance(error, FileNotFoundError)
             if corrupt:
                 STATE.replace(STATE.with_name(STATE.name + ".bad"))
-            save(dict(inode=info.st_ino, offset=info.st_size, groups={}, connections={}))
+            save(dict(inode=info.st_ino, offset=info.st_size, groups={}))
             if corrupt:
                 syslog_err(datetime.now(), "Login watch state was corrupt and has been reset.")
             return
@@ -309,8 +291,6 @@ def poll():
 
 
 def main():
-    if os.environ.get("COUNT_CLOSED") not in ("yes", "no"):
-        raise SystemExit("Invalid COUNT_CLOSED: expected yes or no")
     while True:
         poll()
         time.sleep(1)

@@ -15,14 +15,11 @@
 
 SSH 同時接受 `sshd` 和 `sshd-session`。來源取自紀錄尾端最後一組 IP 與連接埠，無法解析 IP 時略過整行。登入成功的 `Accepted` 紀錄允許在 `ssh2` 後接 `: 金鑰類型 指紋`，`Failed password` 紀錄仍須以 `ssh2` 結尾。依密碼失敗次數計算，包含合併紀錄的重複次數。
 
-安裝時必須用 `--count-closed` 指定 `COUNT_CLOSED`，沒有預設值。若未設定或值不符，程式會在啟動時印出錯誤並結束。
-
-- `yes`：將 `Connection closed by authenticating user ... [preauth]` 算作 1 次失敗。同一主機、同一個 sshd PID 已有密碼失敗時不重複計次。這樣能偵測金鑰被拒，但無法區分使用者自行取消連線的情況。
-- `no`：SSH 只計算密碼錯誤。上述連線關閉紀錄不影響計數或登入狀態。
+SSH 只計算密碼錯誤。連線在認證中關閉不計，因為分不出是使用者自己取消。限制：SSH 公鑰被拒不會通知。
 
 sudo 來源顯示為 `local`。每行 `pam_sss(sudo:auth): authentication failure` 計一次，帳號取行尾的 `user=`。同主機若前一筆 sudo 紀錄為 `pam_unix(sudo:auth): auth could not identify password`，略過緊接的這次失敗。忽略 `incorrect password attempts` 彙總與 `pam_unix` 失敗，避免重複計數或誤報 LDAP 登入。若主機只有 `pam_unix` 失敗紀錄，未使用 `pam_sss`，此工具無法偵測該主機的 sudo 失敗。成功紀錄需含 PWD、USER 與 COMMAND，可省略 TTY，排除含 `incorrect password` 或 `(command continued)` 的紀錄。
 
-首次啟動從檔尾開始。檔案編號、讀取位置、連線與群組狀態保存在 `state/watch.json`。寫入暫存檔並以 `fsync` 同步後才取代原檔。若狀態檔為空、JSON 損毀、缺少必要欄位或型別錯誤，會改名為 `state/watch.json.bad`，從目前檔尾重新開始，並送出一筆 Err。重啟或輪替後會先讀完原檔，再按檔名順序接續後面的 `messages_日期` 和新檔。請保留尚未讀完的舊檔。若檔案編號不變，但檔案大小小於已讀位置，則從檔頭重新讀取。UDP 不確認送達，送出後若在寫入狀態前中斷，重啟時可能重送。
+首次啟動從檔尾開始。檔案編號、讀取位置與群組狀態保存在 `state/watch.json`。寫入暫存檔並以 `fsync` 同步後才取代原檔。若狀態檔為空、JSON 損毀、缺少必要欄位或型別錯誤，會改名為 `state/watch.json.bad`，從目前檔尾重新開始，並送出一筆 Err。重啟或輪替後會先讀完原檔，再按檔名順序接續後面的 `messages_日期` 和新檔。請保留尚未讀完的舊檔。若檔案編號不變，但檔案大小小於已讀位置，則從檔頭重新讀取。UDP 不確認送達，送出後若在寫入狀態前中斷，重啟時可能重送。
 
 ## 來源裝置
 
@@ -37,7 +34,7 @@ NAS 需有 Container Station、Docker Compose、可操作 Docker 的 SSH 權限�
 ```sh
 bash login-watch.sh install --nas "$NAS" --syslog-host "$SYSLOG_HOST" \
   --syslog-dir "$SYSLOG_DIR" --dhcp-conf-dir "$DHCP_CONF_DIR" \
-  --dhcp-leases-dir "$DHCP_LEASES_DIR" --count-closed yes --devices-file "$DEVICES_FILE"
+  --dhcp-leases-dir "$DHCP_LEASES_DIR" --devices-file "$DEVICES_FILE"
 
 bash login-watch.sh check --nas "$NAS"
 ```
