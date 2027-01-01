@@ -213,6 +213,23 @@ full_config() {
     [ "$(xargs < calls)" = 'authLogin.cgi combo asd asd' ]
 }
 
+@test "輪詢時 SSH 一直斷線就停止並說明，不重送寫入" {
+    echo asd-always > drop
+    invoke prepare
+    [ "$status" != 0 ]
+    [[ "$output" == *"經 SSH 呼叫 NAS API 失敗"* ]]
+    [ "$(wc -l < dropped)" = 4 ]
+    [ "$(xargs < calls)" = 'authLogin.cgi combo' ]
+}
+
+@test "輪詢時 NAS 回 HTTP 錯誤就停止，不當成 SSH 斷線重試" {
+    echo asd403 > mode
+    invoke prepare
+    [ "$status" != 0 ]
+    [[ "$output" == *"HTTP 200"* ]]
+    [ "$(xargs < calls)" = 'authLogin.cgi combo asd' ]
+}
+
 @test "寫入後 SSH 斷線時失敗並顯示原因，不重送寫入" {
     echo combo > drop
     invoke prepare

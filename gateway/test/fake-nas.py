@@ -91,7 +91,8 @@ class NAS(BaseHTTPRequestHandler):
         if "combo" in self.path:
             assert self.headers["Content-Type"] == "application/json"
         data = request(self.command, self.path, self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
-        self.send_response(200)
+        broken = "/asd?" in self.path and Path("mode").read_text().strip() == "asd403"
+        self.send_response(403 if broken else 200)
         self.end_headers()
         self.wfile.write(data.encode())
 

@@ -49,8 +49,9 @@ case "${!#}" in
         IFS= read -r url
         [[ "$url" == 'url = "https://127.0.0.1:443/'* ]] || exit 1
         drop=$(cat "$T/drop" 2>/dev/null || true)
-        if [ "$drop" = asd ] && [[ "$url" == */asd\?* ]]; then
-            rm "$T/drop"
+        if [[ "$drop" == asd* && "$url" == */asd\?* ]]; then
+            echo asd >> "$T/dropped"
+            [ "$drop" != asd ] || rm "$T/drop"
             echo 'ssh: 連線中斷' >&2
             exit 255
         fi

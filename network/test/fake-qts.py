@@ -179,6 +179,12 @@ def main():
     if path.startswith("/netmgr/api.fcgi/api/asd"):
         assert method == "GET" and path.endswith("?sid=sid0001&issue_no=4242")
         log("asd")
+        lost = os.path.join(T, "asd-lost")
+        if os.path.exists(lost):
+            os.remove(lost)
+            print('[{"err_code": "1"')
+            print("ssh: connection lost", file=sys.stderr)
+            sys.exit(255)
         asd()
         return
     log("unknown")

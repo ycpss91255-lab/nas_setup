@@ -1073,6 +1073,15 @@ EOF
     [ "$(grep -c '^combo ' "$T/log/qts")" -eq 1 ]
 }
 
+@test "add-host:輪詢時 SSH 斷一次會繼續等結果，不採信傳到一半的回應" {
+    touch "$T/asd-lost"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^combo ' "$T/log/qts")" -eq 1 ]
+    [ "$(grep -c '^asd' "$T/log/qts")" -eq 2 ]
+}
+
 @test "add-host:curl 不讀 ~/.curlrc、不走 proxy" {
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -eq 0 ]
