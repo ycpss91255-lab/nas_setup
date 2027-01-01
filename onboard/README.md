@@ -70,7 +70,7 @@ cp -n network/add-host.conf.example ../conf/add-host.conf
 ```
 
 - [onboard.conf](#設定檔) 填 NAS、LDAP、管理帳號、公私鑰與類別。核對掛載和跳過的步驟，跳板機先看[類別限制](#機器類別)。
-- [add-host.conf](../network/add-host.md) 填 NAS SSH、DHCP 介面、位址池、DNS、hosts、SSH 與私有清單路徑。使用 `DHCP_MODE=helper`，先確認 [DHCP 小幫手](../network/nas-dhcp-helper.md) 已安裝。
+- [add-host.conf](../network/add-host.md) 填 NAS SSH、DHCP 介面、位址池、DNS、SSH 與私有清單路徑。使用 `DHCP_MODE=helper`，先確認 [DHCP 小幫手](../network/nas-dhcp-helper.md) 已安裝。
 
 ```bash
 bash network/nas-dhcp-helper.sh status
@@ -122,7 +122,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 網路與 NFS
 
-`add-host` 交給 [add-host.sh](../network/add-host.sh) 更新 DHCP、DNS、管理端 hosts 和 SSH 設定。`nfs` 透過 NAS SSH 查 `/etc/exports`，只為類別要掛載的資料夾批次加入缺少的保留位址，最多登入一次 NAS 網頁 API。不要放行整個網段。
+`add-host` 交給 [add-host.sh](../network/add-host.sh) 更新 DHCP、DNS 和管理端 SSH 設定。`nfs` 透過 NAS SSH 查 `/etc/exports`，只為類別要掛載的資料夾批次加入缺少的保留位址，最多登入一次 NAS 網頁 API。不要放行整個網段。
 
 修改前的名單預設備份在管理端 `~/.local/state/nas-nfs-access/`，設定 `XDG_STATE_HOME` 時改用其下的 `nas-nfs-access/`。
 

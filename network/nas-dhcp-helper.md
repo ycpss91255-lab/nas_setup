@@ -32,7 +32,7 @@ add-host.sh 讀回 ◀── results/<id>.res   status=ok|error、qs_util 結束
 3. 新增或刪除保留時，小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，並把這兩個設定檔的權限恢復成呼叫前的樣子(只去掉群組與別人可寫;QTS 寫入後會變成 666;呼叫前檔案不存在就設成 644),讀回確認。寫入後被中斷(TERM、INT、HUP)時結束前也會修正。
 4. 結果寫到 `results/<id>.res`,每筆請求送一筆 syslog(local0.notice,不會觸發寄信的錯誤等級)。
 5. 還原租期時，小幫手改用 `qs_util -M dhcp -A edit`。管理電腦收到成功結果後會再次讀回驗證。
-6. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、hosts、ssh。
+6. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、ssh。
 
 ## 安裝、檢查、移除
 
