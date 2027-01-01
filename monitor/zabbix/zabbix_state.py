@@ -8,11 +8,12 @@ COLLECTION_FIELDS = {
     "macros": ("macro", "value", "description", "type"),
     "medias": ("mediatypeid", "sendto", "active", "severity", "period"),
 }
+INTERFACE_FIELDS = ("interfaceid", "type", "main", "useip", "ip", "dns", "port")
 SELECT = {
     "host": {"selectHostGroups": ["groupid"], "selectParentTemplates": ["templateid"],
              "selectMacros": "extend", "selectInterfaces": "extend"},
     "template": {"selectMacros": "extend"},
-    "user": {"selectMedias": "extend"},
+    "user": {"selectMedias": "extend", "selectUsrgrps": ["usrgrpid"]},
     "dashboard": {"selectPages": "extend", "selectUsers": "extend", "selectUserGroups": "extend"},
     "role": {"selectRules": "extend"},
     "usergroup": {"selectHostGroupRights": "extend"},
@@ -25,12 +26,18 @@ SELECT = {
 }
 
 
+class StateError(Exception):
+    pass
+
+
 def read(path):
     try:
         with open(path) as f:
             return json.load(f)
     except FileNotFoundError:
         return None
+    except ValueError as e:
+        raise StateError(f"cannot read {path}: {e}") from e
 
 
 def clean(value):
@@ -56,13 +63,15 @@ def trigger_expression(row, expression):
     return re.sub(r"\{(\d+)\}", lambda m: functions.get(m[1], m[0]), expression)
 
 
+def interfaces(rows):
+    return [fields(i, INTERFACE_FIELDS + (("details",) if i["type"] == "2" else ())) for i in rows]
+
+
 def original(obj, row, params):
     if obj == "host":
         row["groups"] = row["hostgroups"]
         row["templates"] = row["parentTemplates"]
-        interface = ("interfaceid", "type", "main", "useip", "ip", "dns", "port")
-        row["interfaces"] = [fields(i, interface + (("details",) if i["type"] == "2" else ()))
-                             for i in row.get("interfaces", [])]
+        row["interfaces"] = interfaces(row.get("interfaces", []))
     for field, allowed in COLLECTION_FIELDS.items():
         if field in params:
             row[field] = [fields(v, allowed) for v in row[field]]
@@ -108,6 +117,41 @@ DASHBOARD_REFS = {
 }
 
 
+OBJECT_REFS = {
+    "2": ("hostgroup", "groupid"),
+    "3": ("host", "hostid"),
+    "8": ("map", "sysmapid"),
+    "9": ("service", "serviceid"),
+    "10": ("sla", "slaid"),
+    "11": ("user", "userid"),
+    "12": ("action", "actionid"),
+    "13": ("mediatype", "mediatypeid"),
+}
+LIST_REFS = {
+    "host": (("groups", "hostgroup", "groupid"), ("templates", "template", "templateid")),
+    "user": (("medias", "mediatype", "mediatypeid"), ("usrgrps", "usergroup", "usrgrpid")),
+    "dashboard": (("users", "user", "userid"), ("userGroups", "usergroup", "usrgrpid")),
+}
+
+
+def drop_missing(call, auth, obj, params, log):
+    lists = [(params[field], target, key, key) for field, target, key in LIST_REFS.get(obj, ()) if params.get(field)]
+    if obj == "dashboard":
+        for page in params.get("pages", []):
+            for widget in page["widgets"]:
+                lists += [(widget["fields"], *OBJECT_REFS[kind], "value")
+                          for kind in {str(f["type"]) for f in widget.get("fields", [])} & OBJECT_REFS.keys()]
+    for entries, target, key, source in lists:
+        wanted = [e for e in entries if source != "value" or OBJECT_REFS.get(str(e["type"])) == (target, key)]
+        ids = {str(e[source]) for e in wanted}
+        found = {r[key] for r in call(target + ".get", {key + "s": sorted(ids), "output": [key]}, auth)}
+        for entry in wanted:
+            if str(entry[source]) not in found:
+                entries.remove(entry)
+                log(f"warning: {obj} {params[KEYS.get(obj, obj + 'id')]} used {target} {entry[source]}, "
+                    "which no longer exists, skipping it.")
+
+
 def dashboard_fields(params):
     for page in params.get("pages", []):
         for widget in page["widgets"]:
@@ -128,6 +172,8 @@ def dashboard_refs(call, auth, params):
             query["selectHosts"] = ["hostid"]
         else:
             query["output"].append("hostid")
+        if obj == "item":
+            query["webitems"] = True
         refs[obj] = {}
         for row in call(obj + ".get", query, auth):
             hosts = row["hosts"] if key == "graphid" else [row]
@@ -144,16 +190,15 @@ def restore_dashboard(call, auth, params, refs, problems):
         saved = refs.get(obj, {}).get(ident)
         if saved and saved[0]:
             hosts, value = saved
-            rows = call(obj + ".get", {"hostids": hosts, "filter": {label: value}, "output": [key]}, auth)
+            query = {"hostids": hosts, "filter": {label: value}, "output": [key]}
+            if obj == "item":
+                query["webitems"] = True
+            rows = call(obj + ".get", query, auth)
             if len(rows) == 1:
                 field["value"] = rows[0][key]
                 continue
         widget["fields"].remove(field)
         problems.append(f"dashboard {params['dashboardid']} removed field {field['name']}, {obj} {ident} unavailable")
-
-
-class StateError(Exception):
-    pass
 
 
 class State:
@@ -250,7 +295,16 @@ class State:
             else:
                 links[tpl] = add
             self.save()
+        known = None
+        if method == "host.update" and any("interfaceid" not in i for i in params.get("interfaces", [])):
+            query = {"hostids": [params[key]], "output": [key], "selectInterfaces": ["interfaceid"]}
+            known = self.call("host.get", query, auth)[0]["interfaces"]
         result = self.call(method, params, auth)
+        if known is not None and params[key] not in created:
+            current = self.call("host.get", query, auth)[0]["interfaces"]
+            added = self.data.setdefault("added", {}).setdefault(params[key], {})
+            added.setdefault("interfaces", []).extend(i["interfaceid"] for i in current if i not in known)
+            self.save()
         if verb == "create":
             ids = result[key + "s"]
             created.extend(ids)
@@ -281,18 +335,34 @@ def merge_collection(field, saved, applied, current):
                 macro["hostmacroid"] = ids[macro["macro"]]
 
 
-def restore_users(call, auth, baseline, directories, restored):
+def check_ldap(call, auth, directory):
+    try:
+        call("userdirectory.test", {"userdirectoryid": directory, "test_username": "zabbix-remove-check",
+                                    "test_password": "zabbix-remove-check"}, auth)
+    except Exception as e:
+        if getattr(e, "code", None) != -32500:
+            raise StateError(f"LDAP lookup failed, existing users were not provisioned: {e}") from e
+
+
+def restore_users(call, auth, baseline, directories, restored, log):
     users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
     jit = [u["userid"] for u in users if u["userdirectoryid"] in directories and u["userid"] not in baseline]
     if jit:
         call("user.delete", jit, auth)
-    for user in users:
+    provision = [u for u in users if u["userdirectoryid"] in restored]
+    for directory in sorted({u["userdirectoryid"] for u in provision}):
+        check_ldap(call, auth, directory)
+    for user in provision:
         ident = user["userid"]
-        if user["userdirectoryid"] in restored:
-            try:
-                call("user.provision", [ident], auth)
-            except Exception as e:
-                raise StateError(f"cannot provision user {ident}: {e}") from e
+        try:
+            call("user.provision", [ident], auth)
+        except Exception as e:
+            raise StateError(f"cannot provision user {ident}: {e}") from e
+    if provision:
+        rows = call("user.get", {"userids": [u["userid"] for u in provision], "output": ["userid", "roleid"]}, auth)
+        disabled = sorted(u["userid"] for u in rows if u.get("roleid") == "0")
+        if disabled:
+            log(f"warning: users without an LDAP group are disabled after provisioning: {', '.join(disabled)}")
 
 
 def restore(call, auth, data, order, log=print):
@@ -322,6 +392,7 @@ def restore(call, auth, data, order, log=print):
         if obj == "host":
             query["selectParentTemplates"] = ["templateid"]
             query["selectHostGroups"] = ["groupid"]
+            query["selectInterfaces"] = "extend"
         applied = data.get("applied", {}).get(obj, {})
         if applied:
             query["selectMedias" if obj == "user" else "selectMacros"] = "extend"
@@ -343,19 +414,32 @@ def restore(call, auth, data, order, log=print):
                             params[field].extend(v for v in extra if v not in added.get(field, []))
                             if field == "templates":
                                 params["templates_clear"] = [t for t in extra if t in added.get(field, [])]
+                    if "interfaces" in params:
+                        current = {i["interfaceid"]: i for i in interfaces(rows[ident]["interfaces"])}
+                        kept = {i["interfaceid"] for i in params["interfaces"]} | set(added.get("interfaces", []))
+                        for entry in params["interfaces"]:
+                            if entry["interfaceid"] not in current:
+                                del entry["interfaceid"]
+                        params["interfaces"].extend(i for n, i in current.items() if n not in kept)
                 if obj == "dashboard":
                     restore_dashboard(call, auth, params, data.get("dashboard_refs", {}).get(ident, {}), problems)
-                call(obj + ".update", params, auth)
+                grouped = params.get("groups") != []
+                drop_missing(call, auth, obj, params, log)
+                if obj == "host" and grouped and params.get("groups") == []:
+                    params["groups"] = rows[ident]["hostgroups"]
+                try:
+                    call(obj + ".update", params, auth)
+                except Exception as e:
+                    if obj == "userdirectory":
+                        raise
+                    problems.append(f"cannot restore {obj} {ident}: {e}")
             else:
                 log(f"warning: {obj} {ident} missing, skipping restore. If deleted intentionally, "
                     "no action needed. Otherwise restore it manually from backup.")
         if obj == "userdirectory" and (existing or "users" in data):
             restored = saved.keys() & rows.keys()
             off = {i for i in restored if "users" in data and saved[i].get("provision_status", "1") != "1"}
-            if off:
-                log(f"warning: provisioning was off in user directories {sorted(off)}, "
-                    "check roles and groups of their existing users manually.")
-            restore_users(call, auth, data.get("users", {}), {*existing, *off}, restored - off)
+            restore_users(call, auth, data.get("users", {}), {*existing, *off}, restored - off, log)
         if existing:
             call(obj + ".delete", existing, auth)
     return problems
