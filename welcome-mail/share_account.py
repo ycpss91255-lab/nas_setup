@@ -115,6 +115,7 @@ def password_file(path, create=False):
                 break
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
+            os.fchmod(fd, 0o600)
             print(password, file=out)
     mode = os.lstat(path).st_mode
     if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
@@ -168,7 +169,7 @@ def acl(user, root, folder, action="check"):
     entry = "u:" + user
     ok = True
     pattern = re.compile(r"^(default:)?user:" + re.escape(user) + r":([rwx-]+)(?:\s+#effective:([rwx-]+))?", re.M)
-    for path in chain([root], tree(folder)):
+    for path in chain([] if action == "remove" else [root], tree(folder)):
         data = subprocess.check_output(["getfacl", "-p", path], stderr=subprocess.DEVNULL).decode("utf-8")
         entries = {prefix: (mode, effective or mode) for prefix, mode, effective in pattern.findall(data)}
         if action == "remove":

@@ -116,6 +116,8 @@ class ShareAccountTest(unittest.TestCase):
                     (f"default:user:{USER}:{self.defaults[path]}\n" if path in self.defaults else "") +
                     "\n")
         self.assertEqual(args[0], "setfacl")
+        if path == self.root:
+            raise subprocess.CalledProcessError(1, args)
         self.assertIn("-n", args)
         self.assertNotIn("-R", args)
         self.changes.append("acl")
@@ -129,7 +131,6 @@ class ShareAccountTest(unittest.TestCase):
             if remove:
                 table.pop(path, None)
             else:
-                self.assertNotEqual(path, self.root)
                 self.assertFalse(default and path.is_file())
                 valid = (mode,) if path.is_dir() else ("r--", "r-x", "r-x\t#effective:r--")
                 self.assertNotIn(table.get(path), valid)
@@ -214,7 +215,8 @@ class ShareAccountTest(unittest.TestCase):
             self.assertEqual(form, dict(subfunc="user", apply="1", fork_del="1", del_cnt="1",
                                         user_list=USER, delete_userhome="true"))
             self.assertIn("get_share_list", self.reads)
-            self.assertFalse(self.acl or self.defaults)
+            self.assertFalse(set(self.acl) - {self.root} or self.defaults)
+            self.acl.pop(self.root, None)
             self.pending = False
         return OK
 
@@ -517,8 +519,8 @@ class ShareAccountTest(unittest.TestCase):
         self.assertIn("get_share_list", self.reads)
 
     def test_remove_twice(self):
-        self.defaults[self.root] = "r-x"
         self.invoke("remove")
+        self.assertFalse(self.acl or self.defaults)
         self.assertNotIn("ldap", self.reads)
         self.assertEqual(self.logins, [ADMIN, USER])
         self.assertEqual(set(self.changes), {"acl", "delete"})
@@ -569,6 +571,14 @@ class RealAclTest(unittest.TestCase):
         share_account.acl(self.user, self.root, self.folder, "install")
         self.assertEqual(others(), before)
         return share_account.acl(self.user, self.root, self.folder)
+
+    def test_password_file_with_default_acl(self):
+        self.set_acl(self.folder, "d:o::rwx,d:g::rwx")
+        with patch("os.fchmod", wraps=os.fchmod) as fchmod:
+            share_account.password_file(self.file, create=True)
+        fchmod.assert_called_once()
+        self.assertEqual(os.stat(self.file).st_mode & 0o7777, 0o600)
+        self.assertIn("other::---", self.entries(self.file))
 
     def test_plain_new_file(self):
         with open(self.file, "w", encoding="utf-8"):
