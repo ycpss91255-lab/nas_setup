@@ -7,6 +7,7 @@ setup() {
     mkdir -p "$T/onb"
     cp /repo/onboard/remove-account.sh "$T/onb/" 2>/dev/null || true
     printf '#!/bin/bash\necho "admin-account.sh $*" >> %s/log/calls\nexit "$(cat %s/admin-rc 2>/dev/null || echo 0)"\n' "$T" "$T" > "$T/onb/admin-account.sh"
+    printf '#!/bin/bash\nid installer >/dev/null 2>&1 && echo "host-audit.sh before" >> %s/log/calls\necho "host-audit.sh $*" >> %s/log/calls\nexit "$(cat %s/audit-rc 2>/dev/null || echo 0)"\n' "$T" "$T" "$T" > "$T/onb/host-audit.sh"
     stub pkill 'exit 1'
     useradd -m -s /bin/bash installer
     printf '#!/bin/bash\nif [ "$1 $2" = "passwd ldapuser" ]; then echo "ldapuser:*:20001:20001::/home/ldapuser:/bin/bash"; exit 0; fi\nexec /usr/bin/getent "$@"\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
@@ -28,6 +29,25 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     [ ! -e /home/installer ]
     calls | grep -qx 'admin-account.sh check --user opsadmin --subnet 192.0.2.0/24'
     calls | grep -qx 'pkill -KILL -u installer'
+}
+
+@test "remove-account:刪除後更新稽核規則,帳號已經不在時也更新" {
+    run r --user installer --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep '^host-audit.sh')" = 'host-audit.sh refresh' ]
+    run r --user installer --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^host-audit.sh refresh$')" -eq 2 ]
+}
+
+@test "remove-account:稽核規則更新失敗時說明帳號已刪除並回報失敗" {
+    echo 1 > "$T/audit-rc"
+    run r --user installer --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! id installer 2>/dev/null || false
+    [[ "$output" == *"installer 已刪除"*"稽核規則"* ]]
 }
 
 @test "remove-account:管理帳號檢查沒過時不刪,停下說明" {
