@@ -8,6 +8,10 @@ nas() { docker exec -u nas -e HOME=/home/nas -w /home/nas "$FAKE_NAS" "$@"; }
 nas_docker() { nas "$FAKE_DOCKER" "$@"; }
 nas_load() { docker save "$@" | docker exec -i "$FAKE_NAS" "$FAKE_DOCKER" load >/dev/null; }
 
+copy_in() {
+    tar -C "$(dirname "$1")" --owner=0 --group=0 --transform "s|.*|${3##*/}|" -cf - "$(basename "$1")" | docker cp - "$2:${3%/*}/"
+}
+
 fake_nas_start() {
     local work="$1" subnet="$2" port
     FAKE_NAS="fake-nas-$$-$RANDOM"
@@ -20,7 +24,7 @@ fake_nas_start() {
     docker create --name "$FAKE_NAS" --privileged --network "$FAKE_NET" --ip "$FAKE_IP" \
         -e DOCKER_TLS_CERTDIR= -e DOCKER_IGNORE_BR_NETFILTER_ERROR=1 \
         --tmpfs /share:size=16m -v /data -p 127.0.0.1::22 "$FAKE_IMAGE" >/dev/null
-    docker cp "$work/key.pub" "$FAKE_NAS:/run/test.pub"
+    copy_in "$work/key.pub" "$FAKE_NAS" /run/test.pub
     docker start "$FAKE_NAS" >/dev/null
     port="$(docker port "$FAKE_NAS" 22/tcp)"
     SSH="ssh -F /dev/null -i $work/key -p ${port##*:} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$work/known_hosts"

@@ -52,9 +52,9 @@ cat > "$work/Corefile" <<'UPSTREAM'
 UPSTREAM
 chmod 644 "$work/Corefile"
 docker create --name "$FAKE_NAS-upstream" --network "$FAKE_NET" --ip 198.51.100.53 "$image" -conf /Corefile >/dev/null
-docker cp "$work/Corefile" "$FAKE_NAS-upstream:/Corefile"
+copy_in "$work/Corefile" "$FAKE_NAS-upstream" /Corefile
 docker create --name "$FAKE_NAS-second" --network "$FAKE_NET" --ip 198.51.100.55 "$image" -conf /Corefile >/dev/null
-docker cp "$work/Corefile" "$FAKE_NAS-second:/Corefile"
+copy_in "$work/Corefile" "$FAKE_NAS-second" /Corefile
 docker start "$FAKE_NAS-upstream" "$FAKE_NAS-second" >/dev/null
 docker run -d --name "$FAKE_NAS-client" --network "$FAKE_NET" --entrypoint /bin/sh "$FAKE_IMAGE" -c "exec sleep 86400" >/dev/null
 
@@ -72,7 +72,7 @@ CORP_DNS=198.51.100.53
 HOSTS_FILE=/home/nas/hosts
 EXTERNAL_NAME=www.example.com
 EOF2
-printf '%s\n' '198.51.100.21 node.lab.example.com' "$FAKE_IP store.lab.example.com" > "$work/hosts"
+printf '%s\n' '198.51.100.21 node.lab.example.com ip.site_lab.node' "$FAKE_IP store.lab.example.com" > "$work/hosts"
 sed 's|/24|/16|' "$work/basic" > "$work/subnet"
 sed "s/UPSTREAM=.*/UPSTREAM=$FAKE_IP/" "$work/basic" > "$work/loop"
 sed 's/NAS_IP=.*/NAS_IP=198.51.100.99/' "$work/basic" > "$work/absent"
@@ -116,7 +116,7 @@ answers() {
     check "從其他容器正查" 198.51.100.21 "$(query node.lab.example.com)"
     check "從其他容器反查" node.lab.example.com. "$(query -x 198.51.100.21)"
     check "從其他容器查外部名稱" 192.0.2.80 "$(query example.com)"
-    check "不存在的名稱回 NXDOMAIN" NXDOMAIN "$(query +comments nope.lab.example.com | sed -n 's/.*status: \([A-Z]*\),.*/\1/p')"
+    check "不存在的名稱回 NXDOMAIN" NXDOMAIN "$(docker exec "$FAKE_NAS-client" dig +time=3 +tries=1 "@$FAKE_IP" nope.lab.example.com | sed -n 's/.*status: \([A-Z]*\),.*/\1/p')"
 }
 
 unchanged "首次預覽" 0 deploy plan --conf basic
@@ -137,8 +137,8 @@ unchanged "共用資料夾落在 tmpfs" 1 deploy here --conf basic -y
 nas_root rmdir /share/Container
 nas_root ln -s /data/Container /share/Container
 
-docker cp "$work/Corefile" "$FAKE_NAS:/tmp/occupied"
-nas_docker run -d --name dns -v /tmp/occupied:/Corefile:ro --label com.docker.compose.project.config_files=/data/application/dns/docker-compose.yml \
+copy_in "$work/Corefile" "$FAKE_NAS" /opt/occupied
+nas_docker run -d --name dns -v /opt/occupied:/Corefile:ro --label com.docker.compose.project.config_files=/data/application/dns/docker-compose.yml \
     "$image" -conf /Corefile >/dev/null
 sleep 1
 check "網頁管理的同名容器正在執行" true "$(nas_docker inspect -f '{{.State.Running}}' dns)"
@@ -153,7 +153,7 @@ for action in here remove; do
 done
 nas_docker rm -f dns >/dev/null
 
-nas_docker run -d --name occupied --network host -v /tmp/occupied:/Corefile:ro "$image" -conf /Corefile >/dev/null
+nas_docker run -d --name occupied --network host -v /opt/occupied:/Corefile:ro "$image" -conf /Corefile >/dev/null
 sleep 1
 nas netstat -lnut | grep -E ':53[[:space:]]' >/dev/null
 unchanged "首次部署前檢查 53 埠" 1 deploy here --conf basic -y
@@ -178,6 +178,7 @@ nas grep -F '100.51.198.in-addr.arpa.' "$dir/reverse.db" >/dev/null
 nas grep -F 'store.lab.example.com.' "$dir/reverse.db" >/dev/null
 check "不殘留範例值" 0 "$(nas grep -Eh '192\.0\.2\.|lab\.internal|corp\.example|2\.0\.192\.in-addr' "$dir"/{Corefile,lab.hosts,reverse.db} | wc -l)"
 answers
+run_case "含底線別名的主機清單可以部署" 0 deploy plan --conf full --replace
 check "公司名稱" 192.0.2.81 "$(query app.office.example.com)"
 unchanged "執行中預覽" 0 deploy plan --conf full
 unchanged "執行中檢查" 0 deploy check

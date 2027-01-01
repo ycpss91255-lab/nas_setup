@@ -1,6 +1,6 @@
 FROM docker:27-dind
 COPY --from=bash:3.2 /usr/local/bin/bash /bin/bash
-RUN apk add --no-cache openssh-server acl openssl coreutils bind-tools curl tar readline procps net-tools findutils diffutils \
+RUN apk add --no-cache openssh-server openssh-client-default openssh-client-common acl openssl coreutils bind-tools curl tar readline procps net-tools findutils diffutils \
     && /bin/bash -c 'test "${BASH_VERSION:0:3}" = 3.2' \
     && adduser -D -u 1000 -G users -s /bin/bash nas \
     && addgroup nas root && addgroup nas docker \
