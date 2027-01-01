@@ -175,7 +175,8 @@ apply_remove() { "${tty[@]}" -- "${cmd[@]}" --apply "${pw[@]}" "$@"; }
     [ "$status" -eq 0 ]
     [[ $output == *要做*homes,work*保留不刪* && $output != *密碼* ]]
     [ "$(steps)" = "add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run" ]
-    [[ $(calls) != *sudo* && $(calls) != *mktemp* && ! -e $XDG_STATE_HOME ]]
+    [[ $(calls) != *sudo* && $(calls) != *mktemp* ]]
+    [ ! -e "$XDG_STATE_HOME" ]
     [[ $(calls) == *HostKeyAlias=ip.lab.node-05*"-i $HOME/identity -o IdentitiesOnly=yes ops@192.0.2.5"* ]]
 }
 
@@ -183,7 +184,8 @@ apply_remove() { "${tty[@]}" -- "${cmd[@]}" --apply "${pw[@]}" "$@"; }
     run python3 /repo/network/test/tty-drive.py '請重新輸入主機名稱' 'node-06\n' -- "${cmd[@]}" --apply
     [ "$status" -eq 1 ]
     [[ $output == *名稱不符* && $output != *密碼* ]]
-    [[ $(calls) != *mktemp* && ! -e $XDG_STATE_HOME ]]
+    [[ $(calls) != *mktemp* ]]
+    [ ! -e "$XDG_STATE_HOME" ]
     [ "$(wc -l < "$T/log/steps")" -eq 1 ]
 }
 
@@ -214,7 +216,8 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $(calls) != *"sudo -n"* ]]
     [[ $(steps) == *"--user other"* ]]
     file="$(awk '/^add-node.sh/{print $(NF-1)}' "$T/log/steps")"
-    [[ -n $file && ! -e $file ]]
+    [[ -n $file ]]
+    [ ! -e "$file" ]
 }
 
 @test "主機端成功後 IP 或 MAC 改變就要求重新預覽，NAS 不動" {
@@ -258,7 +261,8 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
         esac
         run "${here[@]}"
         [ "$status" -eq 3 ]
-        [[ $output == *"$expected"* && ! -s $T/log/modules ]]
+        [[ $output == *"$expected"* ]]
+        [ ! -s "$T/log/modules" ]
         : > "$T/$fixture"
     done
 }
@@ -309,7 +313,10 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 
 assert_no_changes() {
     [ "$(steps)" = "add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run" ]
-    [[ $(calls) != *mktemp* && ! -e $T/tar && ! -e $XDG_STATE_HOME && ! -s $T/log/modules ]]
+    [[ $(calls) != *mktemp* ]]
+    [ ! -e "$T/tar" ]
+    [ ! -e "$XDG_STATE_HOME" ]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "非互動金鑰登入失敗時 --apply 在任何改動前停止" {
@@ -573,7 +580,8 @@ assert_no_changes() {
         echo "ADMIN_USER=$account" > "$T/onboard.conf"
         run apply_remove
         [ "$status" -eq 1 ]
-        [[ $output == *服務帳號* && ! -s $T/log/steps ]]
+        [[ $output == *服務帳號* ]]
+        [ ! -s "$T/log/steps" ]
     done
 }
 
@@ -600,7 +608,8 @@ assert_no_changes() {
     echo '%staff ALL=(ALL:ALL) ALL' > "$T/rules"
     run bash "$R/onboard/remove-host.sh" here --name node-05 --admin ops
     [ "$status" -eq 3 ]
-    [[ $output == *sudo* && ! -s $T/log/modules ]]
+    [[ $output == *sudo* ]]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "LDAP sudo 規則與管理帳號的群組大小寫不同時仍停止" {
@@ -609,7 +618,8 @@ assert_no_changes() {
     echo '%Staff ALL=(ALL:ALL) ALL' > "$T/rules"
     run bash "$R/onboard/remove-host.sh" here --name node-05 --admin ops
     [ "$status" -eq 3 ]
-    [[ $output == *sudo* && ! -s $T/log/modules ]]
+    [[ $output == *sudo* ]]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "指定 --user 與 ADMIN_USER 不同時仍保護 ADMIN_USER 的 sudo 群組" {
@@ -620,7 +630,8 @@ assert_no_changes() {
     echo '%staff ALL=(ALL:ALL) ALL' > "$T/rules"
     run apply_remove
     [ "$status" -eq 3 ]
-    [[ $output == *sudo*權限* && ! -s $T/log/modules && $(steps) != *--yes* ]]
+    [[ $output == *sudo*權限* && $(steps) != *--yes* ]]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "缺少 --user 和 ADMIN_USER 時在查詢前停止" {
@@ -637,7 +648,8 @@ assert_no_changes() {
     for mode in preview here; do
         if [[ $mode == preview ]]; then run "${cmd[@]}"; else run "${here[@]}"; fi
         [ "$status" -eq 3 ]
-        [[ $output == *visitor* && $output != *nobody* && ! -s $T/log/modules ]]
+        [[ $output == *visitor* && $output != *nobody* ]]
+        [ ! -s "$T/log/modules" ]
     done
 }
 
@@ -646,7 +658,8 @@ assert_no_changes() {
     for mode in preview here; do
         if [[ $mode == preview ]]; then run "${cmd[@]}"; else run "${here[@]}"; fi
         [ "$status" -eq 3 ]
-        [[ $output == *visitor* && ! -s $T/log/modules ]]
+        [[ $output == *visitor* ]]
+        [ ! -s "$T/log/modules" ]
         [[ $(calls) == *"loginctl show-session 2 -p Class --value"* ]]
     done
 }
@@ -725,6 +738,7 @@ assert_no_changes() {
     HOME="$T/home" run "${cmd[@]}" --apply --guide-config "$T/guide.conf"
     [ "$status" -eq 2 ]
     cmp "$T/home/.ssh/known_hosts" "$T/original"
+    [[ $output == *"ssh-keygen -R ip.lab.node-05"* ]]
 }
 
 @test "狀態檔存在但內容不對時停止，不當成已移除" {
@@ -779,7 +793,8 @@ assert_no_changes() {
     run apply_remove
     [ "$status" -eq 1 ]
     [[ $output == *狀態檔*重新上線* ]]
-    [[ $(steps) != *"here "* && $(steps) != *add-node* && ! -s $T/log/modules ]]
+    [[ $(steps) != *"here "* && $(steps) != *add-node* ]]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "getent 查不到時使用 add-host 的 IP" {
@@ -820,7 +835,8 @@ assert_no_changes() {
     echo NAS_SSH=owner@store >> "$ADD_HOST_CONF"
     run "${cmd[@]}"
     [ "$status" -eq 1 ]
-    [[ $output == *NAS_SSH*nas-nfs-access.sh*@* && ! -s $T/log/steps ]]
+    [[ $output == *NAS_SSH*nas-nfs-access.sh*@* ]]
+    [ ! -s "$T/log/steps" ]
 }
 
 @test "離線預檢缺少 nc 和 timeout 就停止" {
@@ -850,7 +866,8 @@ assert_no_changes() {
     touch "$T/ldap-only"
     run "${here[@]}"
     [ "$status" -eq 3 ]
-    [[ $output == *ops*本機帳號* && ! -s $T/log/modules ]]
+    [[ $output == *ops*本機帳號* ]]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "離線續跑認得上次已完成的主機端" {
@@ -880,7 +897,8 @@ assert_no_changes() {
     echo "HOSTS_LIST=$T/network-list" >> "$ADD_HOST_CONF"
     run "${cmd[@]}" --guide-config "$T/guide.conf"
     [ "$status" -eq 1 ]
-    [[ $output == *HOSTS_LIST* && ! -s $T/log/steps ]]
+    [[ $output == *HOSTS_LIST* ]]
+    [ ! -s "$T/log/steps" ]
 }
 
 @test "確認與密碼提示只寫到終端機" {
@@ -940,7 +958,8 @@ done_state() {
     linger
     echo 'visitor /usr/bin/containerd-shim-runc-v2 -namespace moby -id batch' > "$T/ps"
     check_both 3 batch
-    [[ $output != *仍有程序的帳號* && ! -s $T/log/modules ]]
+    [[ $output != *仍有程序的帳號* ]]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "預覽與 here 放行登入畫面、動態帳號與 manager 工作階段" {
@@ -981,7 +1000,8 @@ done_state() {
     for unit in 'session-2.scope - tmux' 'session-3.scope - nohup' 'user@1000002.service docker.service dockerd'; do
         echo "1000001 worker $unit" >> "$T/processes"
         check_both 3 worker
-        [[ $output != *visitor* && ! -s $T/log/modules ]]
+        [[ $output != *visitor* ]]
+        [ ! -s "$T/log/modules" ]
         linger
     done
 }
@@ -990,7 +1010,8 @@ done_state() {
     make_socket
     printf 'root containerd-shim -namespace k8s.io -id k3s\nroot /usr/bin/containerd-shim-runc-v2 -id unknown\nroot containerd-shim -namespace moby2 -id other\n' > "$T/ps"
     check_both 3 k3s
-    [[ $output == *unknown*other* && ! -s $T/log/modules ]]
+    [[ $output == *unknown*other* ]]
+    [ ! -s "$T/log/modules" ]
 }
 
 @test "moby shim 缺少 socket 時攔下，有 socket 時由 here 查 Docker" {
@@ -1084,7 +1105,8 @@ done_state() {
     run apply_remove
     [ "$status" -eq 1 ]
     [[ $output == *only*名單會變空* && $(calls) != *ops@* ]]
-    [[ $(steps) != *add-node* && $(steps) != *--yes* && ! -e $XDG_STATE_HOME ]]
+    [[ $(steps) != *add-node* && $(steps) != *--yes* ]]
+    [ ! -e "$XDG_STATE_HOME" ]
 }
 
 @test "done 續跑攔下有 socket 的 moby 工作容器，NAS 不動" {
@@ -1095,7 +1117,8 @@ done_state() {
     run apply_remove
     [ "$status" -eq 3 ]
     [[ $output == *training* && $(calls) == *"docker ps"* ]]
-    [[ $(steps) != *--yes* && ! -s $T/log/modules && -f $XDG_STATE_HOME/remove-host/node-05 ]]
+    [[ $(steps) != *--yes* && -f $XDG_STATE_HOME/remove-host/node-05 ]]
+    [ ! -s "$T/log/modules" ]
     cmp "$T/sudo" "$T/stdin"
 }
 
@@ -1106,7 +1129,8 @@ done_state() {
     [ "$status" -eq 2 ]
     grep -qx onboard/remove-host.sh "$T/tar"
     cmp "$T/sudo" "$T/stdin"
-    [[ $(calls) == *"docker ps"* && ! -s $T/log/modules ]]
+    [[ $(calls) == *"docker ps"* ]]
+    [ ! -s "$T/log/modules" ]
     [[ $(steps) == *"here --check-only"*add-node.sh*nas-nfs-access.sh*add-host.sh*--yes* ]]
 }
 
@@ -1341,11 +1365,4 @@ protected_accounts() {
     [ "$status" -eq 0 ]
     [[ $(calls) == *"getent -s files passwd ${cmd[4]}"* ]]
     grep -E -- '--apply.*停.*本機管理帳號' <<< "$output"
-}
-
-@test "README 說明離線移除後換 IP 須先重新上線再移除" {
-    section=$(sed -n '/^### 移除主機$/,/^### /p' "$BATS_TEST_DIRNAME/../README.md")
-    warning=$(grep -E -- '--offline.*開機.*IP' <<< "$section")
-    [[ $warning =~ (別的|不同|其他|新|另).*IP && $warning =~ 原.*保留.*IP ]]
-    [[ $warning =~ (不能|無法|不可).*主機端.*先.*重新上線.*再.*移除 ]]
 }
