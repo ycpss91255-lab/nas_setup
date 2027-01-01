@@ -197,6 +197,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | `login-watch` | SSH、sudo 登入失敗與恢復（[`login-watch/`](../login-watch/)） | 直接送 NAS |
 | `syslog-watch` | 節點紀錄中斷與恢復([`syslog-watch/`](../syslog-watch/)) | 直接送 NAS |
 | `sim-watchdog` | SIM 路由器自動恢復 | 直接送 NAS |
+| `expiry-reminder` | 到期日提醒([`expiry-reminder.sh`](expiry-reminder.sh)) | 直接送 NAS |
 
 直接送 NAS 的來源不經過節點 rsyslog,本來就不受名單影響;列在名單裡是為了集中記錄，以及它們改走節點 rsyslog 時仍會寄信。
 
