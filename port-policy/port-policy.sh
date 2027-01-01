@@ -30,6 +30,8 @@ UNIT=$R/etc/systemd/system/lab-ports.service
 BIN=$R/usr/local/bin/lab-ports
 MOTD=$R/etc/update-motd.d/60-lab-ports
 NEW=$R/run/lab-ports
+PROC=${PP_PROC:-/proc}
+NO_SESSION=4294967295
 TABLE="inet lab_ports"
 
 ports_ok() {
@@ -81,10 +83,10 @@ table $TABLE {
 N
     for i in lo ${INTERNAL_IFS//,/ }; do printf '\t\tiifname "%s" accept\n' "$i"; done
     printf '\t\tmeta l4proto != { tcp, udp, udplite, sctp, dccp } accept\n\t\ttcp flags & (fin | syn | rst | ack) != syn accept\n'
-    printf '\t\tudp sport 67 udp dport 68 accept\n\t\tudp dport 546 accept\n'
+    printf '\t\tmeta nfproto ipv4 udp sport 67 udp dport 68 accept\n\t\tmeta nfproto ipv6 udp sport 547 udp dport 546 accept\n'
     printf '\t\ttcp dport @tcp_ok accept\n\t\tudp dport @udp_ok accept\n'
     if [ "$1" = compat ]; then
-        range=$(tr -s '\t ' - < /proc/sys/net/ipv4/ip_local_port_range)
+        range=$(ephemeral)
         printf '\t\tudp dport %s accept\n\t\tcounter drop\n\t}\n}\n' "$range"
         return
     fi
@@ -99,19 +101,32 @@ N
 N
 }
 
+ephemeral() { tr -s '\t ' - < /proc/sys/net/ipv4/ip_local_port_range; }
+
+kernel_ok() {
+    local rule
+    for rule in 'ct state established accept' 'fib daddr type local accept' 'reject with icmpx type port-unreachable'; do
+        printf 'table inet lab_ports_probe { chain c { type filter hook prerouting priority -140; %s; }; }\n' "$rule" > "$1"
+        nft -c -f "$1" 2>/dev/null || return 1
+    done
+}
+
 pick() {
     render full > "$1"
-    nft -c -f "$1" 2>/dev/null && return 0
+    nft -c -f "$1" && return 0
+    if kernel_ok "$1.probe"; then die "規則沒有通過 nft 檢查"; fi
     render compat > "$1"
     nft -c -f "$1" || die "規則沒有通過 nft 檢查"
 }
 
 compat() { ! grep -q 'ct state' "$1"; }
-compat_note() { echo "相容模式:這台的核心功能不足,UDP $(tr -s '\t ' - < /proc/sys/net/ipv4/ip_local_port_range) 無法限制,被擋的連線會逾時而不是立刻拒絕"; }
+compat_note() { echo "相容模式:這台的核心功能不足,UDP $(ephemeral) 無法限制,被擋的連線會逾時而不是立刻拒絕"; }
 
 sshd_ports() { sshd -T 2>/dev/null | awk '$1=="port" {print $2}'; }
 
-session() { echo "${PP_SESSION:-$(cat /proc/self/sessionid 2>/dev/null || echo 4294967295)}"; }
+session() { cat "$PROC/self/sessionid" 2>/dev/null || echo "$NO_SESSION"; }
+
+newest_session() { { find "$PROC" -mindepth 2 -maxdepth 2 -name sessionid -exec grep -hs . {} + 2>/dev/null || true; } | awk -v no="$NO_SESSION" '$1+0 < no && $1+0 > m {m=$1+0} END {print m+0}'; }
 
 unit() {
     cat <<'U'
@@ -122,6 +137,7 @@ After=local-fs.target
 Before=network-pre.target shutdown.target
 Wants=network-pre.target
 Conflicts=shutdown.target
+ConditionPathExists=/etc/nftables.d/lab-ports.nft
 
 [Service]
 Type=oneshot
@@ -142,6 +158,7 @@ stop_timer() {
 add() {
     local p ports
     root
+    [ ! "$1" -ef "$CONF" ] || die "--config 不要直接用 $CONF,請先複製一份再改"
     load_conf "$1"
     ports=$(sshd_ports)
     [ -n "$ports" ] || die "查不到 sshd 的 port"
@@ -151,12 +168,12 @@ add() {
     pick "$NEW.next/rules.nft"
     install -m 0644 "$1" "$NEW.next/conf"
     install -m 0755 "$(readlink -f "${BASH_SOURCE[0]}")" "$NEW.next/lab-ports"
-    session > "$NEW.next/session"
+    newest_session > "$NEW.next/session"
     trap rollback EXIT
     stop_timer
     rm -rf "$NEW"
     mv "$NEW.next" "$NEW"
-    systemd-run --quiet --collect --unit=lab-ports-rollback --on-active="${CONFIRM_MIN}min" bash "$NEW/lab-ports" rollback || die "排不到自動退回,沒有套用"
+    systemd-run --quiet --collect --unit=lab-ports-rollback -p Restart=on-failure -p RestartSec=10 --on-active="${CONFIRM_MIN}min" bash "$NEW/lab-ports" rollback || die "排不到自動退回,沒有套用"
     nft -f "$NEW/rules.nft" || die "載入規則失敗"
     trap - EXIT
     if compat "$NEW/rules.nft"; then compat_note; fi
@@ -170,11 +187,12 @@ confirm() {
     [ -f "$NEW/rules.nft" ] || die "沒有等待確認的套用"
     s=$(session)
     from=$(cat "$NEW/session")
-    if (( from != 4294967295 && s <= from )); then die "請從新的 SSH 連線確認"; fi
+    if (( s == NO_SESSION || s <= from )); then die "請從新的 SSH 連線確認"; fi
     nft list table $TABLE >/dev/null 2>&1 || die "規則已經不在,請重新套用"
     install -d -m 0755 "${RULES%/*}" "${BIN%/*}" "${MOTD%/*}"
     load_conf "$NEW/conf"
     unit > "$UNIT"
+    chmod 0644 "$UNIT"
     systemctl daemon-reload
     systemctl enable lab-ports.service
     install -m 0644 "$NEW/conf" "$CONF.new"
@@ -182,6 +200,7 @@ confirm() {
     printf '#!/bin/sh\necho "對外 port 只開放 %s,查詢:lab-ports show PORT"\n' "$USER_PORTS" > "$MOTD"
     chmod 0755 "$MOTD"
     install -m 0644 "$NEW/rules.nft" "$RULES.new"
+    trap '' HUP INT TERM
     mv "$BIN.new" "$BIN"
     mv "$CONF.new" "$CONF"
     mv "$RULES.new" "$RULES"
@@ -191,7 +210,7 @@ confirm() {
 }
 
 unload() {
-    nft delete table $TABLE 2>/dev/null || true
+    if nft list table $TABLE >/dev/null 2>&1; then nft delete table $TABLE || die "移除規則失敗"; fi
     rm -rf "$NEW" "$NEW.next"
 }
 
@@ -199,9 +218,9 @@ rollback() {
     local pending=no
     root
     if [ -d "$NEW" ]; then pending=yes; fi
-    stop_timer
     if [ ! -f "$RULES" ]; then
         unload
+        stop_timer
         uninstall
         log "已退回,目前沒有限制"
         return 0
@@ -209,8 +228,11 @@ rollback() {
         rm -rf "$NEW" "$NEW.next" "$RULES.new" "$CONF.new" "$BIN.new"
     else
         unload
-        die "上一版規則載入失敗,目前沒有限制"
+        stop_timer
+        echo "錯誤:上一版規則載入失敗,目前沒有限制" >&2
+        return 0
     fi
+    stop_timer
     if [ "$pending" = yes ]; then log "已退回"; else log "沒有等待確認的套用,已重新載入確認過的規則"; fi
 }
 
@@ -225,7 +247,7 @@ listening() {
 }
 
 check() {
-    local rc=0 want got proto port list
+    local rc=0 want got proto port list open=
     root
     if [ -d "$NEW" ]; then echo "NG 有套用還沒確認"; rc=1; fi
     if [ ! -f "$CONF" ] || [ ! -f "$RULES" ]; then echo "NG 還沒安裝"; exit 1; fi
@@ -237,10 +259,10 @@ check() {
     for port in $(sshd_ports); do
         if ! in_list "$port" "$SYSTEM_TCP"; then echo "NG SSH 的 port $port 被擋"; rc=1; fi
     done
-    if compat "$RULES"; then compat_note; fi
+    if compat "$RULES"; then compat_note; open=,$(ephemeral); fi
     while read -r proto port; do
         case $proto/$port in udp/68|udp/546) continue ;; esac
-        if [ "$proto" = tcp ]; then list=$SYSTEM_TCP; else list=$SYSTEM_UDP; fi
+        if [ "$proto" = tcp ]; then list=$SYSTEM_TCP; else list=$SYSTEM_UDP$open; fi
         if ! in_list "$port" "$list,$USER_PORTS"; then echo "  外面連不到:$proto/$port"; fi
     done < <(listening)
     exit "$rc"
@@ -274,6 +296,12 @@ show() {
 
 cmd=${1:-}
 [ $# -eq 0 ] || shift
+case $cmd in
+    add|confirm|rollback|remove)
+        root
+        exec 9< "$R/run"
+        flock 9 ;;
+esac
 case $cmd in
     render|add)
         [[ $# = 2 && $1 = --config ]] || usage
