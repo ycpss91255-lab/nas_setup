@@ -306,7 +306,7 @@ has_unit() {
     docker exec "$target" ldapsearch "${auth[@]}" -LLL -s base -b "ou=$1,$base" 1.1 >/dev/null
 }
 drop_unit() {
-    docker exec "$target" ldapdelete "${auth[@]}" "ou=$1,$base" >/dev/null
+    docker exec "$target" ldapdelete "${auth[@]}" "ou=$1,$base" >/dev/null || :
 }
 mkdir "$work/race-tmp"
 { cat "$ldif"; units first race later; } > "$work/race.ldif"
