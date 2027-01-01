@@ -191,8 +191,8 @@ preflight() {
     echo "ok $DHCP_IF 固定 IP $addr 與動態範圍同網段"
     local probe servers
     other=unknown
-    if probe=$(probe_dhcp 2>/dev/null); then
-        servers=$(printf '%s\n' "$probe" | awk -v addr="$addr" 'NF && $0!=addr {print substr($0,1,64)}') || return 1
+    if probe=$(probe_dhcp 2>/dev/null) && [[ ${probe##*$'\n'} = DONE ]]; then
+        servers=$(printf '%s\n' "$probe" | awk -v addr="$addr" '$0!="DONE" && ($1!=addr || $2!=addr) {print substr($0,1,64)}') || return 1
         if [ -n "$servers" ]; then
             other=found
             echo "需要確認其他 DHCP 伺服器的回應"
@@ -633,10 +633,11 @@ else
     else
         echo "保留 $DHCP_IF 現有設定，不寫入"
         verify "$want"
-        exit 0
+        [ "$mode" = plan ] || exit 0
+        operation=none
     fi
 fi
-if [ "$mode" != remove ]; then echo "這次寫入會重啟 DHCP"; fi
+if [[ "$mode" != remove && "$operation" != none ]]; then echo "這次寫入會重啟 DHCP"; fi
 if [ "$mode" = plan ]; then
     blocked=0
     if [[ "$operation" = PUT && "$replace" != yes ]]; then blocked=1; fi

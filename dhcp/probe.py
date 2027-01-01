@@ -1,4 +1,5 @@
 import secrets
+import signal
 import socket
 import struct
 import sys
@@ -25,7 +26,7 @@ def discover(xid, mac):
     return ethernet + ip + udp + payload
 
 
-def offer(frame, xid):
+def offer(frame, xid, mac):
     if len(frame) < 34 or frame[12:14] != b"\x08\x00":
         return None
     ip = frame[14:]
@@ -40,7 +41,7 @@ def offer(frame, xid):
     data = ip[size + 8:length]
     if data[:3] != b"\x02\x01\x06" or struct.unpack_from("!I", data, 4)[0] != xid:
         return None
-    if data[236:240] != COOKIE:
+    if data[28:34] != mac or data[236:240] != COOKIE:
         return None
     pos = 240
     is_offer = False
@@ -51,7 +52,10 @@ def offer(frame, xid):
         if code == 0:
             continue
         if code == 255:
-            return socket.inet_ntoa(server or ip[12:16]) if is_offer else None
+            if not is_offer:
+                return None
+            source = socket.inet_ntoa(ip[12:16])
+            return source, socket.inet_ntoa(server) if server else source
         if pos == len(data):
             return None
         end = pos + 1 + data[pos]
@@ -71,13 +75,18 @@ def offer(frame, xid):
 
 
 def probe(interface):
+    with open(f"/sys/class/net/{interface}/carrier") as carrier:
+        if carrier.read().strip() != "1":
+            sys.exit(1)
     xid = secrets.randbits(32)
-    frame = discover(xid, b"\x02" + secrets.token_bytes(5))
+    mac = b"\x02" + secrets.token_bytes(5)
+    frame = discover(xid, mac)
     servers = set()
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_IP)) as sock:
         sock.bind((interface, ETH_P_IP))
         start = time.monotonic()
         for seconds in (2, 6):
+            sock.settimeout(2)
             sock.send(frame)
             while True:
                 remaining = start + seconds - time.monotonic()
@@ -88,12 +97,14 @@ def probe(interface):
                     packet = sock.recv(65535)
                 except TimeoutError:
                     break
-                server = offer(packet, xid)
+                server = offer(packet, xid, mac)
                 if server:
                     servers.add(server)
     for server in sorted(servers):
-        print(server)
+        print(*server)
+    print("DONE")
 
 
 if __name__ == "__main__":
+    signal.alarm(15)
     probe(sys.argv[1])
