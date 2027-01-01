@@ -57,6 +57,7 @@ remove-apt,libreoffice-common
 remove-apt,libreoffice-core
 remove-apt,firefox
 remove-apt,thunderbird
+remove-apt,apport-gtk
 remove-apt,rhythmbox
 remove-apt,shotwell
 remove-apt,cheese

@@ -183,6 +183,7 @@ simulate() {
                 for blocked in "${BLOCK[@]}"; do
                     if [ "${name%%:*}" = "$blocked" ]; then die "模擬會安裝桌面套件:$name"; fi
                 done
+                [[ ! -v EXACT[${name%%:*}] ]] || die "模擬會安裝桌面套件:$name"
                 [[ "$details" == "["* ]] && die "模擬會變更已安裝套件版本:$name"
                 [[ -n "$name" && "$details" == "("* ]] || die "無法解析模擬結果"
                 ;;
