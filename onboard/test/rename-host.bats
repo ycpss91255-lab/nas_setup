@@ -1621,7 +1621,7 @@ reject_nested_destinations() {
 
 @test "C1 check 遇到 NAS DNS 快取尚未更新時等到快取過期再判定" {
     apply_name
-    echo 2 > "$T/stale-alias"
+    echo 1 > "$T/stale-alias"
     sed -i 's/^DNS_WAIT=.*/DNS_WAIT=4/' "$CONF"
     run rename_host check
     echo "$output"
@@ -1747,4 +1747,21 @@ PY2
     [[ "$output" == *"舊名仍在:$G/node-1"* ]]
     [[ "$output" == *"第一次執行就要給 --repo"* ]]
     [ "$(cat "$G/node-1")" = "node-1 node-10" ]
+}
+
+@test "C6 --user 指定主機管理帳號，只用在目標主機連線，不用在 NAS" {
+    run apply_name --user ops
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -E '^ssh .*-l ops .*lab\.node-[12] ' "$T/log/calls"
+    if grep -E '^ssh .*lab\.node-[12] ' "$T/log/calls" | grep -v -- '-l ops'; then false; fi
+    if grep -E '^ssh .*-l ops .*nas-test ' "$T/log/calls"; then false; fi
+    run rename_host check --user ops
+    [ "$status" -eq 0 ]
+}
+
+@test "C6 --user 不合法時連線前就停" {
+    run apply_name --user 'a b'
+    [ "$status" -ne 0 ]
+    if grep -q '^ssh ' "$T/log/calls"; then false; fi
 }
