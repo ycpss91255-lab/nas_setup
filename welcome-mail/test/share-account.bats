@@ -21,9 +21,12 @@ EOF
 set -eu
 printf '%s\n' "$@" > "$T/args"
 env >> "$T/log"
+IFS= read -r admin
+[[ $admin == .ops_1 ]]
 IFS= read -r password
 printf '%s\n' "$password" > "$T/received"
-while [[ $1 == -* ]]; do shift; done
+shift
+[[ $1 == -c ]] && shift 2
 [[ ${1##*/} == share_account.py ]]
 dir=$(cd "$(dirname "$1")" && pwd)
 echo "$dir" > "$T/dir"
@@ -39,15 +42,15 @@ EOF
     [ "$(cat "$T/calls")" = "-T ops@nas" ]
     grep -Fq /usr/local/Python3/bin/python3 "$T/log"
     [[ "$output" != *AdminSecret* && "$output" != *ignored-line* ]]
-    run grep -aE 'AdminSecret|ignored-line' "$T/log" "$T/args"
+    run grep -aE 'AdminSecret|ignored-line|[.]ops_1' "$T/log" "$T/args"
     [ "$status" -eq 1 ]
-    [ "$(head -n1 "$T/input")" = "$secret" ]
+    [ "$(sed -n 2p "$T/input")" = "$secret" ]
     [ "$(cat "$T/received")" = "$secret" ]
-    tail -n+2 "$T/input" > "$T/archive"
+    tail -n+3 "$T/input" > "$T/archive"
     [ "$(tar -tf "$T/archive" | sort)" = $'share_account.py\nshare_link.py' ]
     tar -xOf "$T/archive" share_account.py | cmp - "$BATS_TEST_DIRNAME/../share_account.py"
     tar -xOf "$T/archive" share_link.py | cmp - "$BATS_TEST_DIRNAME/../../radius/share_link.py"
-    for value in install "${args[@]:2:8}" Home Other; do
+    for value in install "${args[@]:4:6}" Home Other; do
         grep -Fxq -- "$value" "$T/args"
     done
     [ "$(grep -c '^--deny-share$' "$T/args")" -eq 2 ]
@@ -65,7 +68,7 @@ EOF
         [[ "$output" != *AdminSecret* ]]
     done
     [ "$(wc -l < "$T/calls")" -eq 2 ]
-    ! grep -F /usr/local/Python3/bin/python3 "$T/log"
+    ! grep -F /usr/local/Python3/bin/python3 "$T/log" || false
 }
 
 usage_error() {
@@ -165,7 +168,7 @@ PY
     [ -n "$output" ]
     [[ "$output" != *PromptSecret* ]]
     [ "$(cat "$T/received")" = PromptSecret ]
-    ! grep -F PromptSecret "$T/log" "$T/args"
+    ! grep -F PromptSecret "$T/log" "$T/args" || false
 }
 
 @test "預設的 ssh 不配置終端機" {
