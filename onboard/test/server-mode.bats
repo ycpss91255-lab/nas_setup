@@ -132,6 +132,24 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     [ ! -e "$SERVER_MODE_ROOT/run/reboot-required" ]
 }
 
+@test "server-mode:here 開機目標原本就是 multi-user.target 時,只移除套件不建立重開機標記" {
+    echo multi-user.target > "$T/target"
+    run s here
+    [ "$status" -eq 0 ]
+    calls | grep -q '^apt-get .* purge -y '
+    [ ! -e "$SERVER_MODE_ROOT/run/reboot-required" ]
+}
+
+@test "server-mode:here 只改開機目標也建立重開機標記,已有紀錄時不重複" {
+    echo 'nautilus deinstall ok config-files' > "$T/dpkg"
+    echo 'Name Version' > "$T/snaps"
+    mkdir -p "$SERVER_MODE_ROOT/run"
+    echo server-mode > "$SERVER_MODE_ROOT/run/reboot-required.pkgs"
+    s here
+    [ -e "$SERVER_MODE_ROOT/run/reboot-required" ]
+    [ "$(cat "$SERVER_MODE_ROOT/run/reboot-required.pkgs")" = server-mode ]
+}
+
 @test "server-mode:here 正式 purge 後只重設 not-found 的失敗單元" {
     printf 'apport.service not-found failed failed\nother.service loaded failed failed\n' > "$T/failed"
     run s here
