@@ -3,7 +3,7 @@
 B=/repo/radius/client/build-kit.sh
 CA=/repo/radius/client/test/fixtures/test-ca.pem
 load guide-helper.bash
-OS_DOCS="Windows/連線說明-Windows.md macOS與iPhone/連線說明-macOS.md macOS與iPhone/連線說明-iPhone.md Android/連線說明-Android.md Linux/連線說明-Linux.md"
+OS_DOCS="Windows/README.md macOS與iPhone/README-macOS.md macOS與iPhone/README-iPhone.md Android/README.md Linux/README.md"
 
 setup() { T="$(mktemp -d)"; export HOME="$T/home"; mkdir -p "$HOME"; }
 teardown() { rm -rf "$T"; }
@@ -15,23 +15,23 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    for f in 連線說明.md $OS_DOCS; do
+    for f in README.md $OS_DOCS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
         grep -q " $f\$" "$T/kit/管理員用/SHA256SUMS" || { echo "管理員用/SHA256SUMS 沒有 $f"; false; }
     done
     run grep -rn 'YOUR_SSID' "$T/kit" --include='*.md'
     [ "$status" -eq 1 ]
-    grep -q 'Wi-Fi 名稱：`LabWiFi`' "$T/kit/連線說明.md"
-    grep -q "ssid 'LabWiFi'" "$T/kit/Linux/連線說明-Linux.md"
-    grep -qF '`LabWiFi.mobileconfig`' "$T/kit/macOS與iPhone/連線說明-macOS.md"
-    grep -q 'YOUR_ACCOUNT' "$T/kit/Linux/連線說明-Linux.md"
+    grep -Fxq '| Wi-Fi 名稱 | 固定 | `LabWiFi` |' "$T/kit/README.md"
+    grep -q "ssid 'LabWiFi'" "$T/kit/Linux/README.md"
+    grep -qF '`LabWiFi.mobileconfig`' "$T/kit/macOS與iPhone/README-macOS.md"
+    grep -q 'YOUR_ACCOUNT' "$T/kit/Linux/README.md"
     (cd "$T/kit" && sha256sum -c --quiet 管理員用/SHA256SUMS)
 }
 
 @test "說明副本除了 Wi-Fi 名稱以外，和 repo 的說明一樣" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
-    for f in 連線說明.md $OS_DOCS; do
+    for f in README.md $OS_DOCS; do
         diff <(sed 's/YOUR_SSID/LabWiFi/g' "$T/guide/$f") "$T/kit/$f" || { echo "$f"; false; }
     done
 }
@@ -42,9 +42,9 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     run grep -rn 'radius.wifi.lan' "$T/kit" --include='*.md'
     [ "$status" -eq 1 ]
-    grep -q 'domain-match radius.example.org' "$T/kit/Linux/連線說明-Linux.md"
+    grep -q 'domain-match radius.example.org' "$T/kit/Linux/README.md"
     for os in Android Windows Linux; do
-        grep '^|' "$T/kit/$os/連線說明-$os.md" | grep -qF '`radius.example.org`' || { echo "$os"; false; }
+        grep '^|' "$T/kit/$os/README.md" | grep -qF '`radius.example.org`' || { echo "$os"; false; }
     done
 }
 
@@ -53,11 +53,11 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" --guide-name guide.md
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -s "$T/kit/guide.md" ]
-    [ ! -e "$T/kit/連線說明.md" ]
+    [ ! -e "$T/kit/README.md" ]
     for f in $OS_DOCS; do
         grep -qF '[登記裝置](../guide.md#登記裝置)' "$T/kit/$f"
     done
-    run grep -rnF '](../連線說明.md' "$T/kit"
+    run grep -rnF '](../README.md' "$T/kit"
     [ "$status" -eq 1 ]
 }
 
@@ -70,7 +70,7 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
 
 @test "說明還有「管理員告訴你」(沒填到 Wi-Fi 名稱)時停止" {
     test_guide
-    echo 'Wi-Fi 名稱(管理員告訴你)' >> "$T/guide/Android/連線說明-Android.md"
+    echo 'Wi-Fi 名稱(管理員告訴你)' >> "$T/guide/Android/README.md"
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -ne 0 ]
     [[ "$output" == *管理員告訴你* ]]
@@ -91,7 +91,7 @@ CONF
     run bash "$B" --config "$T/conf/kit.conf"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -s "$T/kit/macOS與iPhone/LabWiFi.mobileconfig" ]
-    [ -s "$T/kit/連線說明.md" ]
+    [ -s "$T/kit/README.md" ]
 }
 
 @test "--config 的指紋不符時停止" {
@@ -213,8 +213,8 @@ CONF
 @test "大綱連結指到不存在或不能跳轉的標題時停止" {
     for l in '#nope' '#Windows 11' '#連不上 '; do
         rm -rf "$T/guide" "$T/kit"; test_guide
-        echo "[x]($l)" >> "$T/guide/連線說明.md"
-        echo "## Windows 11" >> "$T/guide/連線說明.md"
+        echo "[x]($l)" >> "$T/guide/README.md"
+        echo "## Windows 11" >> "$T/guide/README.md"
         run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
         [ "$status" -ne 0 ] || { echo "沒擋:$l"; false; }
         [[ "$output" == *大綱連結* ]]
@@ -225,7 +225,7 @@ CONF
 @test "說明的連結指到不存在的檔案或說明資料夾外面時停止" {
     for l in 'Windows/nope.md' '../x.md' '/etc/hosts'; do
         rm -rf "$T/guide" "$T/kit"; test_guide
-        echo "[x]($l)" >> "$T/guide/連線說明.md"
+        echo "[x]($l)" >> "$T/guide/README.md"
         run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
         [ "$status" -ne 0 ] || { echo "沒擋:$l"; false; }
         [[ "$output" == *連結* ]]
@@ -257,7 +257,7 @@ check_refs() {
 @test "Linux 說明即使有正確的檔案引用，也要抓出錯誤的相對路徑" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
-    doc="$T/kit/Linux/連線說明-Linux.md"
+    doc="$T/kit/Linux/README.md"
     sed -i '0,/`wifi-ca.pem`/s|`wifi-ca.pem`|`Windows/wifi-ca.pem`|' "$doc"
     run check_refs "$doc"
     [ "$status" -ne 0 ]
@@ -277,13 +277,13 @@ check_links() {
 
 @test "首頁標題和大綱一起改名後，系統說明的舊錨點要報錯" {
     test_guide
-    sed -i 's/登記裝置/註冊裝置/g' "$T/guide/連線說明.md"
-    run check_links "$T/guide/Linux/連線說明-Linux.md"
+    sed -i 's/登記裝置/註冊裝置/g' "$T/guide/README.md"
+    run check_links "$T/guide/Linux/README.md"
     [ "$status" -ne 0 ]
-    [[ "$output" == *連線說明.md#登記裝置* ]]
+    [[ "$output" == *README.md#登記裝置* ]]
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -ne 0 ]
-    [[ "$output" == *連線說明.md#登記裝置* ]]
+    [[ "$output" == *README.md#登記裝置* ]]
     [ ! -e "$T/kit" ]
 }
 
@@ -293,17 +293,17 @@ check_links() {
     for f in $OS_DOCS; do
         check_refs "$T/kit/$f" || return 1
     done
-    for f in 連線說明.md $OS_DOCS; do
+    for f in README.md $OS_DOCS; do
         check_links "$T/kit/$f" || return 1
     done
-    [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
+    [ "$(links "$T/kit/README.md" | wc -l)" -ge 5 ]
 }
 
 @test "repo 的說明夠短(Linux 116 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
-    for f in 連線說明.md $OS_DOCS; do
+    for f in README.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
         max=90
-        [ "$f" = Linux/連線說明-Linux.md ] && max=116
+        [ "$f" = Linux/README.md ] && max=116
         [ "$(wc -l < "$GUIDE/$f")" -le "$max" ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
@@ -319,11 +319,28 @@ check_links() {
     done
 }
 
+@test "首頁大綱和章節只有登記裝置、連線，連線表格列出帳號和密碼範例" {
+    doc="$GUIDE/README.md"
+    [ "$(grep '^## ' "$doc")" = $'## 大綱\n## 登記裝置\n## 連線' ]
+    [ "$(awk '/^## 登記裝置$/ {exit} toc && NF {print} /^## 大綱$/ {toc=1}' "$doc")" = $'- [登記裝置](#登記裝置)\n- [連線](#連線)' ]
+    section="$(sed -n '/^## 連線$/,$p' "$doc")"
+    grep -Fxq '| user（帳號） | 你的實驗室帳號，和登入 NAS 同一組 | `xiaoming.wang` |' <<< "$section"
+    grep -Fxq '| password（密碼） | 你的實驗室密碼，和登入 NAS 同一組 | `MyPass-2027` |' <<< "$section"
+}
+
+@test "首頁提示遇到憑證警告要選否並找管理員，六份說明都不推測原因" {
+    grep -Fxq '設定好之後，連線時又跳出憑證警告或有其他問題，選「否」，找管理員。' "$GUIDE/README.md"
+    for f in README.md $OS_DOCS; do
+        run grep -nF -e '假的 Wi-Fi' -e '可能不是實驗室' "$GUIDE/$f"
+        [ "$status" -eq 1 ] || { echo "$f $output"; false; }
+    done
+}
+
 @test "系統說明的章節順序是 先把網卡位址交給管理者 → 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
     for f in $OS_DOCS; do
         order="$(grep '^## ' "$GUIDE/$f" | grep -vx '## 大綱' | sed 's/^## //' | tr '\n' ' ')"
         exp="先把網卡位址交給管理者 "
-        grep -Fq "($f#先把網卡位址交給管理者)" "$GUIDE/連線說明.md"
+        grep -Fq "($f#先把網卡位址交給管理者)" "$GUIDE/README.md"
         for h in 一鍵設定 圖形介面設定 用指令設定 連不上; do
             [[ " $order" == *" $h "* ]] && exp="$exp$h "
         done
@@ -360,7 +377,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 @test "Windows 說明照 owner 實測意見:先新增網路再關隨機位址、網域在指紋前、不教 WPA3、每行一個動作" {
-    f="$GUIDE/Windows/連線說明-Windows.md"
+    f="$GUIDE/Windows/README.md"
     ! grep -n 'microsoft\.com' "$f" || false
     ! grep -n 'WPA3' "$f" || false
     grep -Fq '「即使此網路未廣播，還是進行連線」' "$f"
@@ -450,7 +467,7 @@ check_settings() {
 }
 
 @test "Linux 三處系統 CA 路徑一起改才通過" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     change='s|/etc/ssl/wifi-radius-ca\.pem|/opt/wifi/test-ca.pem|g'
     sed "$change" "$doc" > "$T/moved.md"
     grep -Fq '/opt/wifi/test-ca.pem' "$T/moved.md"
@@ -463,7 +480,7 @@ check_settings() {
 }
 
 @test "Linux 缺少刪除舊連線提示、驗證設定錯誤、CA 路徑不符或使用隨機 MAC 時檢查失敗" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     check_settings "$doc" Linux
     for change in \
         's/「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。//' \
@@ -498,7 +515,7 @@ check_settings() {
 }
 
 @test "Linux 首次連線失敗時取消並保留網路，一直要密碼時先確認永久 MAC 再考慮刪除" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     step="$(sed -n '/^## 圖形介面設定$/,/^## /{ /^[0-9]\+\. .*取消/p; }' "$doc")"
     [ -n "$step" ]
     [[ "$step" == *不要刪* ]]
@@ -508,7 +525,7 @@ check_settings() {
 }
 
 @test "Linux 一鍵設定依腳本最後的訊息判斷是否完成" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     step="$(sed -n '/^## 一鍵設定$/,/^## /p' "$doc")"
     [[ "$step" != *已建立連線* && "$step" != *"Wi-Fi 清單"* ]]
     [[ "$step" != *自動連線* ]]
@@ -522,16 +539,16 @@ check_settings() {
 }
 
 @test "Linux 說明交出網卡位址檔一行一個動作，登記完成句在最後一步之後" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     step="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## /p' "$doc")"
     [ "$(grep -E '^[0-9]+\. ' <<< "$step" | tail -n1)" = '3. 把畫面顯示的 `mac-<hostname>.txt` 交給管理者。' ]
-    [ "$(sed -n '/^3\. /{n;n;p;}' <<< "$step")" = '[登記裝置](../連線說明.md#登記裝置)完成後再做下面的設定。' ]
+    [ "$(sed -n '/^3\. /{n;n;p;}' <<< "$step")" = '[登記裝置](../README.md#登記裝置)完成後再做下面的設定。' ]
 }
 
 LINUX_VERBS='打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|刪掉|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動'
 
 @test "Linux 說明照 #474 共通原則：每個編號步驟一個動作、不放圖片與外部連結" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     run grep -nE '\]\(https?://|!\[' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     [ ! -e "$GUIDE/Linux/images" ]
@@ -639,7 +656,7 @@ PY
 }
 
 @test "Linux 表格和段落不把多個動作寫在一起" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     run linux_extra_multi_action "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     for change in \
@@ -658,7 +675,7 @@ linux_manual_outline() {
 }
 
 @test "Linux 指令設定四步各接自己的指令" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     want='1.
 openssl x509
 2.
@@ -685,7 +702,7 @@ list_item_glued_to_paragraph() {
 }
 
 @test "Linux 非第 1 步的編號清單和前一段之間要空一行" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
+    doc="$GUIDE/Linux/README.md"
     run list_item_glued_to_paragraph "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     sed '/^這是 WPA2-Enterprise AES 設定，網路未廣播也會連。$/d
@@ -695,8 +712,8 @@ list_item_glued_to_paragraph() {
 }
 
 @test "Linux 圖形介面與指令設定都說明之後跳出信任憑證要選否並告訴管理員" {
-    doc="$GUIDE/Linux/連線說明-Linux.md"
-    warn='連線時如果跳出「是否信任這個憑證」或「繼續連線」，代表你連到的可能不是實驗室的 Wi-Fi（管理員會檢查附近有沒有假的 Wi-Fi）：
+    doc="$GUIDE/Linux/README.md"
+    warn='連線時如果跳出「是否信任這個憑證」或「繼續連線」：
 1. 選「否」。
 2. 告訴實驗室管理員。'
     for sec in '/^## 圖形介面設定$/,/^## 用指令設定$/p' '/^## 用指令設定$/,/^## 連不上$/p'; do
@@ -722,7 +739,7 @@ PY
 }
 
 @test "macOS 一直要密碼時依版本指引刪除描述檔" {
-    help="$(sed -n '/一直要密碼/,$p' "$GUIDE/macOS與iPhone/連線說明-macOS.md")"
+    help="$(sed -n '/一直要密碼/,$p' "$GUIDE/macOS與iPhone/README-macOS.md")"
     [[ "$help" == *刪*描述檔* ]]
     grep -q 'macOS 13、14.*系統設定 → 隱私權與安全性 → 描述檔' <<< "$help"
     grep -q 'macOS 15 以上.*系統設定 → 一般 → 裝置管理' <<< "$help"
@@ -736,11 +753,11 @@ PY
         [ "$status" -eq 1 ] || { echo "$output"; false; }
         run grep -nF -e '描述檔安裝完成就設定好了' -e '私密' "$doc"
         [ "$status" -eq 1 ] || { echo "$output"; false; }
-        for phrase in anonymous 不在空中明文傳送帳號 '管理員會檢查是否有假的 Wi-Fi' 不在訊號範圍內; do
+        for phrase in anonymous 不在空中明文傳送帳號 不在訊號範圍內; do
             grep -Fq "$phrase" "$doc" || { echo "$doc 少了 $phrase"; false; }
         done
         trust="$(grep -F '信任這個憑證' "$doc")" || { echo "$doc"; false; }
-        [[ "$trust" != *$'\n'* && "$trust" == *"不是實驗室 Wi-Fi"*"選「取消」"*"告訴管理員"* &&
+        [[ "$trust" != *$'\n'* && "$trust" == *"安裝描述檔之後"*"選「取消」"*"找管理員"* &&
             "$trust" != *"選「信任」"* ]] || { echo "$doc"; false; }
         first="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 一鍵設定$/p' "$doc")"
         quick="$(sed -n '/^## 一鍵設定$/,/^## 連不上$/p' "$doc")"
@@ -809,9 +826,9 @@ PY
 
 @test "說明沒有漏掉連線需要的設定值" {
     for os in Windows Android Linux; do
-        check_settings "$GUIDE/$os/連線說明-$os.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
+        check_settings "$GUIDE/$os/README.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
     done
-    linux="$GUIDE/Linux/連線說明-Linux.md"
+    linux="$GUIDE/Linux/README.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$linux")"
     [ "$(sed -n '/^放 CA 憑證：$/,/^15\. /p; /^15\. /{n;p;n;p;}' <<< "$gui")" = '放 CA 憑證：
 - 其他電腦：
@@ -848,7 +865,6 @@ PY
 4. 連線（會問 LDAP 密碼）：' ]
     [[ "$gui" != *清單看不到* ]]
     sed -n '/^## 連不上$/,$p' "$linux" | grep -Fxq '  2. 從[圖形介面設定](#圖形介面設定)「設定 Wi-Fi」第 3 步重做。'
-    grep -Fxq -- '- 除了安裝實驗室憑證那一次，之後連線若再跳出「信任這個憑證」，代表連到的可能不是實驗室 Wi-Fi，選「否」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
         grep -qF '專用 Wi-Fi 位址' "$doc"
@@ -862,12 +878,12 @@ PY
     mkdir -p "$T/guide/Linux/images"
     for img in 00-wifi-list.png 01a-connect.png 02-identity.png; do
         printf '\x89PNG\r\n\x1a\n%s' "$img" > "$T/guide/Linux/images/$img"
-        printf '![%s](images/%s)\n' "$img" "$img" >> "$T/guide/Linux/連線說明-Linux.md"
+        printf '![%s](images/%s)\n' "$img" "$img" >> "$T/guide/Linux/README.md"
     done
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for img in 00-wifi-list.png 01a-connect.png 02-identity.png; do
-        grep '^!\[' "$T/kit/Linux/連線說明-Linux.md" | grep -Fq "](images/$img)"
+        grep '^!\[' "$T/kit/Linux/README.md" | grep -Fq "](images/$img)"
         cmp "$T/guide/Linux/images/$img" "$T/kit/Linux/images/$img"
         grep -Fq " Linux/images/$img" "$T/kit/管理員用/SHA256SUMS"
     done
@@ -915,7 +931,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 @test "Android 說明照 #474 共通原則：一行一個動作、先新增網路、WPA2-E、白話說明、不放外部連結" {
-    doc="$GUIDE/Android/連線說明-Android.md"
+    doc="$GUIDE/Android/README.md"
     run grep -nE '\]\(https?://|!\[' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     mac="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 圖形介面設定$/p' "$doc")"
@@ -941,23 +957,22 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     run grep -nE '(^|[^不])會在空中以明文傳送' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     grep -q '大家都填.*沒問題' "$doc"
-    grep -q '除了.*安裝實驗室憑證.*選「否」.*管理員' "$doc"
-    grep -q '假的 Wi-Fi' "$doc"
+    grep -Fxq '裝好憑證之後，連線時若又跳出「是否信任這個憑證」或「繼續連線」，選「否」，找管理員。' "$doc"
 }
 
 @test "Android 說明一行一個動作：含箭頭的行只能是編號的「打開設定 → 某頁」" {
-    doc="$GUIDE/Android/連線說明-Android.md"
+    doc="$GUIDE/Android/README.md"
     run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'; grep -n '→' \"\$1\" | grep -F -e '，' -e '、' -e '點' -e '後'; grep -n '→' \"\$1\" | grep -E '。.'" _ "$doc"
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
 @test "Android 說明不加 #474 沒要求的 CA 憑證選項句子" {
-    run grep -nF '不要選「不驗證」' "$GUIDE/Android/連線說明-Android.md"
+    run grep -nF '不要選「不驗證」' "$GUIDE/Android/README.md"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
 @test "Android 說明安裝憑證時要替憑證命名再按確定" {
-    doc="$GUIDE/Android/連線說明-Android.md"
+    doc="$GUIDE/Android/README.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
     pick="$(grep -nE '^ +[0-9]+\. 選 `wifi-ca\.pem`。$' <<< "$gui" | head -n1 | cut -d: -f1)"
     name="$(grep -nE '^ +[0-9]+\. 輸入憑證名稱' <<< "$gui" | head -n1 | cut -d: -f1)"
@@ -970,7 +985,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 @test "Android 連不上的排障用 Google 的「清除」" {
-    doc="$GUIDE/Android/連線說明-Android.md"
+    doc="$GUIDE/Android/README.md"
     help="$(sed -n '/^## 連不上$/,$p' "$doc")"
     grep -qE '^ +[0-9]+\. 點「清除」。$' <<< "$help"
     run grep -nF '點「刪除」' "$doc"
@@ -978,7 +993,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 @test "Android 說明安裝憑證的主路徑用設定裡的搜尋，不寫各廠牌不同的選單名稱" {
-    doc="$GUIDE/Android/連線說明-Android.md"
+    doc="$GUIDE/Android/README.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
     open="$(grep -nE '^ +[0-9]+\. 打開設定。$' <<< "$gui" | head -n1 | cut -d: -f1)"
     search="$(grep -nE '^ +[0-9]+\. 搜尋「憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
@@ -996,7 +1011,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 @test "Android 說明每個編號步驟只有一個動作：不用逗號、頓號、句號或「並」串接，也不能有兩個動詞" {
-    doc="$GUIDE/Android/連線說明-Android.md"
+    doc="$GUIDE/Android/README.md"
     run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|,|、|；|;|。.|然後|並|再|後|接著'" _ "$doc"
     [ -z "$output" ] || { echo "$output"; false; }
     while IFS= read -r line; do
@@ -1007,7 +1022,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 @test "Android 說明的線上憑證狀態維持在密碼之後，不改動 #474 沒要求的欄位順序" {
-    doc="$GUIDE/Android/連線說明-Android.md"
+    doc="$GUIDE/Android/README.md"
     pw="$(grep -nFx '| 密碼 | LDAP 密碼 |' "$doc" | cut -d: -f1)"
     ocsp="$(grep -nFx '| 線上憑證狀態 | 維持預設 |' "$doc" | cut -d: -f1)"
     [ -n "$pw" ]

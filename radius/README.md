@@ -10,7 +10,7 @@
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
 > - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
-給使用者的連線步驟:[guide/連線說明.md](guide/連線說明.md)(各系統一份，放在 `guide/<系統>/`)。
+給使用者的連線步驟:[guide/README.md](guide/README.md)(各系統一份，放在 `guide/<系統>/`)。
 
 ```
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
@@ -337,7 +337,7 @@ bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radi
 
 ## 4. 手機/電腦連線
 
-各系統的步驟在 [guide/](guide/連線說明.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
+各系統的步驟在 [guide/](guide/README.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
 
 共同設定:
 
@@ -393,7 +393,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[連線說明](guide/連線說明.md#登記裝置)中的 [Linux「連不上」](guide/Linux/連線說明-Linux.md#連不上) |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[Wi-Fi 說明](guide/README.md#登記裝置)中的 [Linux「連不上」](guide/Linux/README.md#連不上) |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
@@ -673,7 +673,7 @@ chmod 600 "<工作資料夾>/kit.conf"
 | `SSID` | Wi-Fi 名稱 |
 | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
 | `CA_SHA256` | CA 的 SHA-256 指紋，可貼下方指令輸出的整行或 `=` 後面的值 |
-| `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
+| `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `README.md` 和各系統資料夾裡的說明 |
 | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
 | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
 | `PUBLISH_NO_SUMS` | 格式同 `PUBLISH`，可單用或混用。新人資料夾用這個設定，目的地核對通過後會刪除 `管理員用/SHA256SUMS`，若 `管理員用` 變空也會一併刪除。 |
@@ -694,7 +694,7 @@ openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
 bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
 ```
 
-   - 有給 `--guide` 時，每份說明會另外產生同名 PDF。轉檔在 Docker 容器裡執行(`radius/client/pdf/`)，所以這台電腦要能執行 `docker`。
+   - 有給 `--guide` 時，每份說明會另外產生同名 PDF。轉檔在 Docker 容器裡執行(`radius/client/pdf/`)，所以這台電腦要能執行 `docker`。PDF 裡指向其他說明的連結點得開(相對路徑，指到同名 PDF),文字後面也寫出要開啟的 PDF 檔名;說明裡的圖片會嵌進 PDF;每個章節不拆到兩頁(章節比一頁長時除外)。
    - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
    - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
    - `OUT` 裡有不屬於這次成品的檔案(例如舊的平放版、舊 SSID 的描述檔)時，什麼都不寫就停止，先把它們移走。
@@ -744,7 +744,7 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 | `Android/wifi-ca.pem` | Android | 手動安裝用 |
 | `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `Linux/wifi-ca.pem` | Linux | 手動設定用 |
-| `連線說明.md`、`<系統>/連線說明-<系統>.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和選系統，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
+| `README.md`、`<系統>/README*.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和連線，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
 | `管理員用/SHA256SUMS` | 管理員 | 列出全部檔案(相對於成品最上層)。發佈時用來核對。自己複製的話在最上層執行 `sha256sum -c 管理員用/SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。

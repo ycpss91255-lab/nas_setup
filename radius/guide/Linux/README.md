@@ -19,7 +19,7 @@ bash wifi-mac-linux.sh --lang zh
 ```
 3. 把畫面顯示的 `mac-<hostname>.txt` 交給管理者。
 
-[登記裝置](../連線說明.md#登記裝置)完成後再做下面的設定。
+[登記裝置](../README.md#登記裝置)完成後再做下面的設定。
 ## 一鍵設定
 1. 在這個資料夾開啟終端機。
 2. 不加 sudo 執行下面其中一個指令（英文或繁中）：
@@ -81,7 +81,7 @@ bash wifi-setup-linux.sh --lang zh
 | 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
 
 `anonymous` 是一開始在空中送出的外部身分。真正的帳號和密碼只在加密通道裡傳，不會明文出現；大家都填 `anonymous` 沒有問題。
-連線時如果跳出「是否信任這個憑證」或「繼續連線」，代表你連到的可能不是實驗室的 Wi-Fi（管理員會檢查附近有沒有假的 Wi-Fi）：
+連線時如果跳出「是否信任這個憑證」或「繼續連線」：
 1. 選「否」。
 2. 告訴實驗室管理員。
 ## 用指令設定
@@ -102,7 +102,7 @@ nmcli connection add type wifi con-name lab-wifi ssid 'YOUR_SSID' wifi-sec.key-m
 nmcli --ask connection up lab-wifi
 ```
 這是 WPA2-Enterprise AES 設定，網路未廣播也會連。
-連線時如果跳出「是否信任這個憑證」或「繼續連線」，代表你連到的可能不是實驗室的 Wi-Fi（管理員會檢查附近有沒有假的 Wi-Fi）：
+連線時如果跳出「是否信任這個憑證」或「繼續連線」：
 1. 選「否」。
 2. 告訴實驗室管理員。
 ## 連不上
