@@ -8,7 +8,7 @@ if [[ $# == 3 ]]; then
     target=$3
     parent=$(dirname "$target")
     [[ $target == /* && -d $parent ]] || exit 1
-    [[ $parent -ef $dir && ${target##*/} == expiry-items.conf ]] && exit 1
+    [[ $parent -ef $dir ]] && exit 1
     [[ ! -d $items && ! -L $target ]] || exit 1
     if [[ -e $target ]]; then
         [[ -f $target ]] || exit 1
