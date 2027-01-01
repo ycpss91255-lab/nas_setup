@@ -345,6 +345,7 @@ case "$cmd" in -h|--help|help) usage 0 ;; here|check|remove) ;; *) usage ;; esac
 [ $# -eq 0 ] || die "不認得的參數:$1(請看 --help)"
 [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
 if [ "$cmd" != check ]; then
+    ( umask 077; : >> /run/onboard-language.lock )
     exec 9>/run/onboard-language.lock
     flock -n 9 || die "另一個 language.sh 正在修改這台主機,稍後再跑"
 fi
