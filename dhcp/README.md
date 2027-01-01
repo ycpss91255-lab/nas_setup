@@ -14,6 +14,7 @@
 
 - [限制](#限制)
 - [事前準備(owner)](#事前準備owner)
+- [一鍵設定](#一鍵設定)
 - [切換](#切換)
 - [還原](#還原)
 - [改綁定](#改綁定)
@@ -54,6 +55,48 @@
 
 4. 選定切換時段。節點跑 k3s，避開 CI 工作。
 
+## 一鍵設定
+
+先完成[事前準備](#事前準備owner)。管理電腦要能以 SSH 金鑰非互動登入 NAS。複製 [deploy.conf.example](deploy.conf.example) 為私有的 `deploy.conf`，依現場填寫。與設定檔同目錄建立 `reserved.txt`，每行依序填名稱、MAC、IP，以空白分隔。
+
+```text
+node-01 02:00:00:00:00:01 192.0.2.10
+node-02 02:00:00:00:00:02 192.0.2.11
+```
+
+`RESERVED_FILE` 的相對路徑以設定檔所在目錄為準。名稱、MAC、IP 各自不可重複，保留 IP 須在同網段且在動態範圍外。`LEASE_SEC` 單位為秒。`DNS2` 可省略，`DOMAIN` 必填，範例使用 `example.com`。若要維持舊站點的空白 DNS 尾碼，請沿用下方網頁流程。
+
+1. 先執行唯讀預覽，核對網卡、網段與差異。
+
+   ```bash
+   bash dhcp/deploy.sh plan --nas nas.example.com --conf deploy.conf
+   ```
+
+2. 在切換時段關閉原路由器的 DHCP。預設 `ALLOW_OTHER_DHCP=no`。腳本嘗試在指定介面使用 `nmap` 的 `broadcast-dhcp-discover`。缺少工具或權限、沒收到可辨識的回應、收到其他伺服器回應，都需要人工確認。請先在同網段確認沒有其他 DHCP 發放位址，再把 `ALLOW_OTHER_DHCP` 設成 `yes` 放行。這個值也會放行已探測到其他伺服器的情況。只有要寫入時才需要放行，`check` 和沒有變更的重跑不受影響;但 `check` 探測到其他伺服器時不通過。
+3. 套用後檢查，再照[切換](#切換)步驟 4 驗證一台用戶端。
+
+   ```bash
+   bash dhcp/deploy.sh here --nas nas.example.com --conf deploy.conf --user owner
+   bash dhcp/deploy.sh check --nas nas.example.com --conf deploy.conf
+   ```
+
+   已啟用且設定相同時只驗證。設定不同時會列出差異，核對後在 `here` 加 `--replace` 才更新。**保留清單會整批取代**，請先確認私有清單完整。停用中的相同設定會重新啟用。
+4. 需要退回路由器時，先停用 NAS 的 DHCP，確認成功後再啟用原服務。重跑 `remove` 會保留停用狀態、介面設定和清單檔。
+
+   ```bash
+   bash dhcp/deploy.sh remove --nas nas.example.com --conf deploy.conf --user owner
+   ```
+
+在 NAS 直接跑時省略 `--nas`。寫入時提示輸入 NAS 網頁管理員帳密，要求兩步驟驗證就停止。非互動使用 `--user owner --password-file ./nas.pw -y`，密碼檔須為單行、權限 `600`。`-y` 只略過確認。結束碼 `0` 表示成功，`1` 表示失敗或檢查未過，`2` 表示參數或設定錯誤。
+
+寫入前會在執行腳本的主機將原始 `nm_dhcpd.conf` 備份至 `~/.local/state/nas-dhcp/`，權限 `600`。寫入失敗或讀回不符時，腳本透過 API 還原原設定與啟用狀態，首次建立失敗則撤銷該次建立。若還原無法確認，請依印出的備份路徑在網頁核對，避免兩台同時發放位址。
+
+| 操作 | 支援範圍與依據 |
+|---|---|
+| 腳本建立、修改與停用 | 2027-01-01 唯讀查閱 netmgr 的 `api.conf` 確認欄位和動作。經 NAS 本機的 `authLogin.cgi` 登入，使用 `POST /netmgr/api.fcgi/api/dhcpd/combo`，依 `issue_no` 查詢 `asd`。`dhcpd.action=PUT` 沿用 [閘道切換工具](../gateway/cutover.py) 的寫法。從零建立 `dhcpd.action=POST` 與整批 `reserved_ip` 、以 `enable_dhcpd.action=POST/DELETE` 啟用和停用，都**未在實機驗證**。 |
+| 腳本唯讀檢查 | 比對 `/etc/config/nm.conf` 與介面位址、`/etc/config/nm_dhcpd.conf` 和 `/etc/dhcp/dhcpd_<介面>.conf` 的範圍、遮罩、閘道、DNS、網域、租期及保留資料。保留格式見 [NAS DHCP helper](../network/nas-dhcp-helper-root.sh)。由 `/var/lib/dhcpd/<介面>.pid` 核實程序使用的設定檔。2027-01-01 對運作中的 NAS 唯讀執行 `check` 和 `plan`，全部通過。 |
+| 需在網頁操作 | 手動設定 NAS 固定 IP、虛擬交換器、WINS、TFTP 和開機檔，或使用需要兩步驟驗證的帳號。腳本僅管理範例檔列出的 DHCP 欄位，更新時沿用原有 WINS、TFTP 和開機檔。原路由器的 DHCP 需在路由器端切換。 |
+
 ## 切換
 
 1. **路由器:關閉實驗室網段的 DHCP**，緊接著做步驟 2。保留路由器原有的保留清單，只關伺服器，供還原使用。兩邊同時執行時，相同保留設定本身無害，但兩個動態位址池會衝突。
@@ -86,9 +129,7 @@
    |---|---|
    | `ps w \| grep [d]hcpd` | 除了 `docker0`、`lxcbr0`、`lxdbr0`，多出實驗室介面的 dhcpd |
    | `cat /etc/dhcp/dhcpd_<介面>.conf` | `option routers 192.0.2.1`、`option domain-name-servers 192.0.2.1`、租期 `86400`，每筆保留各有一個 host 區塊 |
-   | `getcfg <介面> reserved_ip -f /etc/config/nm_dhcpd.conf` | 與私有保留清單一致 |
-
-   `dhcpd_<介面>.conf` 檔名是**推測**，依已知的 `dhcpd_docker0.conf` 命名模式推得。
+   | 在 `/etc/config/nm_dhcpd.conf` 找出 `ifname` 符合的 `[interfaceN]`，核對 `reserved_ip` | 與私有保留清單一致 |
 4. **先驗證一台節點**(owner，需要 sudo)。用 `sudo nmcli connection up "<連線名稱>"` 重新連線以觸發續租;會短暫斷線，**不要同時操作所有 k3s server**。再執行 `nmcli -f DHCP4 dev show <介面>`:
 
    | 欄位 | 預期值 |
