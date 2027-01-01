@@ -212,11 +212,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: bash test/in-docker.sh radius/client/build-kit.sh --ssid LabWiFi --ca radius/client/test/fixtures/test-ca.pem --out kit
+      - env:
+          IN_DOCKER_MOUNT: ${{ runner.temp }}
+        run: bash test/in-docker.sh radius/client/build-kit.sh --ssid LabWiFi --ca radius/client/test/fixtures/test-ca.pem --out "$RUNNER_TEMP/kit"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: radius-windows-kit
-          path: kit/Windows
+          path: ${{ runner.temp }}/kit/Windows
           if-no-files-found: error
           retention-days: 1
 

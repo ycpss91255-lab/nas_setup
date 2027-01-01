@@ -14,7 +14,9 @@ if [[ "$(docker info -f '{{.SecurityOptions}}')" == *name=rootless* ]]; then U=0
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
 mkdir "$WORKDIR/home" "$WORKDIR/tmp"
+MOUNT=()
+[ -z "${IN_DOCKER_MOUNT:-}" ] || MOUNT=(-v "$IN_DOCKER_MOUNT:$IN_DOCKER_MOUNT")
 docker build -q -t "$IMAGE" --build-arg "UID=$U" --build-arg "GID=$G" test/in-docker >/dev/null
 docker run --rm --init --user "$U:$G" --group-add "$(stat -c %g "$SOCK")" \
-    -v "$SOCK:/var/run/docker.sock" -v /etc/localtime:/etc/localtime:ro -v "$PWD:$PWD" -v "$WORKDIR:$WORKDIR" -w "$PWD" \
-    -e "HOME=$WORKDIR/home" -e "TMPDIR=$WORKDIR/tmp" "$IMAGE" bash "$@"
+    -v "$SOCK:/var/run/docker.sock" -v /etc/localtime:/etc/localtime:ro -v "$PWD:$PWD" -v "$WORKDIR:$WORKDIR" "${MOUNT[@]}" -w "$PWD" \
+    -e TINI_KILL_PROCESS_GROUP=1 -e "HOME=$WORKDIR/home" -e "TMPDIR=$WORKDIR/tmp" "$IMAGE" bash "$@"

@@ -350,6 +350,8 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 `monitor/test/zabbix-alert.sh`(要 docker):起一套暫時的 Zabbix(含 `agent`)、CoreDNS、TCP Syslog 接收容器,跑 `zabbix-alert.py` 後確認 item / trigger / 相依 / media / action 都建好、item 真的有值、重跑結果不變(含相依、tag、macro)、答案錯誤與 DNS 停掉時 trigger 觸發、接收端收到一行 daemon.err(欄位正確)、未恢復前不重送、恢復時收到帶發生時間的 RECOVERY、恢復後再發生照送、UDP 與 TCP 合併只送一則，跑完刪除容器與資料。另外測：沒有 tag 的同名主機拒絕接管、別的範本與 macro 保留、Admin 被鎖住時 `zabbix-setup` 重試成功、密碼檔 / 設定檔是資料夾、非 IPv4 的 `LAB_DNS_EXPECT`、`SYSLOG_HOST` 是本機位址、程式與文件沒有 SMTP 帳密、CA 與伺服器憑證各自的到期門檻、SAN 不符、換成別的 CA 簽發、TLS 伺服器停掉時的告警、`agent` 拒絕 `agent.ping`。
 
+CI 用 `bash test/in-docker.sh monitor/test/zabbix-alert.sh` 放在乾淨的容器裡跑。要同時跑多份時直接執行，並指定名稱與資料夾：
+
 ```bash
 PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.sh
 ```

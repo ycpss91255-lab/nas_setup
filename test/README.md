@@ -30,7 +30,7 @@ bash test/in-docker.sh log-forwarder/test/deploy-test.sh
 bash test/in-docker.sh monitor/test/zabbix-alert.sh
 ```
 
-這個容器連得到電腦的 docker(才能起服務容器),repo 以相同路徑可寫掛載。
+這個容器連得到電腦的 docker(才能起服務容器),repo 以相同路徑可寫掛載，時區沿用電腦的設定。要把產物寫到 repo 外時，用 `IN_DOCKER_MOUNT=<資料夾>` 多掛一個資料夾。
 
 ## 不在 docker 裡跑的部分
 

@@ -119,9 +119,9 @@ run_diff() {
 
 @test "Linux 的測試腳本都在容器裡執行，不直接在 runner 上跑" {
     local direct
-    direct="$(sed -n 's/^ *\(- \)\{0,1\}run: bash \([^ ]*\).*/\2/p' "$workflow" | sort -u)"
+    direct="$(grep -vE '^ *flag ' "$workflow" | grep -oE '(test/in-docker\.sh +)?[A-Za-z0-9_./-]+\.sh\b' | grep -vE '^test/in-docker\.sh ' | sort -u)"
     echo "$direct"
-    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh test/in-docker.sh test/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
+    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh test/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
 }
 
 @test "in-docker.sh:沒給腳本或腳本不存在時失敗" {
