@@ -247,7 +247,7 @@ bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號>
 bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 ```
 
-預檢以 `add-host.sh remove --dry-run` 的 `IP:` 為準。`getent`、狀態檔和 `--ip` 有值時必須一致。若沒有 `IP:`，還會查 NAS 的 `DNS_HOSTS` 與 `DHCPD_CONF`，確認 IP 沒有配給其他名稱或仍被 DHCP 保留。若狀態檔的 IP 不符，先確認舊紀錄已不適用，再刪除提示中的檔案。`NAS_SSH` 含 `@`、NFS 網段仍允許該 IP，或任一資料夾的允許名單只剩這台時，預檢都會停止。
+預檢以 `add-host.sh remove --dry-run` 的 `IP:` 為準。`getent`、狀態檔和 `--ip` 有值時必須一致。每次都會查 NAS 的 `DNS_HOSTS` 與 `DHCPD_CONF`，確認這個 IP 沒有配給其他名稱，修改 NAS 前會再核對一次。若狀態檔的 IP 不符，先確認舊紀錄已不適用，再刪除提示中的檔案。`NAS_SSH` 含 `@`、NFS 網段仍允許該 IP，或任一資料夾的允許名單只剩這台時，預檢都會停止。
 
 SSH 沿用名稱對應的金鑰設定，固定連到核對過的 IP。在線預檢放行登入畫面和 linger 留下的使用者管理程序、桌面背景服務與 Docker 服務，自訂的使用者服務會擋。其他使用者的工作階段、背景工作與執行中的工作容器會擋下移除。root 的非 moby shim，以及 Docker socket 消失後仍在執行的 moby shim 也會擋。移除前另查本機管理帳號與系統 Docker 容器，只允許兩個監控 exporter。若處理 ACL 後 Docker socket 權限不符 `root:docker 660`，`install-docker-access.sh` 會停止。
 

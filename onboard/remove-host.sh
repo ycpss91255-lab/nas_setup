@@ -547,6 +547,26 @@ if [[ -n $shares ]]; then
 fi
 "${network[@]}" --yes </dev/null || die "add-host.sh 失敗"
 if [[ $network_status == 要做 ]]; then network_status=完成; fi
+for f in "${guide_files[@]}"; do
+    backup="$f.bak-remove-host-$(date +%Y%m%d-%H%M%S-%N)"
+    (umask 077; set -C; cat -- "$f" > "$backup") || die "備份 $f 失敗"
+    TEMP="$(mktemp "$f.XXXXXX")"
+    python3 - "$NAME" "$backup" "$TEMP" <<'PY' || die "更新 $f 失敗"
+import sys
+
+name, source, dest = sys.argv[1:]
+with open(source, 'rb') as src, open(dest, 'wb') as dst:
+    for line in src:
+        if line.split(None, 1)[:1] != [name.encode()]:
+            dst.write(line)
+PY
+    chmod --reference="$f" "$TEMP"
+    mv -fT -- "$TEMP" "$f" || die "寫入 $f 失敗"
+    TEMP=""
+    echo "已備份 $backup"
+    guide_status=完成
+done
+
 known="$HOME/.ssh/known_hosts"
 if [[ -f $known && $host_status != 完成* ]]; then
     echo "主機端尚未完成，保留 $known 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
@@ -608,26 +628,6 @@ PY
     fi
     TEMP=""
 fi
-
-for f in "${guide_files[@]}"; do
-    backup="$f.bak-remove-host-$(date +%Y%m%d-%H%M%S-%N)"
-    (umask 077; set -C; cat -- "$f" > "$backup") || die "備份 $f 失敗"
-    TEMP="$(mktemp "$f.XXXXXX")"
-    python3 - "$NAME" "$backup" "$TEMP" <<'PY' || die "更新 $f 失敗"
-import sys
-
-name, source, dest = sys.argv[1:]
-with open(source, 'rb') as src, open(dest, 'wb') as dst:
-    for line in src:
-        if line.split(None, 1)[:1] != [name.encode()]:
-            dst.write(line)
-PY
-    chmod --reference="$f" "$TEMP"
-    mv -fT -- "$TEMP" "$f" || die "寫入 $f 失敗"
-    TEMP=""
-    echo "已備份 $backup"
-    guide_status=完成
-done
 
 if [[ $host_status == 完成* ]]; then
     rm -f -- "$STATE" || die "無法刪除狀態檔 $STATE"
