@@ -112,6 +112,7 @@ change() {
         fi
         if ! systemctl restart rsyslog; then
             restore_file "$file" "$prev"
+            systemctl restart rsyslog || log "還原後仍無法啟動 rsyslog，請手動檢查"
             die "無法重啟 rsyslog"
         fi
     fi
