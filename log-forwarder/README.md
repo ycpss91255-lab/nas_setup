@@ -203,7 +203,7 @@ bash log-forwarder/test/deploy-test.sh
 - Zabbix server 自己的紀錄沒有等級標記(格式是 `PID:日期:時間 訊息`),一律是 Info,**不會寄信**,例如連不上資料庫。Zabbix 掛掉要靠別的方式發現，這裡只負責集中紀錄;postgres 的 `ERROR:`、`FATAL:`、網頁的 `[error]` 也只保存不寄信。
 - 送出的格式是 RFC 3164,時間只到秒、沒有年份(見[時間與格式](#時間與格式))。
 - 尚未在 NAS 上確認：紀錄檔是 `<容器 ID>/<容器 ID>-json.log`(docker 的標準位置，管理員帳號沒有權限列出該目錄);部署後檢視器看得到容器紀錄即確認。
-- 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
+- 一則紀錄連同標頭和換行最多 2048 bytes，超過的部分會被截掉，要看全文就到容器本身的紀錄。NAS 的 Syslog 伺服器一則只收 2048 bytes：送更長的會被切成沒有主機名稱的碎片，剩下只有換行時還會寄出內容空白的告警信。docker 把超過 16 KB 的一行拆開時會先合回來。
 - 暫存滿 500 MB 後，最舊的暫存會被丟掉，**不會另外通知**。轉送容器本身是否在執行，應由 Zabbix 監控(容器停止的觸發條件)。
 - 容器改名後，要等轉送容器重啟才會用新名稱(容器 ID 不變時名稱有快取)。
 - 映像檔檢查假設 NAS 的 docker 不是用 containerd 映像檔儲存(那種模式下 Image ID 是 manifest 的 digest,和 `images.lock` 不同，檢查會失敗)。現在的 Container Station 已確認不是;詳見 [tools/README.md](../tools/README.md)。
