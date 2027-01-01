@@ -471,6 +471,21 @@ EOF
     grep -Fx "down_since=$start" "$state"
 }
 
+@test "Syslog 計時子程序不繼承 EXIT trap，主程序結束時清除鎖" {
+    listen stall
+    use_syslog "$port"
+    sleep() {
+        trap -p EXIT > "$S/timer-trap"
+        command sleep "$@"
+    }
+    export -f sleep
+    run run_at 0
+    [ -f "$S/timer-trap" ]
+    [ ! -s "$S/timer-trap" ]
+    [ "$status" -eq 0 ]
+    [ ! -e "$S/install/state/lock" ]
+}
+
 @test "Syslog 連線卡住時，幾秒內改用本機 logger,不拖慢檢查" {
     listen stall
     use_syslog "$port"
