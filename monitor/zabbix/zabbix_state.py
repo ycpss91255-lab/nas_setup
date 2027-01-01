@@ -85,6 +85,14 @@ def original(obj, row, params):
                 message.pop("message", None)
             if operation["operationtype"] == "11":
                 message.pop("mediatypeid", None)
+                operation.pop("opmessage_grp", None)
+                operation.pop("opmessage_usr", None)
+            for condition in operation.get("opconditions", []):
+                condition.pop("opconditionid", None)
+                condition.pop("operationid", None)
+        for operation in row.get("recovery_operations", []):
+            for field in ("evaltype", "esc_period", "esc_step_from", "esc_step_to", "opconditions"):
+                operation.pop(field, None)
         if row["filter"]["evaltype"] != "3":
             row["filter"].pop("formula", None)
             for condition in row["filter"]["conditions"]:
