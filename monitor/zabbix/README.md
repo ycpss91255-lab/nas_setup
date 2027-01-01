@@ -293,7 +293,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 - `zabbix-alert` 在 `Lab DNS` 建立不寄信的 `Lab DNS: recent query failure`，`Host down` 依賴它。DNS 有一次 UDP 查詢失敗就成立，最後一次失敗後約 `LAB_DNS_INTERVAL` + 3 分鐘解除，讓每台主機先用正常的 DNS 重新檢查。DNS 正常時，偵測時間不變。
 - 這段期間真的下線的主機，解除後才寄下線信，信上的時間是依寄信時間往前推，會比實際晚；已恢復的主機也可能晚幾分鐘才寄恢復信。
-- 單次查詢失敗也會讓下線信最多晚約 4 分鐘。DNS 如果一直時好時壞(每 4 分鐘至少失敗一次，但沒有連續 3 次)，下線信會一直被擋住，也不會有 DNS 的信。
+- 單次查詢失敗也會讓下線信最多晚約 6 分鐘。DNS 如果一直時好時壞(每 4 分鐘至少失敗一次，但沒有連續 3 次)，下線信會一直被擋住，也不會有 DNS 的信。
 - `LAB_DNS_INTERVAL` 不要超過 1 分鐘，否則主機可能比 DNS 先被判定下線。
 - 沒有設定 DNS 檢查，或 `zabbix-agent` 停掉時，沒有這層保護。
 - 第一次安裝時，`zabbix-alert` 若印出 `no host down trigger`，等 `zabbix-setup` 完成後再執行一次 `zabbix-alert`。
