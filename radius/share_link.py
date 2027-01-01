@@ -53,6 +53,7 @@ class ShareLinks:
 
     def login(self, user, password):
         self.sid = None
+        self.is_admin = None
         error = "登入 NAS 失敗({}),不重試".format(user)
         if not password:
             raise ShareLinkError(error)
@@ -74,9 +75,13 @@ class ShareLinks:
         if not re.fullmatch("[A-Za-z0-9]+", sid):
             raise ShareLinkError("登入 NAS 回傳的 SID 無效")
         self.sid = sid
+        self.is_admin = xml_field(xml, "isAdmin")
 
     def _request(self, func, data):
         url = base + "/filemanager/utilRequest.cgi?func={}&sid={}".format(func, self.sid)
+        return self._curl(url, data)
+
+    def _curl(self, url, data):
         lines = []
         for option, value in [("url", url), *data]:
             if "\n" in value or "\r" in value:
