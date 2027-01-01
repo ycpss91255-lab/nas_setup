@@ -157,7 +157,9 @@ prepare_input() {
         copy_input "$ALERT_ENV_FILE" alert.env
         copy_input "$LDAP_CA_FILE" ldap-ca.pem
         copy_input "$LDAP_BIND_PW_FILE" secrets/ldap_bind_password
-        if [ -n "$ADMIN_PW_FILE" ]; then copy_input "$ADMIN_PW_FILE" secrets/admin_password; fi
+    fi
+    if [ ! -f "$INPUT/secrets/admin_password" ] && [ -n "$ADMIN_PW_FILE" ]; then
+        copy_input "$ADMIN_PW_FILE" secrets/admin_password
     fi
 }
 
@@ -250,17 +252,14 @@ valid_ca() {
 }
 
 plan_password() {
-    local name="secrets/$1" src="$INPUT/secrets/$1" contents
+    local name="secrets/$1" src="$INPUT/secrets/$1"
     nas_safe_file "$DIR/$name"
     if [ -f "$DIR/$name" ]; then
         if [ -f "$src" ] && ! cmp -s "$src" "$DIR/$name"; then echo "$name 內容不同，保留 NAS 上的密碼"; fi
         src="$DIR/$name"
         password_ok "$src" "$1" || nas_error "NAS 上的 $name 密碼不合規" 2
     elif [ ! -f "$src" ]; then
-        if [ "$1" = db_password ] && [ -d "$DATA/postgres" ]; then
-            contents="$(ls -A "$DATA/postgres")" && [ -z "$contents" ] ||
-                nas_error "postgres 已有資料或無法讀取，請從備份提供 db_password"
-        fi
+        [ "$HAS_DATA" = 0 ] || nas_error "postgres 已有資料或無法讀取，請提供原本的 $1"
         echo "產生 $name"
         src="$WORK/$1"
         openssl rand -hex 32 > "$src"
@@ -279,7 +278,7 @@ desired_status() {
 
 inspect_services() {
     local service id ref state
-    WAS_RUNNING=0 OLD_ID="" OLD_REF="" UPGRADE=0 NEED_UP=0
+    WAS_RUNNING=0 OLD_ID="" OLD_REF="" UPGRADE=0 NEED_UP=0 BOOTSTRAP=0
     : > "$WORK/recovery"
     for service in $SERVICES; do
         id="$(nas_inspect "zabbix-$service" '{{.Image}}' || true)"
@@ -301,19 +300,38 @@ inspect_services() {
             echo "保留 zabbix-$service"
         fi
     done
+    if [ -f "$PENDING" ]; then
+        if grep -q '^bootstrap$' "$OLD/recovery"; then BOOTSTRAP=1; fi
+        if grep -q '^dump ' "$OLD/recovery"; then
+            UPGRADE=1
+        elif [ "$UPGRADE" = 1 ] && [ "$BOOTSTRAP" = 0 ]; then
+            nas_error "請先用上次的映像檔完成中斷的部署再升級"
+        fi
+    elif [ "$HAS_DATA" = 1 ] && { [ -z "$OLD_ID" ] || ! grep -q '^server ' "$WORK/recovery"; }; then
+        echo bootstrap >> "$WORK/recovery"
+        BOOTSTRAP=1
+        WAS_RUNNING=0
+    fi
+    if [ "$BOOTSTRAP" = 1 ]; then UPGRADE=1; fi
 }
 
 preflight() {
-    local name parent="${DIR%/*}"
+    local name contents parent="${DIR%/*}"
     safe_dir "$parent"
     if [ ! -d "$parent" ]; then parent="${parent%/*}"; fi
     nas_plan_dir 755 "$parent"
     safe_dir "$OLD"
     if [ -f "$PENDING" ]; then
+        nas_safe_file "$OLD/started"
+        if [ -f "$OLD/started" ]; then nas_mode "$OLD/started" 600 || nas_error "啟動記錄權限錯誤"; fi
         [ -O "$OLD" ] && nas_mode "$OLD" 700 && [ -f "$OLD/recovery" ] && nas_mode "$OLD/recovery" 600 ||
             nas_error "上次部署的快照不完整，請檢查 $OLD"
     fi
     directories plan
+    HAS_DATA=0
+    if [ -d "$DATA/postgres" ]; then
+        contents="$(ls -A "$DATA/postgres")" && [ -z "$contents" ] || HAS_DATA=1
+    fi
     safe_dir "$DATA/dump"
     for name in $PROGRAMS; do
         nas_plan_file program "$MODULE/$name" "$name" "$(file_mode "$name")"
@@ -332,15 +350,16 @@ preflight() {
     elif [ "$CHANGED" = 1 ]; then
         echo "重跑 setup、alert"
     fi
-    if [ "$UPGRADE" = 1 ]; then
+    if [ "$UPGRADE" = 1 ] && [ -f "$PENDING" ] && [ -f "$OLD/started" ]; then
+        grep -q '^dump ' "$OLD/recovery" || nas_error "缺少更新前的資料庫備份記錄"
+        echo "沿用新版啟動前的資料庫備份"
+    elif [ "$UPGRADE" = 1 ]; then
         echo "更新前備份資料庫到 $DATA/dump"
-        if [ "$ACTION" = here ]; then
-            if [ -f "$PENDING" ]; then
-                grep -q '^dump ' "$OLD/recovery" || nas_error "請先用上次的映像檔完成中斷的部署再升級"
-            else
-                desired_status db || nas_error "請先啟動舊版資料庫再升級"
-                check_space
-            fi
+        if [ "$BOOTSTRAP" = 1 ]; then
+            echo "先單獨啟動 db"
+        elif [ "$ACTION" = here ]; then
+            desired_status db || nas_error "請先啟動舊版資料庫再升級"
+            check_space
         fi
     fi
 }
@@ -355,15 +374,18 @@ check_space() {
 
 dump_database() {
     local tmp
-    directory "$DATA/dump" 700 install
-    tmp="$(mktemp "$DATA/dump/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
-    nas_chmod "$tmp" 600
-    if ! "$DOCKER" exec zabbix-db pg_dump -U zabbix -Fc zabbix > "$tmp"; then
+    directory "$DATA/dump" 700 install || return 1
+    tmp="$(mktemp "$DATA/dump/$(date +%Y%m%d-%H%M%S)${1:-}-XXXXXX")" || return 1
+    if ! nas_chmod "$tmp" 600 || ! "$DOCKER" exec zabbix-db pg_dump -U zabbix -Fc zabbix > "$tmp" || [ ! -s "$tmp" ]; then
         rm -f "$tmp"
-        nas_error "資料庫備份失敗"
+        return 1
     fi
-    mv "$tmp" "$tmp.dump"
-    printf 'dump %s\n' "${tmp##*/}.dump" >> "$WORK/recovery"
+    mv "$tmp" "$tmp.dump" || return 1
+    echo "資料庫已備份到 $tmp.dump" >&2 || true
+    if [ -n "${1:-}" ]; then return 0; fi
+    if [ -f "$PENDING" ]; then awk '$1!="dump"' "$OLD/recovery" > "$WORK/recovery" || return 1; fi
+    printf 'dump %s\n' "${tmp##*/}.dump" >> "$WORK/recovery" || return 1
+    if [ -f "$PENDING" ]; then nas_atomic "$WORK/recovery" "$OLD/recovery" 600; fi
 }
 
 file_ok() { [ -f "$DIR/$1" ] && nas_mode "$DIR/$1" "$(file_mode "$1")"; }
@@ -473,14 +495,20 @@ start_services() {
     for service in $DAEMONS; do stable "$service" || return 1; done
 }
 
-restore_database() {
-    local dump="$DATA/dump/$1" i temp="restore_$$" previous="previous_$$"
-    [[ "$1" =~ ^[a-zA-Z0-9-]+\.dump$ ]] && [ -s "$dump" ] && nas_mode "$dump" 600 || return 1
-    up 0 db && stable db || return 1
+wait_db() {
+    local i
+    stable db || return 1
     for ((i=0; i<60; i++)); do
-        if "$DOCKER" exec zabbix-db pg_isready -U zabbix -q; then break; fi
+        if "$DOCKER" exec zabbix-db pg_isready -U zabbix -q; then return 0; fi
         sleep 1
     done
+    return 1
+}
+
+restore_database() {
+    local dump="$DATA/dump/$1" temp="restore_$$" previous="previous_$$"
+    [[ "$1" =~ ^[a-zA-Z0-9-]+\.dump$ ]] && [ -s "$dump" ] && nas_mode "$dump" 600 || return 1
+    up 0 db && wait_db || return 1
     "$DOCKER" exec zabbix-db createdb -U zabbix -T template0 "$temp" || return 1
     if ! "$DOCKER" exec -i zabbix-db pg_restore -U zabbix -d "$temp" --exit-on-error < "$dump" 2> "$WORK/restore.log"; then
         echo "無法從 $dump 還原資料庫，原資料庫未切換" >&2 || true
@@ -499,9 +527,8 @@ restore_database() {
 
 restore_images() {
     local service id ref
-    DUMP=""
     while read -r service id ref; do
-        if [ "$service" = dump ]; then DUMP="$id"; continue; fi
+        [ "$service" = dump ] && continue
         [[ " $SERVICES " == *" $service "* ]] && is_sha256 "$id" && is_ref "$ref" || return 1
         [ "$ref" = "$(image_ref "$service" "$DIR/compose.yaml")" ] || return 1
         if [ "$("$DOCKER" image inspect -f '{{.Id}}' "$ref" 2>/dev/null)" != "$id" ]; then
@@ -511,17 +538,31 @@ restore_images() {
 }
 
 rollback() {
-    local service id ref
+    local service id ref dump=""
+    if [ -f "$OLD/started" ] && [ "$UPGRADE" = 1 ]; then
+        dump="$(awk '$1=="dump" {print $2}' "$OLD/recovery")" && [ -n "$dump" ] || return 1
+        nas_compose stop server web agent provision setup alert || return 1
+        if ! { desired_status db || up 0 db; } || ! wait_db || ! dump_database -before-restore; then
+            echo "還原前備份失敗，不切換或刪除資料庫，保留 $PENDING" >&2
+            return 1
+        fi
+    fi
     if [ "$WAS_RUNNING" = 0 ]; then
         echo "啟動失敗，保留 $DIR 和 $DATA" >&2 || true
-        if [ "$STARTED" = 1 ]; then nas_compose down || return 1; fi
+        if [ -n "$dump" ]; then restore_database "$dump" || return 1; fi
+        if [ -f "$OLD/started" ] || [ "$BOOTSTRAP" = 1 ]; then nas_compose down || return 1; fi
+        if [ "$BOOTSTRAP" = 1 ] || [ -n "$dump" ]; then
+            if [ -f "$OLD/compose.yaml" ]; then nas_restore || return 1; fi
+            nas_finish || return 1
+            echo "用原本版本的 repo 重跑即可" >&2
+        fi
         return 0
     fi
     echo "部署失敗，還原檔案與原服務" >&2 || true
-    if [ "$STARTED" = 1 ] && { [ "$FULL" = 1 ] || [ "$UPGRADE" = 1 ]; }; then nas_compose stop || return 1; fi
+    if [ -f "$OLD/started" ] && { [ "$FULL" = 1 ] || [ "$UPGRADE" = 1 ]; }; then nas_compose stop || return 1; fi
     nas_restore && restore_images || return 1
-    if [ -n "$DUMP" ] && [ "$STARTED" = 1 ]; then
-        restore_database "$DUMP" || return 1
+    if [ -n "$dump" ]; then
+        restore_database "$dump" || return 1
         FULL=0 NEED_UP=1
     fi
     CHANGED=1
@@ -574,7 +615,7 @@ if [ "$ACTION" = remove ] && [ "$YES" = 0 ]; then
     case "$answer" in y|Y|yes) ;; *) exit 1 ;; esac
 fi
 [ -z "$CONF" ] || read_conf
-TRIAL="" STARTED=0 TRANSACTION=0 DEPLOY_LOCK=""
+TRIAL="" TRANSACTION=0 DEPLOY_LOCK=""
 WORK="$(mktemp -d)"
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -619,7 +660,9 @@ if [ "$CHANGED" = 0 ] && [ "$NEED_UP" = 0 ]; then
 fi
 if [ "$WAS_RUNNING" = 1 ] && [ ! -f "$PENDING" ]; then
     if grep -E '^(access|nodes.yml|alert.env|zabbix-setup.py|zabbix-alert.py) ' "$WORK/changes" >/dev/null; then validate_inputs; fi
-    if [ "$UPGRADE" = 1 ]; then dump_database; fi
+fi
+if [ "$UPGRADE" = 1 ] && [ "$BOOTSTRAP" = 0 ] && { [ ! -f "$PENDING" ] || [ ! -f "$OLD/started" ]; }; then
+    dump_database || nas_error "資料庫備份失敗"
 fi
 directory "$DIR" 755 install
 directories install
@@ -627,7 +670,17 @@ nas_install || nas_error "安裝檔案或建立快照失敗"
 for file in $PROGRAMS compose.site.yaml $SITES secrets/db_password secrets/admin_password secrets/ldap_bind_password; do
     file_ok "$file" || nas_error "$file 掛載來源或權限錯誤"
 done
-STARTED=1
+if [ ! -f "$OLD/started" ]; then
+    if [ "$BOOTSTRAP" = 1 ]; then
+        if grep -Eq '^(server|web|agent|provision|setup|alert) ' "$OLD/recovery"; then
+            nas_compose stop server web agent provision setup alert || exit 1
+        fi
+        up 0 db && wait_db || nas_error "無法單獨啟動資料庫"
+        check_space
+        dump_database || nas_error "資料庫備份失敗"
+    fi
+    nas_atomic /dev/null "$OLD/started" 600 || nas_error "無法記錄新版啟動狀態"
+fi
 start_services || nas_error "zabbix 啟動失敗"
 for service in $SERVICES; do
     [ "$(nas_inspect "zabbix-$service" '{{.Image}}')" = "$(image_id "$service")" ] || nas_error "$service Image ID 不符"

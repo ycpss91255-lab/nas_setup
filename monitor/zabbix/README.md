@@ -103,11 +103,13 @@ bash monitor/zabbix/deploy.sh check --nas nas@192.0.2.2 --conf monitor/zabbix/de
 
 **還原與移除**
 
-更新執行中的 db 或 server 映像檔前，會在 `/share/monitor-data/zabbix/dump` 留下 PostgreSQL 自訂格式備份。請預留至少兩倍資料庫大小的空間。更新失敗時會停掉新版、放回舊檔，將備份還原到另一個資料庫，成功後才切換並啟動舊版。首次部署失敗會停止本次服務並保留檔案。
+更新 db 或 server 映像檔前，腳本會在 `/share/monitor-data/zabbix/dump` 留下 PostgreSQL 自訂格式備份（目錄 700、檔案 600）。請預留至少兩倍資料庫大小的空間。更新失敗時會停掉新版、放回舊檔，將備份還原到另一個資料庫，成功後才切換並啟動舊版。首次部署失敗會停止本次服務並保留檔案。
 
-中斷後先等 NAS 端結束，再用原指令重跑 `here`。有 `.deploy-pending` 時會沿用 `.deploy-old` 快照並重建容器。還原失敗時請保留兩者和資料庫備份。
+移除後重新部署，或已有資料但缺少 db 或 server 容器時，腳本會先單獨啟動 db，備份完成才啟動其他服務。若部署失敗且資料庫已還原，腳本會移除容器並保留備份，用原本版本的 repo 重跑即可。
 
-從備份取回站點檔與密碼時，用 `--from` 指向含 `secrets/` 的資料夾，仍用 `--conf` 提供 LDAP 和 DNS 設定。腳本會重設目的地權限。PostgreSQL 資料需另行還原到 `/share/monitor-data/zabbix/postgres`，已有資料時必須保有原本的 `secrets/db_password`。
+中斷後先等 NAS 端結束，再用原指令重跑 `here`。有 `.deploy-pending` 時會沿用 `.deploy-old` 快照並重建容器。若尚未寫入 `.deploy-old/started`，會重新備份，保留中斷期間的寫入。寫入後則沿用新版啟動前的備份。切換回舊資料庫前會把目前資料庫另存為檔名含 `before-restore` 的備份並印出路徑。這份備份失敗時會保留目前資料庫和中斷標記。還原失敗時請保留快照、標記和資料庫備份。
+
+從備份取回站點檔與密碼時，用 `--from` 指向含 `secrets/` 的資料夾，仍用 `--conf` 提供 LDAP 和 DNS 設定。腳本會重設目的地權限。PostgreSQL 資料需另行還原到 `/share/monitor-data/zabbix/postgres`。該目錄非空或無法讀取時，NAS 或備份必須有原本的 `secrets/db_password` 和 `secrets/admin_password`。缺少後者也可用 `ADMIN_PW_FILE` 提供原密碼，否則部署會停止。
 
 ```bash
 bash monitor/zabbix/deploy.sh here --nas nas@192.0.2.2 --conf monitor/zabbix/deploy.conf --from ./backup/monitor/zabbix --replace
