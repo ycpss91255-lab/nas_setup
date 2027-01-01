@@ -1,6 +1,6 @@
 ﻿[CmdletBinding(PositionalBinding=$false)]
 param(
-    [Parameter(Position=0)][string]$Action,
+    [Parameter(Position=0)][string]$Action = 'setup',
     [string]$User,
     [string]$Guide = "$PSScriptRoot/README.md",
     [string]$Key,
@@ -11,17 +11,15 @@ param(
 )
 
 $LabLang = if ((Get-UICulture).Name -like 'zh*') { 'zh' } else { 'en' }
-$words = @(@($Action) + @($Rest) | Where-Object { $_ })
-$Action = 'setup'
-if ($words.Count -and $words[0] -ne '--lang') {
-    $Action = $words[0]
-    $words = @($words | Select-Object -Skip 1)
+if ($Action -eq '--lang') {
+    $Rest = @($Action) + @($Rest)
+    $Action = 'setup'
 }
-if ($words.Count) {
-    if ($words.Count -ne 2 -or $words[0] -ne '--lang' -or $words[1] -notin 'en','zh') {
+if ($Rest) {
+    if ($Rest.Count -ne 2 -or $Rest[0] -ne '--lang' -or $Rest[1] -notin 'en','zh') {
         throw 'Usage: user-ssh-key.ps1 [setup|remove] [-User NAME] [-Guide FILE] [-Key PATH | -New PATH] [-Yes] [--lang en|zh]'
     }
-    $LabLang = $words[1]
+    $LabLang = $Rest[1]
 }
 function Get-LabText([string]$En, [string]$Zh) { if ($LabLang -eq 'zh') { $Zh } else { $En } }
 
