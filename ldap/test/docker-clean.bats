@@ -50,7 +50,8 @@ case "\$1 \$2" in
     "system df") [[ "\$*" != *--format* ]] && echo "TYPE TOTAL" || cat $T/df ;;
     "image ls") cat $T/images ;;
     "ps -aq") echo c1 ;;
-    "inspect "*) echo sha256:used ;;
+    "inspect "*) [ ! -e $T/gone ] || exit 1; echo sha256:used ;;
+    "image rm") [ ! -e $T/rmfail ] || exit 1 ;;
     "image inspect") [ "\${@: -1}" != sha256:renamed ] || echo keep:1 ;;
     "builder prune") [ ! -e $T/prunefail ] || exit 1 ;;
 esac
@@ -173,18 +174,21 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
     [[ "$output" == *"會用到:/home/dcu1/.local/bin/docker-clean"* ]]
     echo '# old' >> "$CLEAN"
     as dcu1 docker-clean status
-    [[ "$output" == *兩份的版本不同* ]]
+    [[ "$output" == *兩份的版本不同*"$CLEAN install"* ]]
+    as dcu1 "$CLEAN" install
+    as dcu1 docker-clean status
+    [[ "$output" == *兩份相同* ]]
 }
 
 @test "docker-clean:同名的別的檔案不覆蓋也不移除" {
     homes
-    printf '#!/bin/sh\n' > "$CLEAN"
+    printf '#!/bin/sh\n# 用法:docker-clean\n' > "$CLEAN"
     for a in install remove; do
         run bash "$C" "$a"
         [ "$status" -ne 0 ]
         [[ "$output" == *"$CLEAN"* ]]
     done
-    [ "$(cat "$CLEAN")" = '#!/bin/sh' ]
+    [ "$(sed 1q "$CLEAN")" = '#!/bin/sh' ]
     rm "$CLEAN"; ln -s "$C" "$CLEAN"
     run bash "$C" install
     [ "$status" -ne 0 ]
@@ -216,4 +220,39 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
     [[ "$output" == *沒有*docker-clean.sh* ]]
     [ ! -e "$CLEAN" ]
     [ -e "$UNIT" ]
+}
+
+@test "docker-clean:系統那份的擁有者或權限不對時，重新安裝會改回來，check 會列 NG" {
+    s here
+    chown dcu1 "$CLEAN"; chmod 777 "$CLEAN"
+    run s check
+    grep -q "NG .*$CLEAN" <<< "$output"
+    bash "$C" install
+    [ "$(stat -c '%U %a' "$CLEAN")" = 'root 755' ]
+}
+
+@test "docker-clean:讀不到容器清單時停止不刪；映像刪不掉時說明" {
+    clean_setup
+    : > "$T/gone"
+    clean_as dcu1 y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *沒有清理*再試一次* ]]
+    ! grep -qE 'prune| rm ' "$T/docker-calls" || false
+    rm "$T/gone"; : > "$T/rmfail"
+    clean_as dcu1 y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *刪除了\ 0\ 個*1\ 個沒有刪掉* ]]
+}
+
+@test "docker-clean:remote 會一起複製 docker-clean.sh，複製失敗時不執行 here" {
+    stub ssh 'echo "ssh $*" >> "$T/calls"; case "$*" in *mktemp*) echo /tmp/rootless-docker.abc123 ;; esac'
+    stub scp 'echo "scp $*" >> "$T/calls"; case "$*" in *docker-clean.sh*) [ ! -e "$T/scpfail" ] ;; esac'
+    run s remote --host node
+    [ "$status" -eq 0 ]
+    grep -q "^scp .*$C node:/tmp/rootless-docker.abc123/docker-clean.sh" "$T/calls"
+    grep -q 'sudo bash .* here' "$T/calls"
+    : > "$T/calls"; : > "$T/scpfail"
+    run s remote --host node
+    [ "$status" -ne 0 ]
+    ! grep -q 'sudo bash' "$T/calls" || false
 }
