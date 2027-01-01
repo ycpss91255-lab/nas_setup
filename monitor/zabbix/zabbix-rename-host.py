@@ -25,9 +25,13 @@ def main():
     parser.add_argument("old")
     parser.add_argument("new")
     parser.add_argument("--expected-hostid")
-    parser.add_argument("--check", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--exporter-host")
     parser.add_argument("--require-host", nargs="+")
     args = parser.parse_args()
+    if args.exporter_host is not None and not args.expected_hostid:
+        parser.error("--exporter-host 需要 --expected-hostid")
     if args.old == args.new:
         parser.error("名稱相同")
     password = (SECRETS / "admin_password").read_text().strip()
@@ -36,7 +40,7 @@ def main():
     auth = call("user.login", {"username": "Admin", "password": password})
     try:
         hosts = call("host.get", {"filter": {"host": [args.old, args.new]},
-                                  "output": ["hostid", "host"], "selectMacros": ["macro", "value"]}, auth)
+                                  "output": ["hostid", "host"], "selectMacros": ["hostmacroid", "macro", "value"]}, auth)
         if len(hosts) != 1:
             raise SystemExit(f"{args.old} 和 {args.new} 必須恰有一台存在")
         host = hosts[0]["host"]
@@ -48,15 +52,24 @@ def main():
             missing = set(args.require_host) - {peer["host"] for peer in peers}
             if missing:
                 raise SystemExit("nodes.yml 主機不存在於 Zabbix: " + ", ".join(sorted(missing)))
-        if host == args.old and not args.check:
+        exporter = next((m for m in hosts[0].get("macros", []) if m["macro"] == "{$NODE_EXPORTER_HOST}"), None)
+        if args.exporter_host is not None:
+            if exporter is None:
+                raise SystemExit("Zabbix 缺少 {$NODE_EXPORTER_HOST}")
+            if exporter["value"] != args.exporter_host:
+                macro_id = exporter["hostmacroid"]
+                result = call("usermacro.update", {"hostmacroid": macro_id, "value": args.exporter_host}, auth)
+                if result["hostmacroids"] != [macro_id]:
+                    raise SystemExit("usermacro.update 回傳的 hostmacroid 不符")
+                exporter["value"] = args.exporter_host
+        elif host == args.old and not args.check:
             result = call("host.update", {"hostid": hostid, "host": args.new, "name": args.new}, auth)
             if result["hostids"] != [hostid]:
                 raise SystemExit("host.update 回傳的 hostid 不符")
             host = args.new
         print(f"host={host} hostid={hostid}")
-        for macro in hosts[0].get("macros", []):
-            if macro["macro"] == "{$NODE_EXPORTER_HOST}":
-                print("{$NODE_EXPORTER_HOST}=" + macro["value"])
+        if exporter:
+            print("{$NODE_EXPORTER_HOST}=" + exporter["value"])
     finally:
         call("user.logout", [], auth)
 
