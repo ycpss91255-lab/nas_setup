@@ -332,6 +332,7 @@ step_cmd() {
                    [ -z "$SESSION_USER" ] || CMD+=(--admin-pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
+                   ! wants_folders || CMD+=(--folders "$(folder_shares)")
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
                    [ "$(cls SERVER no)" != yes ] || [[ "$(skip_set)" == *",servermode,"* ]] || CMD+=(--server-mode)
                    [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
