@@ -700,7 +700,7 @@ restore_tool() {
     done
     [ "$found" = 1 ] || die "沒有可還原的記錄"
     if [ "${cmd:-}" = bind-mounts ]; then
-        affected_binds "${group_tests[@]}" || echo "查不到受影響的 bind mount 來源"
+        affected_binds "${group_tests[@]}" || die "查不到受影響的 bind mount 來源"
         return
     fi
     if ! binds="$(affected_binds "${group_tests[@]}")"; then
