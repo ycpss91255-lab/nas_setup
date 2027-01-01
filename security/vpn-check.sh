@@ -3,7 +3,7 @@ set -uo pipefail
 
 usage() {
     cat <<'TXT'
-檢查納管主機上有沒有 VPN。唯讀，不安裝任何東西，結束後不在主機留下檔案。
+檢查納管主機上有沒有 VPN 或打洞程式。唯讀，不安裝任何東西，結束後不在主機留下檔案。
 
 用法
   bash security/vpn-check.sh [--config 檔案] [--hosts 名稱,...] [--jobs 數量]
@@ -77,6 +77,7 @@ read_host() {
                     if allowed "$host" "$user" "$name"; then permitted+=("$line"); else run=$((run+1)); running+=("$line"); fi ;;
                 INST)
                     if allowed "$host" "$user" "$name"; then permitted+=("$line"); else installed+=("$line"); fi ;;
+                DESK) desktops+=("$line") ;;
                 *) gaps=$((gaps+1)); missing+=("$host  結果  看不懂的內容") ;;
             esac
         done < "$log"
@@ -100,7 +101,7 @@ main() {
     local config=${XDG_CONFIG_HOME:-${HOME:-}/.config}/nas_setup/vpn-check.conf only='' jobs=10
     local admin='' password_file='' skip='' here rc=0 host summary line
     local passed=0
-    local -a allow=() sources=() hosts=() chosen=() command=() running=() installed=() permitted=() missing=() exceptions=()
+    local -a allow=() sources=() hosts=() chosen=() command=() running=() installed=() desktops=() permitted=() missing=() exceptions=()
     local -A state=()
     while (( $# )); do
         case $1 in
@@ -153,8 +154,9 @@ main() {
         done <<< "$summary"
     fi
     for host in "${chosen[@]}"; do read_host "$host"; done
-    section '執行中的 VPN' "${running[@]}"
+    section '執行中的 VPN 或打洞程式' "${running[@]}"
     section '只有安裝或設定檔' "${installed[@]}"
+    section '遠端桌面（不算例外）' "${desktops[@]}"
     section '已允許' "${permitted[@]}"
     section '沒讀到的項目' "${missing[@]}"
     section '例外主機' "${exceptions[@]}"

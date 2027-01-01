@@ -6,9 +6,10 @@ R=${VPN_SCAN_ROOT:-}
 (( EUID == 0 )) || { echo '需要 root' >&2; exit 1; }
 [[ ${VPN_SCAN_CHILD:-} ]] || VPN_SCAN_CHILD=1 exec timeout -k 10 "${VPN_SCAN_LIMIT:-900}" bash "$0"
 
-NAMES='tailscaled?|derper|headscale|wg|wg-quick|wireguard(-go)?|boringtun(-cli)?|amneziawg(-go)?|openvpn3?|openvpn3-.*|openvpn-(client|server)|zerotier(-one|-cli)?|cloudflared|warp-(svc|cli|taskbar)|frpc|frps|ngrok|nebula|netbird(-ui)?|netclient|twingated?|softether.*|vpn(client|server|bridge|cmd|c|agentd?)|hamachid?|v2ray|v2raya|xray|sing-box|clash(-verge.*|-meta.*|-premium.*|-linux.*)?|mihomo|hysteria2?|tuic-(client|server)|trojan(-go)?|ss-(local|redir|server|tunnel)|ssserver|sslocal|shadowsocks.*|chisel|rathole|tincd?|n2n|supernode|protonvpn.*|nordvpnd?|mullvad.*|expressvpnd?|surfshark.*|windscribe.*|openconnect|ocserv|gpclient|globalprotect.*|pangp.*|openfortivpn|forticlient.*|charon(-nm|-systemd)?|strongswan.*|swanctl|xl2tpd|pptpd?|pppd|sshuttle|tun2socks|iodined?|innernet|firezone.*|easytier.*|tor'
-PACKAGES='tailscale|wireguard(-tools|-go|-dkms)?|amneziawg.*|openvpn3?(-client)?|zerotier-one|strongswan(-starter|-swanctl)?|libreswan|xl2tpd|pptpd|cloudflared|cloudflare-warp|frp[cs]?|ngrok|nebula|netbird(-ui)?|twingate.*|softether.*|logmein-hamachi|v2raya?|xray|sing-box|clash.*|mihomo|hysteria|trojan(-go)?|shadowsocks.*|sshuttle|tinc|n2n|nordvpn.*|protonvpn.*|proton-vpn.*|mullvad.*|expressvpn|openconnect|ocserv|openfortivpn|forticlient|globalprotect.*|vpnc|iodine|chisel|tor'
-IMAGES='(^|[^a-z0-9])(tailscale|derper|headscale|wireguard|wg-easy|amneziawg|openvpn|zerotier|cloudflared|frpc|frps|ngrok|netbird|nebula|softether|strongswan|ipsec|gluetun|xray|v2ray|v2raya|sing-box|clash|mihomo|shadowsocks|hysteria|trojan|openconnect|ocserv)([^a-z0-9]|$)'
+NAMES='tailscaled?|derper|headscale|wg|wg-quick|wireguard(-go)?|boringtun(-cli)?|amneziawg(-go)?|openvpn3?|openvpn3-.*|openvpn-(client|server)|zerotier(-one|-cli)?|cloudflared|warp-(svc|cli|taskbar)|frpc|frps|ngrok|nebula|netbird(-ui)?|netclient|twingated?|softether.*|vpn(client|server|bridge|cmd|c|agentd?)|hamachid?|v2ray|v2raya|xray|sing-box|clash(-verge.*|-meta.*|-premium.*|-linux.*)?|mihomo|hysteria2?|tuic-(client|server)|trojan(-go)?|ss-(local|redir|server|tunnel)|ssserver|sslocal|shadowsocks.*|chisel|rathole|tincd?|n2n|supernode|protonvpn.*|nordvpnd?|mullvad.*|expressvpnd?|surfshark.*|windscribe.*|openconnect|ocserv|gpclient|globalprotect.*|pangp.*|openfortivpn|forticlient.*|charon(-nm|-systemd)?|strongswan.*|swanctl|xl2tpd|pptpd?|pppd|sshuttle|tun2socks|iodined?|innernet|firezone.*|easytier.*|tor|autossh|bore|npc|nps|gost|cpolar|natapp|localxpose|loclx|pinggy|playit.*|zrok|ziti(-edge-tunnel|-router)?|inlets(-pro)?|tunnelto|pagekite|sshx|tmate|gs-netcat|code-tunnel|openp2p'
+DESKTOPS='anydesk|rustdesk|teamviewer.*|todesk.*|sunlogin.*|parsecd?|nxserver(\.bin)?|chrome-remote-desktop.*|dwagent|dwagsvc|splashtop.*'
+PACKAGES='tailscale|wireguard(-tools|-go|-dkms)?|amneziawg.*|openvpn3?(-client)?|zerotier-one|strongswan(-starter|-swanctl)?|libreswan|xl2tpd|pptpd|cloudflared|cloudflare-warp|frp[cs]?|ngrok|nebula|netbird(-ui)?|twingate.*|softether.*|logmein-hamachi|v2raya?|xray|sing-box|clash.*|mihomo|hysteria|trojan(-go)?|shadowsocks.*|sshuttle|tinc|n2n|nordvpn.*|protonvpn.*|proton-vpn.*|mullvad.*|expressvpn|openconnect|ocserv|openfortivpn|forticlient|globalprotect.*|vpnc|iodine|chisel|tor|autossh|gost|cpolar|zrok|ziti.*|pagekite|tmate'
+IMAGES='(^|[^a-z0-9])(tailscale|derper|headscale|wireguard|wg-easy|amneziawg|openvpn|zerotier|cloudflared|frpc|frps|ngrok|netbird|nebula|softether|strongswan|ipsec|gluetun|xray|v2ray|v2raya|sing-box|clash|mihomo|shadowsocks|hysteria|trojan|openconnect|ocserv|rathole|chisel|bore|gost|cpolar|localxpose|playit|zrok|ziti|inlets|pagekite|openp2p)([^a-z0-9]|$)'
 KINDS='wireguard|amneziawg|ovpn|tun|ppp|ipip|gre|gretap|sit|vti|vti6|ip6tnl|xfrm|l2tp'
 DEFAULTS='tunl0|gre0|gretap0|erspan0|sit0|ip6tnl0|ip_vti0|ip6_vti0|ip6gre0'
 
@@ -224,8 +225,35 @@ scan_tun() {
     report_lost 網路
 }
 
+reverse_ssh() {
+    local arg flag flags value host=
+    shift
+    while (( $# )); do
+        arg=$1
+        shift
+        [[ $arg == -- ]] && return 1
+        if [[ $arg != -?* ]]; then
+            [[ $host ]] && return 1
+            host=1
+            continue
+        fi
+        flags=${arg#-}
+        while [[ $flags ]]; do
+            flag=${flags:0:1} flags=${flags:1}
+            case $flag in
+                R|w) return 0 ;;
+                [BbcDEeFIiJLlmOopPQSW])
+                    value=$flags flags=
+                    if [[ ! $value ]]; then value=${1:-}; shift; fi
+                    [[ $flag == o && ${value,,} == remoteforward* ]] && return 0 ;;
+            esac
+        done
+    done
+    return 1
+}
+
 scan_processes() {
-    local p comm exe base line word hit found=0
+    local p comm exe base line word hit desktop found=0
     local -a argv
     for p in "$R"/proc/[0-9]*; do
         grab 名稱 "$p" cat "$p/comm" || continue
@@ -240,9 +268,14 @@ scan_processes() {
         line=${argv[0]:-}
         set -- "$comm" "${base##*/}" "${line##*/}"
         [[ ${line##*/} =~ ^(ba|da|z)?sh$|^(python|node|perl)[0-9.]*$ && ${argv[1]:-} && ${argv[1]} != -* ]] && set -- "$@" "${argv[1]##*/}"
-        hit=
-        for word; do [[ ${word,,} =~ ^($NAMES)(\.exe|\.py|\.appimage)?$ ]] && hit=$word; done
+        hit='' desktop=''
+        for word; do
+            [[ ${word,,} =~ ^($NAMES)(\.exe|\.py|\.appimage)?$ ]] && hit=$word
+            [[ ${word,,} =~ ^($DESKTOPS)$ ]] && desktop=$word
+        done
         [[ $hit ]] && emit RUN 程序 "$(runner "$p")" "$hit" "程式 $exe"
+        [[ $desktop ]] && emit DESK 程序 "$(runner "$p")" "$desktop" 執行中
+        [[ ${base##*/} == ssh ]] && reverse_ssh "${argv[@]}" && emit RUN '反向 SSH' "$(runner "$p")" ssh 把外部連線轉進來
     done
     (( found )) || gap 程序 '讀不到任何程序'
     report_lost 程序
@@ -271,6 +304,7 @@ scan_packages() {
     fi
     while read -r status name; do
         [[ $status == installed && $name =~ ^($PACKAGES)$ ]] && emit INST 套件 root "$name" -
+        [[ $status == installed && $name =~ ^($DESKTOPS)$ ]] && emit DESK 套件 root "$name" -
     done <<< "$list"
     if command -v snap >/dev/null; then
         list=$(brief snap list 2>/dev/null) || gap 套件 'snap 沒有回應'
@@ -411,7 +445,7 @@ scan_mounts() {
 }
 
 scan_files() {
-    local line rc out user path
+    local line rc out user path file kind
     for path in home root opt srv usr/local var/tmp tmp; do
         on_network "/$path" || roots+=("$R/$path")
     done
@@ -421,12 +455,15 @@ scan_files() {
         out=$(timeout --foreground -k 5 "${VPN_SCAN_TIMEOUT:-300}" find "$path" -xdev \
             \( -name .git -o -name node_modules -o -name .cache -o -path '*/.local/share/docker' -o -path '*/snapshots/*/fs' -o -name overlay2 \) -prune -o \
             -regextype posix-extended \( \
-                \( \( -type f -perm /111 -o -type l \) -iregex ".*/($NAMES)(\.exe|\.AppImage)?" \) \
+                \( \( -type f -perm /111 -o -type l \) -iregex ".*/($NAMES|$DESKTOPS)(\.exe|\.AppImage)?" \) \
                 -o -type f \( -iregex ".*/($NAMES)(@[^/]*)?\.service" -o -iregex ".*/($NAMES)[-_0-9][^/]*\.(deb|rpm|AppImage|exe|msi|tgz|tar\.gz|zip)" -o -iname '*.ovpn' -o -name 'wg[0-9]*.conf' \) \
                 -o -type d -iregex '.*/(\.config|\.local/share)/(tailscale|cloudflared|ngrok|clash|mihomo|sing-box|v2ray|xray|netbird)' \
             \) -printf '%u\t%p\0' 2> "$errors" | tr '\n\0' ' \n') || rc=$?
         while IFS=$'\t' read -r user line; do
-            [[ $line ]] && emit INST 檔名 "$user" "${line##*/}" "${line#"$R"}"
+            [[ $line ]] || continue
+            file=${line##*/} kind=INST
+            [[ ${file,,} =~ ^($DESKTOPS)$ ]] && kind=DESK
+            emit "$kind" 檔名 "$user" "$file" "${line#"$R"}"
         done <<< "$out"
         judge 檔名 "${path#"$R"}" "$rc" 1
         [[ -e $path ]] || gap 檔名 "${path#"$R"} 檢查途中消失"

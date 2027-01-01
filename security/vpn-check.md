@@ -1,6 +1,6 @@
 # 檢查主機上有沒有 VPN
 
-需要時手動執行一次，檢查全部納管主機。唯讀，不安裝任何東西，結束後不在主機留下檔案，不排程也不通知。
+需要時手動執行一次，檢查全部納管主機有沒有 VPN 或打洞程式（把內部服務穿透到外面的程式）。唯讀，不安裝任何東西，結束後不在主機留下檔案，不排程也不通知。
 
 ## 大綱
 
@@ -44,8 +44,9 @@ bash security/vpn-check.sh --config /path/to/vpn-check.conf --hosts host-a,host-
 
 | 區塊 | 意思 |
 | --- | --- |
-| 執行中的 VPN | 現在有網卡、程序、服務、容器或 port |
+| 執行中的 VPN 或打洞程式 | 現在有網卡、程序、服務、容器、port 或反向 SSH |
 | 只有安裝或設定檔 | 安裝或設定檔的證據，算通過。同一個程式也在執行時，兩區都會列出 |
+| 遠端桌面 | AnyDesk、RustDesk、TeamViewer 等。只列出，不算例外 |
 | 已允許 | 符合設定檔的 `ALLOW` |
 | 沒讀到的項目 | 連不上、逾時或權限不足。不代表沒有 VPN |
 | 例外主機 | 有執行中的 VPN、有沒讀到的項目，或設定為跳過 |
@@ -55,7 +56,8 @@ bash security/vpn-check.sh --config /path/to/vpn-check.conf --hosts host-a,host-
 ## 檢查哪些地方
 
 - 網卡與 VPN 預設 port，包含每個容器自己的網路。
-- 執行中的程序，以及誰在使用虛擬網卡。
+- 執行中的程序，以及誰在使用虛擬網卡。包含 Tailscale、ZeroTier、NetBird、frp、ngrok、Cloudflare Tunnel 等。
+- 反向 SSH。只看指令列，不寫出連到哪裡。
 - 系統服務、套件、設定檔、cron。
 - 系統 Docker 和每個人的 Docker，包含已停止的容器。比對容器名稱和映像名稱。
 - 家目錄、常用的程式目錄和本機資料碟。只比對檔名，不讀內容。
