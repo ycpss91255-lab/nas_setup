@@ -195,7 +195,7 @@ nas_plan_file() {
 
 nas_backup() {
     local bak
-    bak="$(mktemp "$DIR/$1.bak-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || return 1
+    bak="$(mktemp "$DIR/$1.bak-deploy-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || return 1
     nas_chmod "$bak" 600 && cat "$DIR/$1" > "$bak" || return 1
     echo "已備份到 $bak" || true
 }

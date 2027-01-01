@@ -83,7 +83,7 @@ bash dns/deploy.sh check --nas nas@192.0.2.2 --conf dns/deploy.conf
 ```
 
 - `plan` 列出差異，不搬映像檔或修改服務。`here` 先預檢，再用 `tools/stage-image.sh` 搬固定版本的映像檔，透過 SSH 傳送腳本與產生的檔案。直接在 NAS 的 repo 執行時省略 `--nas`，缺映像檔會依 digest 拉取。
-- 腳本在 `/share/Container/dns`（755）維護 `compose.yaml`，用專案名 `dns` 啟動。三個站點檔 `Corefile`、`lab.hosts`、`reverse.db` 權限為 644，讓 UID 65532 可讀。已有的內容預設保留。要套用新內容，在預覽和部署指令都加 `--replace`，替換前會在同目錄留下權限 600 的 `檔名.bak-時間-亂碼`。
+- 腳本在 `/share/Container/dns`（755）維護 `compose.yaml`，用專案名 `dns` 啟動。三個站點檔 `Corefile`、`lab.hosts`、`reverse.db` 權限為 644，讓 UID 65532 可讀。已有的內容預設保留。要套用新內容，在預覽和部署指令都加 `--replace`，替換前會在同目錄留下權限 600 的 `檔名.bak-deploy-時間-亂碼`。
 - `check` 可單獨執行，從 NAS 現有檔案取出查詢目標。部署和檢查都會查第一筆正反解、隨機不存在的名稱與外部名稱。檢查有 `NG` 時回傳 1，參數或設定錯誤回傳 2。通過後先從其他機器查詢，再把 DHCP 的主要 DNS 和尾碼改成 NAS 位址與實驗室網域。
 
 **還原與移除**
