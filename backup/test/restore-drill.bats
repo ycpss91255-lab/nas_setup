@@ -5,6 +5,9 @@ setup() {
     mkdir -p "$TMP/bin" "$TMP/r/nas-backup/ldap" "$TMP/r/nas-backup/nas-config"
     printf 'ldapbackup' > "$TMP/r/nas-backup/ldap/LDAP_Backup.exp"
     printf 'cfg' > "$TMP/r/nas-backup/nas-config/x_settings_2026-12-26.bin"
+    mkdir -p "$TMP/r/nas-backup/vault/secrets"
+    printf 'x' > "$TMP/r/nas-backup/vault/secrets/mail-app-pw"
+    printf 'x' > "$TMP/r/nas-backup/vault/secrets/mail-sender"
     local f
     for f in dns/Corefile dns/lab.hosts log-forwarder/.env monitor/zabbix/ldap.conf \
         monitor/zabbix/nodes.yml monitor/zabbix/secrets/a wifi-radius/clients.conf \
@@ -108,6 +111,15 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     drill --restored "$TMP/r"
     [ "$status" -eq 1 ]
     [[ "$output" == *"nas-config"* ]]
+}
+
+@test "restore-drill:歡迎信密碼檔缺少或寄件者檔案為空時不通過" {
+    rm "$TMP/r/nas-backup/vault/secrets/mail-app-pw"
+    : > "$TMP/r/nas-backup/vault/secrets/mail-sender"
+    drill --restored "$TMP/r"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"缺少 nas-backup/vault/secrets/mail-app-pw"* ]]
+    [[ "$output" == *"缺少 nas-backup/vault/secrets/mail-sender"* ]]
 }
 
 @test "restore-drill:缺隱藏檔或空資料夾時列出每一個缺的項目" {

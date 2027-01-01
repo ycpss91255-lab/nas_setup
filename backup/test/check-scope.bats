@@ -33,7 +33,52 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
 @test "check-scope:全部服務都在備份來源時通過" {
     scope --nas nas
     [ "$status" -eq 0 ]
-    [[ "$output" == *"備份範圍完整，共 3 個容器"* ]]
+    [ "$output" = "備份範圍完整，共 3 個容器" ]
+}
+
+@test "check-scope:其他排程工作不能補足 USB 工作漏掉的服務" {
+    sed -i 's/,"Container\/dns"//' "$TMP/jobs"
+    echo '{"name":"other","job_type":"backup","enable":true,"schedule":[{"type":"cron"}],"backup.source":["Container/dns"],"encrypt.enable":true}' >> "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"沒有備份 dns：/share/Container/dns"* ]]
+}
+
+@test "check-scope:其他工作的設定和篩選條件不影響檢查" {
+    sed -i 's/}$/,"filter.name.exclude":null}/' "$TMP/jobs"
+    echo '{"name":"other","job_type":"backup","enable":true,"schedule":[{"type":"cron"}],"backup.source":["Container/dns"],"encrypt.enable":false,"filter.hidden":true,"filter.name.exclude":["dns"]}' >> "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "$output" = "備份範圍完整，共 3 個容器" ]
+}
+
+@test "check-scope:排除隱藏檔時不通過" {
+    sed -i 's/}$/,"filter.hidden":true}/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"備份工作 job 會略過隱藏檔"* ]]
+}
+
+@test "check-scope:掛載路徑任一層符合排除名稱時只提醒一次" {
+    sed -i 's/}$/,"filter.name.exclude":["state","backup-2026*"]}/' "$TMP/jobs"
+    echo '/welcome-mail bind /share/Container/welcome-mail/state' >> "$TMP/mounts"
+    echo '/dns bind /share/Container/dns/backup-2026-12/data' >> "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 3 ]
+    [[ "$output" == *"提醒 welcome-mail 的 /share/Container/welcome-mail/state 會被篩選條件略過"* ]]
+    [[ "$output" == *"提醒 dns 的 /share/Container/dns/backup-2026-12/data 會被篩選條件略過"* ]]
+    [ "${lines[2]}" = "備份範圍完整，共 3 個容器，另有 2 個提醒" ]
+}
+
+@test "check-scope:同一容器使用多個 volume 只算一個提醒" {
+    echo '/dns volume /data/a' >> "$TMP/mounts"
+    echo '/dns volume /data/b' >> "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 2 ]
+    [ "${lines[0]}" = "提醒 dns 使用 Docker volume，不在備份範圍" ]
+    [ "${lines[1]}" = "備份範圍完整，共 3 個容器，另有 1 個提醒" ]
 }
 
 @test "check-scope:新服務沒有加進備份時列出來" {
@@ -138,4 +183,65 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
     scope --nas -oProxyCommand=x
     [ "$status" -eq 2 ]
     [ ! -e "$TMP/ssh.log" ]
+}
+
+remote_setup() {
+    export TMP
+    mkdir -p "$TMP/CloudConnector3/bin" "$TMP/Container/dns"
+    echo "$TMP/Container/dns" > "$TMP/label"
+    cat > "$TMP/bin/ssh" <<'EOF'
+#!/bin/sh
+sh -c "$4" > "$TMP/result" || exit 1
+sed "s|$TMP/Container|/share/Container|g" "$TMP/result"
+EOF
+    cat > "$TMP/bin/getcfg" <<'EOF'
+#!/bin/sh
+echo "$TMP"
+EOF
+    cat > "$TMP/bin/docker" <<'EOF'
+#!/bin/sh
+[ ! -e "$TMP/$1.fail" ] || exit 1
+case "$1 $3" in
+    ps*) echo id ;;
+    inspect*Mounts*) echo '/dns bind /share/Container/dns' ;;
+    inspect*working_dir*) echo "/dns $(cat "$TMP/label")" ;;
+    *) exit 1 ;;
+esac
+EOF
+    cat > "$TMP/CloudConnector3/bin/sqlite3" <<'EOF'
+#!/bin/sh
+cat "$TMP/jobs"
+[ ! -e "$TMP/sqlite3.fail" ]
+EOF
+    chmod +x "$TMP/bin/"* "$TMP/CloudConnector3/bin/sqlite3"
+}
+
+@test "check-scope:遠端指令讀到容器和備份工作時通過" {
+    remote_setup
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "$output" = "備份範圍完整，共 1 個容器" ]
+}
+
+@test "check-scope:遠端 docker ps、inspect 或 sqlite3 失敗時回報讀不到" {
+    remote_setup
+    for cmd in ps inspect sqlite3; do
+        touch "$TMP/$cmd.fail"
+        scope --nas nas
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"讀不到 NAS 的容器或備份工作"* ]]
+        rm "$TMP/$cmd.fail"
+    done
+}
+
+@test "check-scope:遠端 compose 資料夾不存在或 label 空白時回報找不到" {
+    remote_setup
+    rmdir "$TMP/Container/dns"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [ "$output" = "找不到 dns 的 compose 資料夾" ]
+    : > "$TMP/label"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [ "$output" = "找不到 dns 的 compose 資料夾" ]
 }
