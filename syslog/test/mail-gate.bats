@@ -42,7 +42,11 @@ teardown() {
 receiver_start() {
     local host="${1:-127.0.0.1}" port="${2:-$PORT}"
     python3 - "$host" "$port" "$S/received" >/dev/null 2>&1 3>&- <<'PY' &
-import socket, sys
+import socket, sys, threading
+def receive(c):
+    with c, c.makefile("rb") as lines:
+        for line in lines:
+            out.write(line)
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind((sys.argv[1], int(sys.argv[2])))
@@ -50,12 +54,7 @@ s.listen(5)
 out = open(sys.argv[3], "ab", 0)
 while True:
     c, _ = s.accept()
-    while True:
-        d = c.recv(65536)
-        if not d:
-            break
-        out.write(d)
-    c.close()
+    threading.Thread(target=receive, args=(c,), daemon=True).start()
 PY
     echo $! > "$S/receiver.pid"
     for _ in $(seq 50); do (exec 3<>/dev/tcp/$host/$port) 2>/dev/null && return 0; sleep 0.1; done

@@ -175,6 +175,9 @@ ruleset(name="$QUEUE_NAME" queue.type="LinkedList" queue.filename="$QUEUE_NAME"
     }
     action(type="omfwd" target="$1" port="$2" protocol="tcp"
            template="nas_fwd_gate"
+           queue.type="LinkedList" queue.filename="$QUEUE_NAME.out"
+           queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
+           queue.saveOnShutdown="on" queue.size="1000" queue.dequeueBatchSize="128" queue.timeoutShutdown="10"
            action.resumeRetryCount="-1" action.resumeInterval="60")
 }
 EOF
@@ -477,7 +480,7 @@ remote_main() {
  目標機器 :${names[*]}
  送到     :${NAS_HOST}:${PORT}(TCP)
  送出內容 :auth、authpriv 全部;其他程式(含 kern)warning 以上
- 斷線時   :暫存在 ${SPOOL}(最多 ${QUEUE_MAX}),連回來後補送
+ 斷線時   :暫存在 ${SPOOL}(兩段各最多 ${QUEUE_MAX}),連回來後補送
  時區     :${TZONE}
  會修改   :${CONF}、${DROPIN}(沒有 rsyslog 會先安裝)、時區
 ======================================
