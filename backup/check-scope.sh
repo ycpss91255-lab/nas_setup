@@ -24,7 +24,8 @@ ssh -o BatchMode=yes "$NAS" '
     ids="$("$docker" ps -aq)" || exit 1
     echo "== mounts"
     "$docker" inspect -f "{{\$n := .Name}}{{range .Mounts}}{{\$n}} {{.Type}} {{.Source}}{{println}}{{end}}" $ids || exit 1
-    "$docker" inspect -f "{{.Name}} {{index .Config.Labels \"com.docker.compose.project.working_dir\"}}" $ids |
+    dirs="$("$docker" inspect -f "{{.Name}} {{index .Config.Labels \"com.docker.compose.project.working_dir\"}}" $ids)" || exit 1
+    echo "$dirs" |
         while read -r name dir; do echo "$name compose $(readlink -f "$dir")"; done
     echo "== jobs"
     "$hbs/bin/sqlite3" "file:$hbs/cc3_config.db?mode=ro" "select value from jobs"
@@ -70,12 +71,15 @@ def inside(folder, parents):
 
 
 containers = set()
+composed = set()
 for line in mounts.splitlines():
     if not line.startswith("/"):
         continue
     name, kind, path = line.split(" ", 2)
     containers.add(name)
     label = name.lstrip("/")
+    if kind == "compose":
+        composed.add(name)
     if kind == "volume":
         print(f"提醒 {label} 使用 Docker volume，不在備份範圍")
         continue
@@ -89,6 +93,8 @@ for line in mounts.splitlines():
     folder = re.sub(r"^/share/(?:(?:ZFS|CACHEDEV)\d+_DATA/)?", "", path)
     if not inside(folder, sources) and not inside(folder, excluded):
         report(f"沒有備份 {label}：{path}")
+for name in sorted(containers - composed):
+    report(f"查不到 {name.lstrip('/')} 的 compose 資料夾")
 if not containers:
     sys.exit("找不到容器")
 if failed:
