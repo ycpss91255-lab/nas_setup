@@ -16,6 +16,7 @@
 #   - 停用登入時建立資料夾與連結的 PAM 設定
 #   - 卸載 /mnt/nas/ 底下的資料夾,從 /etc/fstab 拿掉
 #   - 刪除 /home 底下指向 /mnt/nas/ 的連結(只刪連結本身,含 --remove-shared 拿掉的舊連結)
+# 有程式正在使用 /mnt/nas/ 時停止,不強制卸載,也不改任何設定;關閉程式後重跑。
 # 不會做的事:刪除 NAS 上的任何資料、移除 nfs-common。
 #
 # 參數
@@ -67,6 +68,12 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 installed() { [ -f "$CONF" ] || [ -f "$PAM_PROFILE" ] || grep -qxF "$FSTAB_BEGIN" "$FSTAB"; }
 
+mount_state() {
+    local out
+    out="$(findmnt -rn -o TARGET,FSTYPE 2>/dev/null)" && [ -n "$out" ] || return 2
+    awk -v m="$1" '$1==m && ($2=="nfs" || $2=="nfs4") {f=1} END {exit !f}' <<< "$out"
+}
+
 # --- remove on THIS machine (root) ------------------------------------------
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
@@ -74,6 +81,66 @@ remove_here() {
         log "$(hostname) 沒有安裝過,不需要移除"
         return 0
     fi
+
+    # mount points from the fstab block (also when $CONF is gone)
+    local mnts=() restore=() m a u state active enabled masked rc err prev tmp kind f r d t
+    local entries out mounted
+    entries="$(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")" || die "無法讀取 $FSTAB,設定都沒有改"
+    while read -r _ m _; do
+        [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
+    done <<< "$entries"
+    if [ "${#mnts[@]}" -eq 0 ]; then
+        out="$(findmnt -rn -o TARGET,FSTYPE 2>/dev/null)" && [ -n "$out" ] ||
+            die "無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+        mounted="$(awk -v base="$MNT_BASE/" 'index($1,base)==1 && ($2=="nfs" || $2=="nfs4") {print $1}' <<< "$out")"
+        [ -z "$mounted" ] || die "$FSTAB 裡沒有 nas-folders 的掛載設定,但以下掛載點仍掛著,設定都沒有改,請先手動 umount 後重跑:
+$mounted"
+    fi
+
+    log "卸載 ${MNT_BASE}/ 底下的資料夾"
+    for m in "${mnts[@]}"; do
+        a="$(systemd-escape -p --suffix=automount "$m")"
+        u="$(systemd-escape -p --suffix=mount "$m")"
+        active=0; masked=0; err=""
+        state="$(systemctl show -p ActiveState --value "$a" 2>/dev/null)" || state=""
+        if [ "$state" = active ]; then
+            active=1
+            restore+=("$m")
+        fi
+        rc=0; mount_state "$m" || rc=$?
+        enabled="$(systemctl is-enabled "$u" 2>/dev/null)" || true
+        if [ -z "$state" ]; then
+            err="無法查詢 $a 的狀態,設定都沒有改"
+        elif [ "$rc" -eq 2 ]; then
+            err="無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+        elif [ -z "$enabled" ]; then
+            err="無法查詢 $u 的狀態,設定都沒有改"
+        elif [ "$enabled" != masked-runtime ] && ! systemctl mask --runtime "$u" >/dev/null 2>&1; then
+            err="無法暫時停用 $u,設定都沒有改"
+        else
+            [ "$enabled" = masked-runtime ] || masked=1
+            systemctl stop "$u" >/dev/null 2>&1 || true
+            rc=0; mount_state "$m" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+                err="使用中,沒有卸載:$m。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
+            elif [ "$rc" -ne 1 ]; then
+                err="無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+            elif [ "$active" -eq 1 ]; then
+                systemctl stop "$a" >/dev/null 2>&1 || err="無法停止 $a,設定都沒有改"
+            fi
+        fi
+        if [ "$masked" -eq 1 ] && ! systemctl unmask --runtime "$u" >/dev/null 2>&1; then
+            warn "無法解除 $u 的遮罩,請手動執行 systemctl unmask --runtime $(printf %q "$u")"
+            err="${err:-無法解除 $u 的遮罩,設定都沒有改}"
+        fi
+        [ -n "$err" ] || continue
+        for prev in "${restore[@]}"; do
+            a="$(systemd-escape -p --suffix=automount "$prev")"
+            systemctl start "$a" >/dev/null 2>&1 ||
+                warn "無法還原 $prev 的 automount,請手動執行 systemctl start $(printf %q "$a")"
+        done
+        die "$err"
+    done
 
     log "停用 PAM 登入設定"
     if [ -f "$PAM_PROFILE" ]; then
@@ -83,12 +150,6 @@ remove_here() {
     grep -qF "$HOOK" /etc/pam.d/common-session 2>/dev/null \
         && warn "/etc/pam.d/common-session 還有 $HOOK,請手動檢查"
     rm -f "$HOOK"
-
-    # mount points from the fstab block (also when $CONF is gone)
-    local mnts=() m tmp kind f r d t
-    while read -r _ m _; do
-        [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
-    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
 
     # links in homes that point into the mounts (only the link itself)
     if [ -f "$CONF" ]; then
@@ -105,13 +166,7 @@ remove_here() {
         done < <(grep -v '^#' "$CONF")
     fi
 
-    log "卸載並從 $FSTAB 拿掉"
-    for m in "${mnts[@]}"; do
-        systemctl stop "$(systemd-escape -p --suffix=automount "$m")" >/dev/null 2>&1 || true
-        if findmnt -n "$m" >/dev/null 2>&1; then
-            umount "$m" 2>/dev/null || { warn "$m 使用中,改用 lazy umount"; umount -l "$m" || true; }
-        fi
-    done
+    log "從 $FSTAB 拿掉"
     tmp="$(mktemp)"
     awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"
     cat "$tmp" > "$FSTAB"; rm -f "$tmp"
@@ -131,7 +186,7 @@ cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }

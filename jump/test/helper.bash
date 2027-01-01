@@ -43,8 +43,6 @@ UPLINK_DNS=203.0.113.53
 UPLINK_AVOID_NETS=203.0.113.0/28
 MARK=0x20000000
 TABLE=217
-GUARD_TCP_PORTS=22,9100
-GUARD_UDP_PORTS=123
 ROLLBACK_MIN=10
 SETTLE_SEC=0
 LAB_IF_WAIT=0
@@ -96,4 +94,10 @@ case "$2" in
     echo "Default Route: $d"; echo "DNS Domain: ${CORP_DNS_DOMAIN-~example.net}" ;;
   up0) echo "Default Route: yes" ;;
 esac'
+}
+
+nsx() {
+    local name="$1"
+    shift
+    nsenter --net="/run/netns/$name" "$@"
 }

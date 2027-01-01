@@ -9,7 +9,7 @@
 #      IP 也可以寫 ~/.ssh/config 的名稱)
 #      LDAP 網域(NAS「LDAP 伺服器」頁的「完整網域名稱」,例如 example.com;
 #      只打 example 會自動補成 example.com)
-#   2. 查詢用的 LDAP 帳號(第 1 步沒寫就問,預設 ldap-reader)與密碼;
+#   2. 查詢用的 LDAP 帳號(第 1 步沒寫就問,沒有預設值)與密碼;
 #      不是登入目標機器的帳號,登入時大家用自己的 LDAP 帳號
 #   3. 勾選可登入的群組(複選),再勾選其中哪些可以 sudo
 #   4. 目標機器 [SSH_USER@]IP(SSH_USER 可省略,省略就用 ssh 設定;
@@ -34,7 +34,7 @@
 # 沒給的參數先用腳本最上面「預設值」區塊的值,那裡也空白才會問。
 # 密碼沒有參數可以給,一律執行時輸入。
 #   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱(只取 HostName,
-#                          不取 ssh 的 User);沒寫 SCAN_USER 會問,預設 ldap-reader
+#                          不取 ssh 的 User);沒寫 SCAN_USER 會問，沒有預設值
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
 #                          沒寫 SSH_USER 時用 ssh 設定的 User(再沒有就是你的使用者名稱)
@@ -46,6 +46,8 @@
 #   --tls-cacert FILE      (install)驗證 NAS 憑證用的 CA,目標機器上的路徑(見 install-ldap-ca.sh)。
 #                          已裝 LDAP CA(/etc/ssl/nas-ldap-ca.pem)又沒給 --tls-reqcert 時,自動沿用 hard 與這張 CA
 #   --no-cache-credentials 關閉離線登入快取
+#   --offline-days N       連不到 NAS 時離線登入(密碼與 SSH 公鑰)的期限天數，預設 30;
+#                          0 = 不過期(場域主機)
 #   --yes                  跳過最後的確認
 #   --force                (install)連不到 NAS 也繼續
 #   -h, --help             顯示這份說明
@@ -60,7 +62,7 @@ set -euo pipefail
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_NAS=""            # --nas,NAS 位址,例如 192.168.1.10(可寫成 帳號@IP)
-CFG_SCAN_USER="ldap-reader"  # 查詢帳號;空白 = 每次問
+CFG_SCAN_USER=""      # 查詢帳號;空白 = 每次問
 CFG_DOMAIN=""         # --domain,例如 example.com
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_ALLOW_GROUPS=""   # --allow-groups,例如 lab-admins,lab-users
@@ -89,7 +91,6 @@ FORCE=0
 # Never offered in the menus: "Domain Users" contains every LDAP account,
 # including the bind account, and names with spaces break sudoers.
 EXCLUDED_GROUPS=("Domain Users")
-DEFAULT_SCAN_USER="ldap-reader"
 BIND_DN=""
 BIND_PW_FILE=""          # internal (deploy -> host)
 BIND_PW=""
@@ -99,6 +100,8 @@ TLS_REQCERT_SET=0
 TLS_CACERT=""
 NAS_LDAP_CA="/etc/ssl/nas-ldap-ca.pem"
 CACHE_CREDS="true"
+OFFLINE_DAYS="30"
+OFFLINE_DAYS_SET=0
 MIN_ID="1000000"
 DEFAULT_SHELL="/bin/bash"
 
@@ -120,7 +123,9 @@ SUDOERS_FILE="/etc/sudoers.d/90-ldap-groups"
 STATE_DIR="/var/lib/install-sssd-ldap"
 STATE_FILE="${STATE_DIR}/state"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-PKGS=(sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldap-utils)
+PKGS=(sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldap-utils ldb-tools)
+KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
+KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 
@@ -182,6 +187,7 @@ parse_opts() {
             --tls-reqcert)          TLS_REQCERT="${2:?}"; TLS_REQCERT_SET=1; shift 2 ;;
             --tls-cacert)           TLS_CACERT="${2:?}"; shift 2 ;;
             --no-cache-credentials) CACHE_CREDS="false"; shift ;;
+            --offline-days)         OFFLINE_DAYS="${2-}"; OFFLINE_DAYS_SET=1; shift; [ $# -eq 0 ] || shift ;;
             --yes|-y)               ASSUME_YES=1; shift ;;
             --force)                FORCE=1; shift ;;
             # internal, used by deploy when it runs install on a host
@@ -192,6 +198,8 @@ parse_opts() {
         esac
     done
     case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    [[ "$OFFLINE_DAYS" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$OFFLINE_DAYS" -le 24855 ] \
+        || die "--offline-days 要是 0 到 24855 的整數，不能有前導零(0 = 不過期):${OFFLINE_DAYS}"
     local _n; for _n in "${MERGE[@]}"; do valid_name "$_n" || die "--merge-to-ldap 名稱不正確:$_n"; done
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
 }
@@ -315,23 +323,22 @@ check_nas() {
 nas_login() {
     [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機(不支援自動登入)"
     printf '\n%s\n' "【查詢帳號】目標機器用它向 NAS 查詢使用者,密碼會存在每台目標機器"
-    local u="${NAS_USER:-$DEFAULT_SCAN_USER}" a try rc
+    local u="$NAS_USER" a try rc
     for try in 1 2 3; do
-        if [ "$try" -gt 1 ]; then
+        if [ -z "$u" ]; then
+            read -rp "查詢帳號:" u
+        elif [ "$try" -gt 1 ]; then
             # a wrong domain/account also gives "invalid credentials"
             read -rp "要修改 LDAP 網域或查詢帳號嗎?(Enter = 只重新輸入密碼)[y/N] " a
             if [[ "$a" =~ ^[Yy]$ ]]; then
                 until read -rp "LDAP 網域 [${LDAP_DOMAIN}]:" a && set_domain "${a:-$LDAP_DOMAIN}"; do :; done
                 read -rp "查詢帳號 [${u}]:" a; u="${a:-$u}"
             fi
-        elif [ -n "$NAS_USER" ]; then
-            echo "查詢帳號:${u}"
         else
-            read -rp "查詢帳號 [${u}]:" a
-            u="${a:-$u}"
+            echo "查詢帳號:${u}"
         fi
-        if ! valid_name "$u"; then warn "帳號名稱不正確:$u"; u="$DEFAULT_SCAN_USER"; continue; fi
-        if [ "${u,,}" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
+        if ! valid_name "$u"; then warn "帳號名稱不正確:$u"; u=""; continue; fi
+        if [ "${u,,}" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u=""; continue; fi
         BIND_DN="uid=${u},${USER_BASE}"
         if [ "$try" -eq 1 ] && preset_secret bind BIND_PW; then :; else read_secret BIND_PW "${u} 的密碼:"; fi
         [ -n "$BIND_PW" ] || { warn "密碼是空的"; continue; }
@@ -348,19 +355,21 @@ nas_login() {
 
 # The bind account's password sits on every host: it must not be able to log in.
 refuse_privileged() {
-    local u="$1" users groups line cn="" gid="" hit=0 x bad=()
+    local u="$1" users groups line cn="" gid="" hit=0 x="" bad=()
     local -A ids=(["${u,,}"]=1)
     users="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$BIND_DN" -s base "(objectClass=*)" uid gidNumber 2>/dev/null)" \
         || die "查不到 ${u} 自己的資料,無法確認它沒有加入群組"
     while IFS= read -r line; do
         case "$line" in
-            "uid: "*)       x="${line#uid: }"; ids["${x,,}"]=1 ;;
+            "uid: "*)       x="${line#uid: }"; [ -z "$x" ] || ids["${x,,}"]=1 ;;
             "gidNumber: "*) gid="${line#gidNumber: }" ;;
         esac
     done <<< "$users"
+    [ -n "$x" ] || die "查不到 ${u} 的 uid,無法確認它沒有加入群組"
     [ -n "$gid" ] || die "查不到 ${u} 的主要群組,無法確認它沒有加入群組"
     groups="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" "(objectClass=posixGroup)" cn gidNumber memberUid 2>/dev/null)" \
         || die "查不到群組成員,無法確認 ${u} 沒有加入群組"
+    grep -q '^dn:' <<< "$groups" || die "查不到任何群組,無法確認 ${u} 沒有加入群組"
     while IFS= read -r line; do
         case "$line" in
             "dn:"*)         cn=""; hit=0 ;;
@@ -375,7 +384,7 @@ refuse_privileged() {
                 fi ;;
         esac
     done <<< "${groups}"$'\n'
-    [ ${#bad[@]} -eq 0 ] || die "${u} 屬於群組:${bad[*]}。這個帳號的密碼會存在每台機器上,不能加入任何群組。請在 NAS 另建專用帳號(例如 ${DEFAULT_SCAN_USER})。"
+    [ ${#bad[@]} -eq 0 ] || die "${u} 屬於群組:${bad[*]}。這個帳號的密碼會存在每台機器上,不能加入任何群組。請在 NAS 另建專用帳號。"
 }
 
 # install from deploy: bind password comes in a 600 file from the PC
@@ -507,7 +516,7 @@ write_sssd_conf() {
     install -d -m0711 /etc/sssd
     backup "$SSSD_CONF"
     umask 077
-    cat > "$SSSD_CONF" <<EOF
+    cat > "${SSSD_CONF}.new" <<EOF
 # Managed by install-sssd-ldap.sh (${STAMP}). LDAP server: ${LDAP_HOST}.
 [sssd]
 services = nss, pam
@@ -516,7 +525,7 @@ domains = ${SSSD_DOMAIN}
 [nss]
 
 [pam]
-offline_credentials_expiration = 30
+offline_credentials_expiration = ${OFFLINE_DAYS}
 pam_initgroups_scheme = always
 
 [domain/${SSSD_DOMAIN}]
@@ -546,8 +555,9 @@ cache_credentials = ${CACHE_CREDS}
 default_shell = ${DEFAULT_SHELL}
 fallback_homedir = /home/%u
 EOF
-    chmod 600 "$SSSD_CONF"
-    chown root:root "$SSSD_CONF"
+    chmod 600 "${SSSD_CONF}.new"
+    chown root:root "${SSSD_CONF}.new"
+    mv "${SSSD_CONF}.new" "$SSSD_CONF"
     umask 022
 }
 
@@ -576,6 +586,269 @@ enable_mkhomedir() {
     else
         warn "找不到 /usr/share/pam-configs/mkhomedir,家目錄不會自動建立"
     fi
+}
+
+write_key_check() {
+    log "SSH 公鑰的離線期限(和密碼同一個期限)"
+    install -d -m0755 "$(dirname "$KEY_CHECK")"
+    cat > "${KEY_CHECK}.new" <<'EOF'
+#!/bin/bash -p
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+for v in $(compgen -e); do
+    case "$v" in PATH|LC_ALL|PAM_SERVICE|PAM_USER|PAM_TYPE|PAM_RHOST) ;; *) unset "$v" 2>/dev/null ;; esac
+done
+CONF=/etc/sssd/sssd.conf
+[ "${PAM_SERVICE:-}" = sshd ] || exit 0
+u="${PAM_USER:-}"
+[[ "$u" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || exit 1
+STAMPS=/var/lib/ldap-offline-key
+say() { logger -p authpriv.notice -t ldap-offline-key-check -- "$u: $*" 2>/dev/null || true; }
+deny() { say "$*,拒絕"; exit 1; }
+FILES=("$CONF")
+if [ -e /etc/sssd/conf.d ]; then
+    snips="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null)" || deny "讀不到 /etc/sssd/conf.d"
+    while IFS= read -r f; do [ -z "$f" ] || FILES+=("$f"); done < <(sort <<< "$snips")
+fi
+ini() {
+    awk -v sec="$1" -v keys="$2" '
+        BEGIN { n = split(keys, K, " ") }
+        FNR == 1 { s = "" }
+        /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[[[:space:]]*/, "", s); sub(/[[:space:]]*\].*$/, "", s); next }
+        s == sec {
+            l = $0; sub(/^[[:space:]]+/, "", l)
+            i = index(l, "=")
+            if (i > 0) {
+                k = tolower(substr(l, 1, i - 1)); sub(/[[:space:]]+$/, "", k)
+                for (j = 1; j <= n; j++) if (k == K[j]) { r = substr(l, i + 1); sub(/^[[:space:]]+/, "", r); sub(/[[:space:]]+$/, "", r); V[j] = r }
+            }
+        }
+        END { for (j = 1; j <= n; j++) print V[j] }' "${FILES[@]}"
+}
+snap() {
+    local l=""
+    if [ -e /etc/sssd/conf.d ]; then
+        l="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null)" || return 1
+        [ -z "$l" ] || l="$(sort <<< "$l")"
+    fi
+    [ "$l" = "$(printf '%s\n' "${FILES[@]:1}")" ] || return 1
+    stat -L -c '%n %d %i %s %.9Y %.9Z' -- "${FILES[@]}" 2>/dev/null
+}
+has_sec() {
+    awk -v sec="$1" '
+        /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[[[:space:]]*/, "", s); sub(/[[:space:]]*\].*$/, "", s); if (s == sec) f = 1 }
+        END { exit !f }' "${FILES[@]}"
+}
+SNAP0="$(snap)" || SNAP0=""
+[ -r "$CONF" ] || deny "讀不到 $CONF"
+pd="$(ini pam offline_credentials_expiration)" || deny "無法解析 sssd 設定"
+if [ -z "$pd" ]; then
+    days=0
+elif [[ "$pd" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$pd" -le 24855 ]; then
+    days="$pd"
+else
+    deny "offline_credentials_expiration 的值看不懂($pd)"
+fi
+dom="$(ini sssd domains)" || deny "無法解析 sssd 設定"
+dom="${dom%%,*}"; dom="${dom//[[:space:]]/}"
+[[ "$dom" =~ ^[A-Za-z0-9._-]+$ ]] || deny "sssd 設定沒有 domains"
+sec="domain/${dom}"
+cs="$(ini "$sec" case_sensitive)" || cs=""
+case "${cs,,}" in
+    false) u="${u,,}" ;;
+    preserving)
+        if pw="$(getent -s sss passwd "$u" 2>/dev/null)"; then
+            nm="${pw%%:*}"
+            if [[ "$nm" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] && [ "${nm,,}" = "${u,,}" ]; then u="$nm"; fi
+        fi ;;
+esac
+pwf=""
+tmp=""
+trap '[ -z "$pwf" ] || rm -f "$pwf"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+online() {
+    local uri dn pw rq ca cd st base attr res e=() a
+    uri="$(ini "$sec" ldap_uri)"
+    [ -n "$uri" ] || return 3
+    base="$(ini "$sec" ldap_user_search_base)"; [ -n "$base" ] || base="$(ini "$sec" ldap_search_base)"
+    [ -n "$base" ] && [[ "$base" != *"?"* ]] || return 3
+    attr="$(ini "$sec" ldap_user_name)"; [ -n "$attr" ] || attr=uid
+    a=(-x -LLL -o nettimeout=5 -H "${uri//,/ }" -b "$base" "(${attr}=${u})" 1.1)
+    st="$(ini "$sec" ldap_id_use_start_tls | tr '[:upper:]' '[:lower:]')"
+    [ "$st" != true ] || a+=(-ZZ)
+    dn="$(ini "$sec" ldap_default_bind_dn)"
+    [ -n "$dn" ] || return 3
+    case "$(ini "$sec" ldap_default_authtok_type | tr '[:upper:]' '[:lower:]')" in ""|password) ;; *) return 3 ;; esac
+    pw="$(ini "$sec" ldap_default_authtok)"
+    [ -n "$pw" ] || return 3
+    pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 3
+    printf '%s' "$pw" > "$pwf" || return 3
+    a+=(-D "$dn" -y "$pwf")
+    rq="$(ini "$sec" ldap_tls_reqcert)"; ca="$(ini "$sec" ldap_tls_cacert)"; cd="$(ini "$sec" ldap_tls_cacertdir)"
+    e=("LDAPTLS_REQCERT=${rq:-hard}")
+    [ -z "$ca" ] || e+=("LDAPTLS_CACERT=$ca")
+    [ -z "$cd" ] || e+=("LDAPTLS_CACERTDIR=$cd")
+    local rc=0
+    res="$(env "${e[@]}" timeout 15 ldapsearch "${a[@]}" 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0) ;;
+        49|51|52|124|245|251|255) return 1 ;;
+        1) [ "$st" != true ] || return 1; return 3 ;;
+        *) return 3 ;;
+    esac
+    grep -q '^dn:' <<< "$res" || return 2
+}
+stamps_ok() { [ -d "$STAMPS" ] && [ ! -L "$STAMPS" ] && [ "$(stat -c '%u %a' "$STAMPS" 2>/dev/null)" = "0 700" ]; }
+record_online() {
+    local now
+    now="$(date +%s)" && [[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || return 0
+    if [ ! -e "$STAMPS" ] && [ ! -L "$STAMPS" ]; then mkdir -m 700 "$STAMPS" 2>/dev/null || return 0; fi
+    stamps_ok || { say "$STAMPS 不是 root 擁有、權限 700 的目錄，不記錄線上登入時間"; return 0; }
+    [ ! -d "$STAMPS/$u" ] || return 0
+    tmp="$(umask 077; mktemp "$STAMPS/.new.XXXXXX")" || return 0
+    if printf '%s\n' "$now" > "$tmp"; then mv -f "$tmp" "$STAMPS/$u" || rm -f "$tmp"; else rm -f "$tmp"; fi
+    tmp=""
+    return 0
+}
+canon() {
+    local x="$1" d
+    REPLY=""
+    if [[ "$x" == *@* ]]; then
+        d="${x##*@}"; x="${x%@*}"
+        [ -n "$x" ] && [ "${d,,}" = "${dom,,}" ] || return 1
+    fi
+    [ "$ci" = 0 ] || x="${x,,}"
+    REPLY="$x"
+}
+split_list() {
+    local -n o="$2"
+    local x p=() bad=0
+    o=()
+    IFS=, read -r -a p <<< "$1"
+    for x in "${p[@]}"; do
+        x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"
+        [ -n "$x" ] || continue
+        if canon "$x"; then o+=("$REPLY"); else bad=1; fi
+    done
+    return "$bad"
+}
+has() {
+    local x n="$1"; shift
+    for x in "$@"; do [ "$x" != "$n" ] || return 0; done
+    return 1
+}
+allowed() {
+    local c v ci pres=0 pw nm pg out line g cu unk=0 cfg=() f=() gids=() gs=() au=() ag=() du=() dg=()
+    c="$SNAP0"
+    [ -n "$c" ] && has_sec "$sec" || return 1
+    out="$(ini "$sec" "case_sensitive access_provider simple_allow_users simple_allow_groups simple_deny_users simple_deny_groups" && echo .)" || return 1
+    mapfile -t cfg <<< "$out"
+    [ "${#cfg[@]}" -eq 7 ] && [ "${cfg[6]}" = . ] || return 1
+    case "${cfg[0],,}" in ""|true) ci=0 ;; false) ci=1 ;; preserving) ci=1; pres=1 ;; *) return 1 ;; esac
+    split_list "${cfg[4]}" du || return 1
+    split_list "${cfg[5]}" dg || return 1
+    split_list "${cfg[2]}" au || true
+    split_list "${cfg[3]}" ag || true
+    case "${cfg[1],,}" in
+        ""|permit) [ "$pres" = 1 ] || { [ "$(snap)" = "$c" ] || return 1; return 0; } ;;
+        simple) ;;
+        *) return 1 ;;
+    esac
+    pw="$(getent -s sss passwd "$u" 2>/dev/null)" || return 1
+    IFS=: read -r nm _ _ pg _ <<< "$pw"
+    [[ "$nm" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] && [[ "$pg" =~ ^[0-9]+$ ]] || return 1
+    canon "$nm" || return 1; cu="$REPLY"
+    canon "$u" && [ "$REPLY" = "$cu" ] || return 1
+    if [ "${cfg[1],,}" = simple ]; then
+        gids=("$pg")
+        if line="$(getent -s sss initgroups "$u" 2>/dev/null)" && read -r -a f <<< "$line" && [ "${#f[@]}" -ge 2 ]; then
+            for g in "${f[@]:1}"; do
+                if [[ "$g" =~ ^[0-9]+$ ]]; then gids+=("$g"); else unk=1; fi
+            done
+        else
+            unk=1
+        fi
+        out="$(getent -s sss group "${gids[@]}" 2>/dev/null)" || unk=1
+        f=()
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            g="${line%%:*}"
+            if [ -n "$g" ] && canon "$g"; then gs+=("$REPLY"); f+=(x); else unk=1; fi
+        done <<< "$out"
+        [ "${#f[@]}" -ge "${#gids[@]}" ] || unk=1
+        ! has "$cu" "${du[@]}" || return 1
+        for g in "${gs[@]}"; do ! has "$g" "${dg[@]}" || return 1; done
+        [ "${#dg[@]}" -eq 0 ] || [ "$unk" = 0 ] || return 1
+        if [ "${#au[@]}" -gt 0 ] || [ "${#ag[@]}" -gt 0 ] || [ -n "${cfg[2]}${cfg[3]}" ]; then
+            v=1
+            ! has "$cu" "${au[@]}" || v=0
+            for g in "${gs[@]}"; do ! has "$g" "${ag[@]}" || v=0; done
+            [ "$v" = 0 ] || return 1
+        fi
+    fi
+    [ "$(snap)" = "$c" ] || return 1
+    u="$nm"
+    return 0
+}
+orc=0; online || orc=$?
+case "$orc" in
+    0) if allowed; then record_online; fi; exit 0 ;;
+    1) ;;
+    2) deny "NAS 上已經沒有這個帳號" ;;
+    *) deny "查詢 NAS 的設定不完整，或發生連線以外的錯誤" ;;
+esac
+case "$(ini "$sec" cache_credentials | tr '[:upper:]' '[:lower:]')" in
+    true) ;;
+    *) deny "連不到 NAS,這台沒有開離線登入(cache_credentials)" ;;
+esac
+db="/var/lib/sss/db/cache_${dom}.ldb"
+[ -s "$db" ] || deny "連不到 NAS,也沒有 sssd 快取"
+out="$(ldbsearch -H "$db" -b "cn=users,cn=${dom},cn=sysdb" "(name=${u}@${dom})" lastOnlineAuth 2>/dev/null)" \
+    || deny "連不到 NAS,也讀不到 sssd 快取"
+last="$(sed -n 's/^lastOnlineAuth: //p' <<< "$out" | head -n1)"
+[[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || last=""
+klast=""
+if stamps_ok && [ -f "$STAMPS/$u" ] && [ ! -L "$STAMPS/$u" ] && [ "$(stat -c '%u %a' "$STAMPS/$u" 2>/dev/null)" = "0 600" ]; then
+    klast="$(head -n1 "$STAMPS/$u" 2>/dev/null)"
+    [[ "$klast" =~ ^[1-9][0-9]{0,11}$ ]] || klast=""
+fi
+if [ -n "$klast" ] && { [ -z "$last" ] || [ "$klast" -gt "$last" ]; }; then last="$klast"; fi
+[ -n "$last" ] || deny "連不到 NAS,沒有在這台連得到 NAS 時登入的紀錄"
+now="$(date +%s)" || deny "取不到現在時間"
+[[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || deny "取不到現在時間"
+if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$now" ]; then
+    deny "連不到 NAS,上次在這台連得到 NAS 時登入已超過 ${days} 天"
+fi
+exit 0
+EOF
+    chmod 755 "${KEY_CHECK}.new"
+    mv "${KEY_CHECK}.new" "$KEY_CHECK"
+    cat > "${KEY_PROFILE}.new" <<EOF
+Name: SSH offline limit for LDAP users (install-sssd-ldap.sh)
+Default: no
+Priority: 0
+Account-Type: Additional
+Account:
+	[success=2 default=ignore]	pam_localuser.so
+	[success=1 default=ignore]	pam_succeed_if.so quiet service != sshd
+	required	pam_exec.so quiet ${KEY_CHECK}
+EOF
+    chmod 644 "${KEY_PROFILE}.new"
+    mv "${KEY_PROFILE}.new" "$KEY_PROFILE"
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --enable ldap-offline-key
+    grep -Eq "^[[:space:]]*account[[:space:]]+required[[:space:]]+pam_exec\.so[[:space:]]+quiet[[:space:]]+${KEY_CHECK}([[:space:]]|$)" /etc/pam.d/common-account \
+        || die "pam-auth-update 沒有加進 /etc/pam.d/common-account"
+    awk -v chk="$KEY_CHECK" '
+        { l[NR] = $0 }
+        $1 == "account" && $0 ~ ("pam_exec\\.so[[:space:]]+quiet[[:space:]]+" chk) { n++; at = NR }
+        END {
+            if (n != 1) exit 1
+            if (l[at - 1] !~ /^[[:space:]]*account[[:space:]]+\[success=1 default=ignore\][[:space:]]+pam_succeed_if\.so[[:space:]]+quiet[[:space:]]+service[[:space:]]+!=[[:space:]]+sshd/) exit 1
+            if (l[at - 2] !~ /^[[:space:]]*account[[:space:]]+\[success=2 default=ignore\][[:space:]]+pam_localuser\.so/) exit 1
+        }' /etc/pam.d/common-account && return 0
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
+    die "/etc/pam.d/common-account 裡公鑰期限檢查的三行不完整或順序不對;檢查是否手動改過,再執行 pam-auth-update"
 }
 
 write_sudoers() {
@@ -609,6 +882,7 @@ confirm() {
  sudo 群組    :${SUDO_GROUPS:-<無>}
  併入 LDAP    :${MERGE[*]:-<無>}(同名本機帳號放行,之後由 fix-local-uid.sh 併入)
  離線登入快取 :${CACHE_CREDS}
+ 離線期限     :$([ "$OFFLINE_DAYS" = 0 ] && echo "不過期" || echo "${OFFLINE_DAYS} 天")
  會修改       :${SSSD_CONF}、/etc/nsswitch.conf、PAM mkhomedir、
                ${SUDOERS_FILE}
 ======================================
@@ -686,6 +960,7 @@ install_tool() {
     patch_nsswitch
     enable_mkhomedir
     write_sudoers
+    write_key_check
     mask_sssd_sockets
 
     log "重新啟動 sssd"
@@ -738,7 +1013,7 @@ check_ssh_version() {
 set_so() {
     SO=(-o "ControlPath=${WORK}/cm-$1")
     [ -z "${T_USER[$1]}" ] || SO+=(-o "User=${T_USER[$1]}")
-    SO+=(-o ConnectTimeout=8
+    SO+=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
         -o StrictHostKeyChecking=accept-new
         -o "PreferredAuthentications=password,keyboard-interactive"
         -o NumberOfPasswordPrompts=1)
@@ -882,7 +1157,7 @@ check_conflicts() {
 
 drop_rdir() {
     r_ssh "$1" "rm -rf '${T_RDIR[$1]}'" \
-        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)"
+        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)" || true
     unset "T_RDIR[$1]"
 }
 
@@ -891,6 +1166,7 @@ run_on() {
     local i="$1" rdir cmd rc=0 base
     base="$(basename "$SELF")"
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX')" || return 1
+    [[ "$rdir" =~ ^/tmp/sssd-ldap\.[A-Za-z0-9]{6}$ ]] || { warn "遠端 mktemp 路徑不正確"; return 1; }
     T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" "${WORK}/bindpw" || { drop_rdir "$i"; return 1; }
 
@@ -904,6 +1180,7 @@ run_on() {
     [ "$TLS_REQCERT_SET" -eq 0 ] || cmd+=" --tls-reqcert $(printf '%q' "$TLS_REQCERT")"
     [ -z "$TLS_CACERT" ] || cmd+=" --tls-cacert $(printf '%q' "$TLS_CACERT")"
     [ "$CACHE_CREDS" = "false" ] && cmd+=" --no-cache-credentials"
+    [ "$OFFLINE_DAYS_SET" -eq 0 ] || cmd+=" --offline-days $(printf '%q' "$OFFLINE_DAYS")"
 
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?

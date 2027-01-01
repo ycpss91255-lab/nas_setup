@@ -5,12 +5,13 @@ load helper
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
-    for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh \
-             ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
+    for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh \
+             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $*" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
+    mkdir -p "$R/tools"; cp /repo/tools/images-common.sh "$R/tools/"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     printf 'ca\n' > "$T/ldap-ca.pem"
     cat > "$T/onboard.conf" <<CONF
@@ -52,8 +53,8 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q install-ldap-ca "$T/log/steps"
-    ! grep -q -- '--tls-cacert' "$T/log/steps"
+    ! grep -q install-ldap-ca "$T/log/steps" || false
+    ! grep -q -- '--tls-cacert' "$T/log/steps" || false
     ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--ldap-ca'
 }
 
@@ -92,5 +93,6 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
     echo "$output"
     grep -q 'ldap/install-ldap-ca.sh' "$T/tarlist"
+    grep -qx desktop/install-desktop-fixes.sh "$T/tarlist"
     ! grep -q '\.key$' "$T/tarlist"
 }
