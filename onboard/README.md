@@ -15,6 +15,7 @@
   - [驗證](#驗證)
   - [移除舊的本機帳號](#移除舊的本機帳號)
   - [上線紀錄](#上線紀錄)
+- [使用者設定 SSH key](#使用者設定-ssh-key)
 - [參考](#參考)
   - [步驟與腳本](#步驟與腳本)
   - [參數](#參數)
@@ -301,6 +302,34 @@ sudo visudo -c
 ### 上線紀錄
 
 公開 issue 只記類別、完成項目、驗證摘要與待辦。私有清單核對 DHCP、DNS，記下設定例外、備份位置、帳號搬移與刪除同意、驗證和稽核結果。敏感細節留在管理端。
+
+## 使用者設定 SSH key
+
+在自己的 Linux 或 macOS 電腦上，從專案根目錄執行 `onboard/user-ssh-key.sh`。把範例中的 `user-a` 換成你的登入帳號，`--guide` 指向 NAS 上的 `lab-info/ssh/<代號>/README.md`。腳本會依表格的「完整名稱」欄逐台安裝公鑰，並讓你用第一欄的短名稱連線。
+
+已有金鑰時，`--key` 填私鑰路徑，腳本只會傳送對應的 `.pub` 公鑰。
+
+```bash
+bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
+```
+
+要建立新的金鑰，改用 `--new`，依照 `ssh-keygen` 提示設定通關密語。
+
+```bash
+bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --new ~/.ssh/key-a
+```
+
+省略 `--key` 和 `--new` 可用編號選擇金鑰或建立新的。加上 `--yes` 可略過操作確認，這時必須指定金鑰路徑，SSH 仍可能詢問登入密碼。
+
+重跑 `setup` 會跳過已能用金鑰登入的主機，不會重複加入相同的公鑰。每次都會重寫 `~/.ssh/config.d/lab-hosts.conf`，並確保 `~/.ssh/config` 第一行載入 `config.d/*.conf`。若有主機失敗，腳本會繼續處理其他主機，最後以結束碼 3 結束。排除問題後可重跑原指令。
+
+要移除公鑰，請使用相同的主機清單和金鑰路徑。
+
+```bash
+bash onboard/user-ssh-key.sh remove --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
+```
+
+`remove` 只刪除遠端 `authorized_keys` 中與公鑰完全相同的行。即使部分主機失敗，也會刪除本機的 `lab-hosts.conf`，保留 `Include` 行和本機金鑰。
 
 ## 參考
 
