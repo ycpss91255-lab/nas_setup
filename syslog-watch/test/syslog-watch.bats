@@ -41,7 +41,7 @@ setup() {
     grep -F '${NODES_DIR}:/nodes:ro' compose.yaml
     grep -F 'NODES_NAME: ${NODES_NAME}' compose.yaml
     grep -F 'tmpfs: [/nodes/secrets]' compose.yaml
-    grep -F 'user: "65534:0"' compose.yaml
+    grep -F 'user: "0:0"' compose.yaml
     grep -F 'cap_drop: [ALL]' compose.yaml
     grep -F "test -d '/private/secrets'" cmd
     grep -F 'chgrp 0 /share/Container/syslog-watch/state' cmd
