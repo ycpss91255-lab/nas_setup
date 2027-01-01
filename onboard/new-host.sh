@@ -319,10 +319,14 @@ probe_display() (
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o ConnectTimeout=10 "$LOGIN@$1" '
             set -e
-            if [ -e /proc/device-tree ]; then [ -x /proc/device-tree/ ] || exit 1; fi
+            if [ -e /proc/device-tree ] || [ -L /proc/device-tree ]; then [ -x /proc/device-tree/ ] || exit 1; fi
             if [ -e /proc/device-tree/model ]; then
-                model="$(tr -d "\\0" < /proc/device-tree/model)" && [ -n "$model" ] || exit 1
-                case "$model" in "Raspberry Pi"*) echo rpi; exit 0 ;; esac
+                model="$(tr -d "\\0" < /proc/device-tree/model)" || exit 1
+                case "$model" in
+                    "Raspberry Pi"*) echo rpi; exit 0 ;;
+                    *[![:space:]]*) ;;
+                    *) exit 1 ;;
+                esac
             fi
             [ -r /sys/bus/pci/devices ] && [ -x /sys/bus/pci/devices ] || exit 1
             for d in /sys/bus/pci/devices/*; do
