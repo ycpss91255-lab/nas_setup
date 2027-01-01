@@ -454,13 +454,14 @@ mh_remote() {
 }
 
 mh_rounds() {
-    local h rc=0 stop=0 failed=0 next=0 verified=$((!mh_sudo)) mh_archive
+    local h rc=0 stop=0 failed=0 next=0 verified=$((!mh_sudo))
     local -a ready=() batch=()
     local -A state=() sec=() code=()
-    mh_logs || return 1
-    mh_archive=$MH_LOG_DIR/files.tar
-    if ! (umask 077; tar -C "$mh_root" -b 1 -cf "$mh_archive" -- "${mh_files[@]}"); then
-        rm -f -- "$mh_archive"
+    declare -gA MH_STATE=() MH_RC=() MH_SEC=()
+    MH_ORDER=("${mh_selected[@]}")
+    for h in "${mh_selected[@]}"; do MH_STATE[$h]=skipped MH_RC[$h]=0 MH_SEC[$h]=0; done
+    mh_logs && mh_archive=$(mktemp "$MH_LOG_DIR/files.XXXXXXXX") || return 1
+    if ! tar -C "$mh_root" -b 1 -cf "$mh_archive" -- "${mh_files[@]}"; then
         echo '無法打包要傳送的檔案，沒有連線' >&2
         return 1
     fi
@@ -491,7 +492,6 @@ mh_rounds() {
             state[$h]=${MH_STATE[$h]} sec[$h]=${MH_SEC[$h]} code[$h]=${MH_RC[$h]}
         done
     fi
-    rm -f -- "$mh_archive"
     MH_ORDER=("${mh_selected[@]}")
     for h in "${mh_selected[@]}"; do
         MH_STATE[$h]=${state[$h]} MH_SEC[$h]=${sec[$h]} MH_RC[$h]=${code[$h]}
@@ -562,6 +562,7 @@ mh_cli() {
         run|each) shift ;;
         *) mh_usage >&2; return 2 ;;
     esac
+    declare -gA MH_TARGET
     mh_root=$(dirname -- "${BASH_SOURCE[0]}")/..
     while (( $# )); do
         case $1 in
@@ -645,6 +646,8 @@ mh_cli() {
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     set +ax
+    mh_archive=
+    trap '[[ ! $mh_archive ]] || rm -f -- "$mh_archive"' EXIT
     unset mh_password mh_value mh_part
     mh_cli "$@"
 fi
