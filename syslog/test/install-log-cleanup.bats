@@ -1,0 +1,150 @@
+#!/usr/bin/env bats
+
+setup() {
+    S="$(mktemp -d)"
+    export S PATH="$S/bin:$PATH"
+    deploy="$BATS_TEST_DIRNAME/../install-log-cleanup.sh"
+    cron="$S/etc/config/crontab"
+    target="$S/share/Container/log-cleanup"
+    mkdir -p "$S/bin" "$S/etc/config" "$S/share/nas-backup" "$S/share/Container"
+    printf '%s\n' '0 3 * * * /bin/true' '* * * * * /bin/true #nas_setup-sim-watchdog' > "$cron"
+    cp "$cron" "$S/original"
+    echo '  dummy admin password  ' > "$S/pw"
+    echo wrong > "$S/wrong"
+    chmod 600 "$S/pw" "$S/wrong"
+    cat > "$S/bin/ssh" <<'EOF'
+#!/bin/bash
+set -eu
+remote=${!#}
+[[ $remote == 'bash -s -- '* ]] || exit 1
+read -ra args <<< "${remote#bash -s -- }"
+sed "
+    s@/etc/config@$S/etc/config@g
+    s@/share/@$S/share/@g
+    s@/usr/bin/crontab@$S/bin/crontab@g
+    s@/usr/local/Python3/bin/python3@$S/bin/nas-python@g
+" > "$S/stdin"
+exec bash -s -- "${args[@]}" < "$S/stdin"
+EOF
+    cat > "$S/bin/sudo" <<'EOF'
+#!/bin/bash
+set -eu
+echo "$*" >> "$S/sudo.log"
+[[ $1 != -k ]] || exit 0
+[[ $1 == -S && $2 == -p && $3 == '' ]] || exit 2
+shift 3
+IFS= read -r password
+[[ $password == "$(<"$S/pw")" ]] || exit 1
+exec "$@"
+EOF
+    cat > "$S/bin/crontab" <<'EOF'
+#!/bin/bash
+cp "$1" "$S/loaded"
+EOF
+    cat > "$S/bin/nas-python" <<'EOF'
+#!/bin/bash
+[[ $1 == -I && $2 == "$S/share/Container/log-cleanup/log-cleanup.py" ]] || exit 1
+[[ " $* " == *" --dry-run "* ]] || exit 1
+echo '試跑結果 732'
+EOF
+    cat > "$S/bin/chown" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$S/chown.log"
+EOF
+    chmod +x "$S"/bin/*
+}
+
+teardown() { rm -rf "$S"; }
+
+deploy_action() {
+    local action=$1
+    shift
+    if [ "$action" != check ]; then
+        set -- --password-file "${password_file:-$S/pw}" "$@"
+    fi
+    run bash "$deploy" "$action" --nas 192.0.2.1 "$@"
+    echo "$output"
+    [ -f "$deploy" ]
+}
+
+install_cleanup() {
+    deploy_action install --host 192.0.2.2 --days 45 --percent 85
+    [ "$status" -eq 0 ]
+}
+
+@test "安裝及重裝保留其他排程，只有一行清理排程" {
+    for _ in 1 2; do
+        install_cleanup
+        cmp "$BATS_TEST_DIRNAME/../log-cleanup.py" "$target/log-cleanup.py"
+        [ "$(stat -c %a "$target/log-cleanup.py")" = 755 ]
+        [ -d "$target/state" ]
+        [ "$(stat -c %a "$target/state")" = 700 ]
+        grep -v '#nas_setup-log-cleanup$' "$cron" > "$S/other"
+        cmp "$S/original" "$S/other"
+        [ "$(grep -c '#nas_setup-log-cleanup$' "$cron")" -eq 1 ]
+        job=$(grep '#nas_setup-log-cleanup$' "$cron")
+        [[ $job == "7 * * * * $S/bin/nas-python -I $target/log-cleanup.py "* ]]
+        for arg in '--host 192.0.2.2' '--days 45' '--percent 85' "--user $(id -un)" "--state $target/state/" '--dir '; do
+            [[ $job == *"$arg"* ]]
+        done
+        cmp "$cron" "$S/loaded"
+    done
+}
+
+@test "檢查成功時顯示試跑結果，不使用 sudo" {
+    install_cleanup
+    rm -f "$S/sudo.log"
+    deploy_action check
+    [ "$status" -eq 0 ]
+    [[ $output == *'試跑結果 732'* ]]
+    [ ! -e "$S/sudo.log" ]
+}
+
+@test "未安裝、缺少排程、腳本異動或缺少狀態目錄時檢查失敗" {
+    deploy_action check
+    [ "$status" -ne 0 ]
+    install_cleanup
+    rm -f "$S/sudo.log"
+    cp "$S/original" "$cron"
+    deploy_action check
+    [ "$status" -ne 0 ]
+    cp "$S/loaded" "$cron"
+    echo changed >> "$target/log-cleanup.py"
+    deploy_action check
+    [ "$status" -ne 0 ]
+    cp "$BATS_TEST_DIRNAME/../log-cleanup.py" "$target/log-cleanup.py"
+    mv "$target/state" "$S/saved"
+    deploy_action check
+    [ "$status" -ne 0 ]
+    [ ! -e "$S/sudo.log" ]
+}
+
+@test "移除腳本、狀態與清理排程，保留其他排程" {
+    install_cleanup
+    echo '{}' > "$target/state/history.json"
+    deploy_action remove
+    [ "$status" -eq 0 ]
+    cmp "$S/original" "$cron"
+    cmp "$cron" "$S/loaded"
+    [ ! -e "$target/log-cleanup.py" ]
+    [ ! -e "$target/state" ]
+}
+
+@test "密碼錯誤時不變更排程或安裝檔案" {
+    password_file="$S/wrong" deploy_action install --host 192.0.2.2
+    [ "$status" -ne 0 ]
+    grep -F -- '-S' "$S/sudo.log"
+    cmp "$S/original" "$cron"
+    [ ! -e "$S/loaded" ]
+    [ ! -e "$target" ]
+    [ -z "$(ls -A "$S/share/nas-backup")" ]
+}
+
+@test "安裝少了 --host 在連線前拒絕" {
+    deploy_action install
+    [ "$status" -ne 0 ]
+    [[ $output == *--host* ]]
+    [ ! -e "$S/stdin" ]
+    cmp "$S/original" "$cron"
+    [ ! -e "$target" ]
+}
