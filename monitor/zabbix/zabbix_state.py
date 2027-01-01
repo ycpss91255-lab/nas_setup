@@ -483,5 +483,6 @@ def restore(call, auth, data, order, log=print):
         if existing and not failed:
             attempt(f"delete {obj}", call, obj + ".delete", existing, auth)
     if failed:
-        failed.append("created objects were kept, fix the errors above and run remove again")
+        kept = "; ".join(f"{obj} {', '.join(ids)}" for obj, ids in data["created"].items() if ids)
+        failed.append(f"created objects were kept, fix the errors above and run remove again: {kept}")
     return failed + problems

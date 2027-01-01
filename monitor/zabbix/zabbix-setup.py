@@ -734,6 +734,8 @@ def run():
                     directory["bind_password"] = password
         problems = restore(call, auth, data, ("dashboard", "token", "user", "userdirectory", "usergroup",
                                               "role", "host", "trigger", "item", "usermacro", "template", "hostgroup"), log)
+        if problems:
+            die("\n".join(problems))
         if "token_digest" in data:
             try:
                 with open(TOKEN_FILE, "rb") as f:
@@ -742,8 +744,6 @@ def run():
                     os.unlink(TOKEN_FILE)
             except FileNotFoundError:
                 pass
-        if problems:
-            die("\n".join(problems))
         os.unlink(path)
         log("setup remove done")
         return
