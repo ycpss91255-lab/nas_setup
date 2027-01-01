@@ -55,6 +55,7 @@ remove-apt,gnome-taquin
 remove-apt,gnome-tetravex
 remove-apt,libreoffice-common
 remove-apt,libreoffice-core
+remove-apt,firefox
 remove-apt,thunderbird
 remove-apt,rhythmbox
 remove-apt,shotwell
