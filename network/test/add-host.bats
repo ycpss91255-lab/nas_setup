@@ -678,7 +678,7 @@ PY
     done
 }
 
-@test "add-host:自動挑號時兩邊的 MAC 不一致，或有回應但查不到 MAC，就不當成這台" {
+@test "add-host:自動挑號時沒回應、查不到 MAC 或兩邊的 MAC 不一致，就不當成這台" {
     while read -r pinged near far; do
         : > "$T/up"
         [ "$pinged" = no ] || echo 192.0.2.47 > "$T/up"
@@ -693,23 +693,19 @@ yes none 02:00:00:00:00:01
 yes 02:aa:00:00:00:47 02:00:00:00:00:01
 yes 02:00:00:00:00:01 02:aa:00:00:00:47
 no 02:00:00:00:00:01 02:aa:00:00:00:47
+no none 02:00:00:00:00:01
+no 02:00:00:00:00:01 02:00:00:00:00:01
 CASES
 }
 
-@test "add-host:NAS 記得這台的好幾個 IP 時，優先用現在有回應的；都沒回應就用第一個" {
-    printf '192.0.2.%s       0x1         0x2         02:00:00:00:00:01     *        eth0\n' 60 70 > "$T/nas/arp"
-    printf '192.0.2.60 none\n192.0.2.70 02:00:00:00:00:01\n' > "$T/neigh"
+@test "add-host:NAS 記得這台的好幾個 IP 時，只用現在有回應的" {
+    printf '192.0.2.%s       0x1         0x2         02:00:00:00:00:01     *        eth0\n' 47 70 > "$T/nas/arp"
+    printf '192.0.2.47 none\n192.0.2.70 02:00:00:00:00:01\n' > "$T/neigh"
     echo 192.0.2.70 > "$T/up"
     run ah add box-02 02:00:00:00:00:01 --dry-run
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'IP:192.0.2.70(自動選出)' <<< "$output"
-    : > "$T/up"
-    printf '192.0.2.60 none\n192.0.2.70 none\n' > "$T/neigh"
-    run ah add box-02 02:00:00:00:00:01 --dry-run
-    echo "$output"
-    [ "$status" -eq 0 ]
-    grep -qx 'IP:192.0.2.60(自動選出)' <<< "$output"
 }
 
 @test "add-host:DNS 那行有行尾註解，重跑不會重複加" {
