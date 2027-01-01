@@ -61,13 +61,20 @@ bump() {
     printf '%s %s %s\n' "$count" "$first" "$extra" 2>/dev/null > "$1" || { fire=0 full=1; }
 }
 
+category() {
+    case "$1" in
+        account) printf account ;;
+        device) printf device ;;
+    esac
+}
+
 flush() {
     load "$state/g-$1"
     if [ "$expired" = 1 ] && [ -f "$state/g-$1" ]; then
         if [ "$extra" -gt 0 ]; then
             names=
-            [ ! -f "$state/g-$1-names" ] || names=" $(tr '\n' ' ' < "$state/g-$1-names" | cut -c1-300)"
-            add_alert "suppressed $extra $1 alerts in the last ${window}m:${names% }"
+            [ ! -f "$state/g-$1-names" ] || names="$(tr '\n' ' ' < "$state/g-$1-names" | cut -c1-300)"
+            add_alert "Wi-Fi alert summary: $extra $(category "$1") alerts suppressed in the last $window min: ${names% }"
         fi
         rm -f "$state/g-$1" "$state/g-$1-names"
     fi
@@ -81,7 +88,7 @@ budget() {
         count=$((count + 1))
     else
         if [ "$extra" = 0 ]; then
-            add_alert "further $1 alerts suppressed until $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null) (limit $max per ${window}m)"
+            add_alert "Wi-Fi alerts paused: further $(category "$1") alerts suppressed until $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null) (limit $max per $window min)."
         fi
         extra=$((extra + 1))
         if [ -n "$3" ] && [ "$(wc -l < "$state/g-$1-names" 2>/dev/null || echo 0)" -lt 5 ]; then
@@ -94,6 +101,8 @@ budget() {
 flush account
 flush device
 
+shown() { case "$1" in '' | '<invalid>') printf unknown ;; *) printf %s "$1" ;; esac; }
+
 account="$state/a-$(key "$name")"
 device="$state/d-$(key "$cli")"
 if [ "$kind" = ok ]; then
@@ -101,13 +110,13 @@ if [ "$kind" = ok ]; then
 else
     if [ "$kind" = fail ] && [ "$name" != '<invalid>' ]; then
         bump "$account"
-        [ "$fire" = 0 ] || budget account "repeated login failures: [$name] count=$count within ${window}m (client $client cli $cli)" "$name"
+        [ "$fire" = 0 ] || budget account "Wi-Fi login failures: account $name failed $count times in $window min (AP $client, device $(shown "$cli"))." "$name"
     fi
     case "$cli" in
         '' | '<invalid>') ;;
         *)
             bump "$device"
-            [ "$fire" = 0 ] || budget device "repeated login failures from device: cli $cli count=$count within ${window}m (client $client last [$name])" "$cli"
+            [ "$fire" = 0 ] || budget device "Wi-Fi login failures: device $cli failed $count times in $window min, last account $(shown "$name") (AP $client)." "$cli"
             ;;
     esac
 fi
