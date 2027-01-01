@@ -36,7 +36,7 @@ NAS 的系統設定與重要資料每天用 NAS 內建的 Hybrid Backup Sync 3(H
 - 名為 `state` 的資料夾會被略過，新服務的重要資料不要放在這類資料夾。歡迎信的分享連結對應紀錄不會備份。重建後要自行檢查舊連結。第一次同步時，歡迎信服務會把現有帳號都當成已通知，不會重寄。
 - `Container` 以外的程式由各自的部署腳本重新安裝。到期日提醒的清單目前沒有備份，重建後要重填（#795）。
 
-新增或搬移服務後，在管理電腦執行唯讀檢查，確認各容器的 compose 資料夾和掛載的共用資料夾都在備份範圍。只採計來源含 `nas-backup` 的備份工作。工作須啟用、有排程、開啟加密，且不能略過隱藏檔。
+新增或搬移服務後，在管理電腦執行唯讀檢查，確認各容器的 compose 資料夾和掛載的共用資料夾都在備份範圍。停止中的容器也會檢查。只採計來源含 `nas-backup` 的備份工作。工作須啟用、有排程、開啟加密，且不能略過隱藏檔。
 
 ```sh
 bash backup/check-scope.sh --nas <NAS 的 SSH 目標>
@@ -44,7 +44,9 @@ bash backup/check-scope.sh --nas <NAS 的 SSH 目標>
 
 - 每個採計的工作都要涵蓋應備份的資料夾。只要有一個漏掉，就會顯示 `沒有備份 <容器>：<路徑>`。到 HBS3 → 備份與還原 → 工作 → 編輯，補齊各工作的來源。不要另開新工作。
 - 顯示 `備份工作 <工作名稱> 會略過隱藏檔` 時，取消排除隱藏檔，才能備份 `.env`。
-- 被篩選條件略過時，只有可重建的 `Container/welcome-mail/state`、`Container/log-forwarder/state`、`Container/syslog-watch/state`、`Container/login-watch/state` 及其子路徑只提醒一次。其他路徑會顯示 `<容器> 的 <路徑> 會被篩選條件略過`，檢查失敗。
+- 管理電腦透過管線讀取工作設定，不寫入暫存檔。工作設定的 JSON 損壞，或備份工作缺少 `backup.source`、`filter.hidden`、`filter.name.exclude` 任一欄位或型別錯誤時，檢查失敗。兩個篩選欄位的值為 `null` 表示未設定篩選。
+- NAS 會列出掛載與 compose 資料夾下最多四層的子目錄，跳過 `monitor-data/zabbix/postgres` 和 `syslog`。管理電腦再比對各工作的排除樣式。讀不到子目錄時會提醒並列出路徑，檢查失敗。
+- 每個被略過的路徑只列一次。可重建的 `Container/welcome-mail/state`、`Container/log-forwarder/state`、`Container/syslog-watch/state`、`Container/login-watch/state` 及其子路徑只提醒。其他路徑會顯示 `<容器> 的 <路徑> 會被篩選條件略過`，檢查失敗。
 - Docker volume 只提醒一次，不算失敗。
 - 通過時顯示 `備份範圍完整，共 N 個容器`，有提醒時加上 `，另有 M 個提醒`。
 
