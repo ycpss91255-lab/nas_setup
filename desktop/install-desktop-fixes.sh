@@ -18,6 +18,7 @@ PAM_LINE="pam_succeed_if.so quiet uid >= 60578 uid <= 60705"
 SPICE="spice-vdagent.service"
 
 WORK=""
+unset pw _v
 T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=(); T_RDIR=(); T_TODO=(); T_OUT=()
 SO=(); REASON=""
 
@@ -630,6 +631,7 @@ remote_main() {
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}(要處理:${T_TODO[$i]:-無})"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    if [ ${#ok[@]} -eq 0 ] && [ "$check" = batch_result ]; then B_STATUS=0; batch_finish "${args[@]}" || true; fi
     [ ${#ok[@]} -gt 0 ] || die "沒有可以處理的機器,沒有修改任何東西"
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
