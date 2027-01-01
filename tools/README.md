@@ -124,6 +124,6 @@ tools/check-images.sh --nas <SSH 目標> <功能>/images.lock
 tools/test/run.sh
 ```
 
-- 在 `ubuntu:24.04` 容器裡執行，沒有網路,repo 唯讀掛載。
+- 在 `ubuntu:26.04` 容器裡執行，沒有網路,repo 唯讀掛載。
 - `ssh`、管理電腦的 `docker`、NAS 上的 `docker` 與 `getcfg` 都用假指令代替，不會連線到 NAS,也不會拉映像檔。
 - 換映像檔:`TEST_IMAGE=ubuntu:22.04 tools/test/run.sh`。

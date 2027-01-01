@@ -36,7 +36,7 @@ services:
     depends_on: [server]
     group_add: ["0"]
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     environment:
       ZBX_SERVER_HOST: server
       ZBX_SERVER_NAME: Zabbix
@@ -81,9 +81,12 @@ services:
     environment:
       ZBX_URL: http://web:8080/api_jsonrpc.php
       PROVISION_INTERVAL: "3600"
+      LDAP_HOST: ""
+      LDAP_PORT: "636"
     volumes:
       - /share/Container/monitor/zabbix/zabbix-provision.py:/opt/zabbix/zabbix-provision.py:ro
       - /share/Container/monitor/zabbix/secrets/provision:/run/zabbix/provision:ro
+      - /share/Container/monitor/zabbix/ldap-ca.pem:/run/zabbix/ldap-ca.pem:ro
     logging: *log
   alert:
     image: python:3.13.18-alpine

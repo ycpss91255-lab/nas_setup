@@ -110,7 +110,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     mkdir -p /etc/sssd
     printf '[domain/x]\nsimple_allow_groups = grp-a, grp-b\n' > /etc/sssd/sssd.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a \
-        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -ne 0 ]
@@ -123,7 +123,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     stub systemctl
     stub getent 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
-        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -eq 0 ]
@@ -137,7 +137,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
         : > /etc/sssd/sssd.conf
         for d in $order; do printf '[domain/%s]\nsimple_allow_groups = grp-%s\n' "$d" "$d" >> /etc/sssd/sssd.conf; done
         run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups "grp-${order%% *}" \
-            --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+            --skip hostname,admin,tailscale,timesync,apthold,folders,docker,rootless,syslog,hostaudit,monitor,audit
         echo "$order: $output"
         [ "$status" -eq 0 ]
     done
@@ -152,7 +152,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     stub systemctl
     stub getent 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
-        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -ne 0 ]
@@ -167,7 +167,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     stub systemctl
     stub getent 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
-        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -eq 0 ]
@@ -176,7 +176,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 @test "verify:不該有共用資料夾卻還有時列為問題" {
     printf 'personal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-shared \
-        --skip hostname,admin,tailscale,timesync,ldap,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,docker,rootless,syslog,hostaudit,monitor,audit
     rm -f /etc/nas-folders.conf
     echo "$output"
     [ "$status" -ne 0 ]
@@ -222,14 +222,14 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 @test "verify:個人與共用資料夾都不掛時,沒有 NAS 資料夾算通過" {
     stub findmnt 'exit 1'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-folders \
-        --skip hostname,admin,tailscale,timesync,ldap,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,docker,rootless,syslog,hostaudit,monitor,audit
     echo "$output"
     [ "$status" -eq 0 ]
 }
 
 @test "verify:monitor 與 GPU exporter 的埠沒有回應時列為問題" {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --gpu-exporter \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,audit
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"9100"* ]]
@@ -238,7 +238,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 
 @test "verify:monitor 跳過時不檢查 9100" {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,audit,monitor
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,audit,monitor
     echo "$output"
     [ "$status" -eq 0 ]
 }
@@ -265,7 +265,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     cp /repo/onboard/verify.sh "$T/v/onboard/"
     printf '#!/bin/bash\necho "$*" > %s/log/rcheck\necho "  OK   有 rootlesskit"\necho "  NG   rootful socket 還有 ACL"\nexit 1\n' "$T" > "$T/v/ldap/install-rootless-docker.sh"
     run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 --ldap-user rlcheck \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,syslog,hostaudit,monitor,audit
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"OK   rootless:有 rootlesskit"* ]]
@@ -276,11 +276,11 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 @test "verify:--rootless no 時有 rootless 設定列為問題" {
     mkdir -p /usr/local/sbin; : > /usr/local/sbin/lab-rootless-docker
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,syslog,hostaudit,monitor,audit
     rm -f /usr/local/sbin/lab-rootless-docker
     [ "$status" -ne 0 ]
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,syslog,hostaudit,monitor,audit
     [ "$status" -eq 0 ]
 }
 
@@ -297,7 +297,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
     setfacl -m g:4242:rw /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock
     echo "$output"
     [ "$status" -ne 0 ]
@@ -309,7 +309,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
     chown root:root /run/docker.sock; chmod 660 /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock
     echo "$output"
     [ "$status" -ne 0 ]
@@ -324,7 +324,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     useradd -M -u 1000009 vldap
     usermod -aG docker vldap
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock; userdel vldap
     echo "$output"
     [ "$status" -ne 0 ]
@@ -337,7 +337,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
     stub getfacl 'exit 1'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock
     echo "$output"
     [ "$status" -ne 0 ]
@@ -349,7 +349,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     printf '[domain/x]\nldap_uri = ldaps://nas.example.org:636\nldap_tls_reqcert = allow\n' > /etc/sssd/sssd.conf
     stub systemctl
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --ldap-ca \
-        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -ne 0 ]
@@ -361,7 +361,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     printf '[domain/x]\nldap_uri = ldaps://nas.example.org:636\nldap_tls_reqcert = allow\n' > /etc/sssd/sssd.conf
     stub systemctl
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -eq 0 ]
@@ -375,7 +375,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     stub systemctl 'exit 0'
     stub logger 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,hostaudit,monitor,audit
     echo "$output"
     [ "$status" -eq 0 ]
     line="$(calls | grep '^logger ')"
@@ -390,7 +390,7 @@ vdocker() {
 }
 vdocker_run() {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock; cat "$T/group.orig" > /etc/group; rm -rf /etc/sssd
     echo "$output"
 }
@@ -411,7 +411,7 @@ add_ghost() {
     mkdir -p /etc/sssd
     printf '[domain/x]\nmin_id = 1000000\n' > /etc/sssd/sssd.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,rootless,syslog,hostaudit,monitor,audit
     echo "$output"
     [ "$status" -eq 0 ]
     printf '[domain/x]\nmin_id = 1\n' > /etc/sssd/sssd.conf
@@ -425,9 +425,32 @@ add_ghost() {
     if getent group docker >/dev/null; then groupdel docker; fi
     rm -f /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,rootless,syslog,hostaudit,monitor,audit
     cat "$T/group.orig" > /etc/group; [ ! -e "$T/gshadow.orig" ] || cat "$T/gshadow.orig" > /etc/gshadow
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"驗證結果"* ]]
+}
+
+@test "verify:--help 的 --skip 清單在 timesync 後列出 apthold" {
+    run bash /repo/onboard/verify.sh --help
+    [ "$status" -eq 0 ]
+    grep -q -- '--skip .*timesync,apthold,ldap' <<< "$output"
+}
+
+@test "verify:timesync 後執行 apt-hold check,失敗列為問題,--skip apthold 可略過" {
+    mkdir -p "$T/v/onboard"
+    cp /repo/onboard/verify.sh "$T/v/onboard/"
+    printf 'echo timesync >> "$T/log/steps"\n' > "$T/v/onboard/time-sync.sh"
+    printf 'echo "apthold $*" >> "$T/log/steps"\necho fake-hold-error\nexit 1\n' > "$T/v/onboard/apt-hold.sh"
+    skip_list=hostname,admin,tailscale,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+    v=(bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 --nas 192.0.2.10)
+    run "${v[@]}" --skip "$skip_list"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *NG*fake-hold-error* ]]
+    [ "$(cat "$T/log/steps")" = $'timesync\napthold check' ]
+    : > "$T/log/steps"
+    run "${v[@]}" --skip "$skip_list,apthold"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/log/steps")" = timesync ]
 }

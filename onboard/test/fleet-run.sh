@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-UBUNTU="${UBUNTU:-24.04}"
+UBUNTU="${UBUNTU:-26.04}"
 ID="fleet-$$-$RANDOM"
 IMAGE="nas-setup-onboard-test:${ID}"
 NET="$ID"; VOL="$ID-keys"
