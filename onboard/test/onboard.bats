@@ -2253,6 +2253,12 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     ! grep -q 'port-policy' "$T/log/steps" || false
 }
 
+@test "onboard 文件說明 new-host.sh 先更新 DHCP 與 NFS 名單，才發現缺少 PORT_POLICY 主機設定檔" {
+    local doc
+    doc=$(sed -n '/^### 對外 port 限制$/,/^##/p' /repo/onboard/README.md)
+    [[ "$doc" =~ new-host\.sh.*(先|已).*DHCP.*NFS.*名單.*(才|之後).*(缺|沒有|找不到).*(主機|\.conf) ]]
+}
+
 @test "onboard:PORT_POLICY 缺主機檔或設定不合格時停下,不連線" {
     ports_conf; ports_ssh
     touch "$T/bad"
