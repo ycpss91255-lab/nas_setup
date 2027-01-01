@@ -20,7 +20,7 @@ case $action in
     add|remove|deploy|sync|check) shift ;;
     *) fail '請指定 add、remove、deploy、sync 或 check' ;;
 esac
-host='' name='' vendor='' product='' serial='' port='' group='' login='' password_file='' kill=''
+host='' name='' vendor='' product='' serial='' port='' login='' password_file='' kill=''
 while (($#)); do
     case $1 in
         --kill)
@@ -30,7 +30,7 @@ while (($#)); do
             continue ;;
         --host|--conf|--login|--password-file) ;;
         --name) [[ $action == add || $action == remove ]] || fail '不接受設備名稱' ;;
-        --vendor|--product|--serial|--port|--group) [[ $action == add ]] || fail '不接受設備欄位' ;;
+        --vendor|--product|--serial|--port) [[ $action == add ]] || fail '不接受設備欄位' ;;
         *) fail "未知參數 $1" ;;
     esac
     (($# >= 2)) && [[ -n $2 && $2 != *$'\n'* ]] || fail "參數錯誤 $1"
@@ -41,14 +41,15 @@ done
 [[ $host || $action == check ]] || fail '請指定 --host'
 [[ ! $login || $login =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || fail '登入名稱錯誤'
 if [[ $action == add || $action == remove ]]; then
-    [[ $name && $name$vendor$product$serial$port$group != *,* ]] || fail '設備欄位錯誤'
+    [[ $name && $name$vendor$product$serial$port != *,* ]] || fail '設備欄位錯誤'
 fi
 
-table='' hosts_list='' hours=72 stale=revoke revoke=block
+table='' hosts_list='' group='' hours=72 stale=revoke revoke=block
 while IFS= read -r line || [[ $line ]]; do
     case $line in
         TABLE=*) table=${line#*=} ;;
         HOSTS_LIST=*) hosts_list=${line#*=} ;;
+        GROUP=*) group=${line#*=} ;;
         MAX_STALE_HOURS=*) hours=${line#*=} ;;
         ON_STALE=*) stale=${line#*=} ;;
         ON_REVOKE=*) revoke=${line#*=} ;;
@@ -56,6 +57,7 @@ while IFS= read -r line || [[ $line ]]; do
         *) fail '設定檔格式錯誤' ;;
     esac
 done < "$conf"
+[[ $group =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] || fail '設定錯誤：GROUP'
 [[ -f $table && -f $hosts_list ]] || fail '找不到對應表或主機清單'
 if [[ $action == add || $action == remove || $action == deploy ]]; then
     exec {table_lock}>> "$table.lock"
@@ -83,7 +85,7 @@ cleanup_remote() {
     fi
 }
 trap 'cleanup_remote || true; limited rm -rf -- "$work"' EXIT
-printf 'MAX_STALE_HOURS=%s\nON_STALE=%s\nON_REVOKE=%s\n' "$hours" "$stale" "$revoke" > "$work/config"
+printf 'GROUP=%s\nMAX_STALE_HOURS=%s\nON_STALE=%s\nON_REVOKE=%s\n' "$group" "$hours" "$stale" "$revoke" > "$work/config"
 removed=0
 {
     IFS= read -r header || [[ $header ]]
@@ -97,7 +99,7 @@ removed=0
         fi
     done
     if [[ $action == add ]]; then
-        printf '%s,%s,%s,%s,%s,%s,%s\n' "$host" "$name" "$vendor" "$product" "$serial" "$port" "$group"
+        printf '%s,%s,%s,%s,%s,%s\n' "$host" "$name" "$vendor" "$product" "$serial" "$port"
     fi
 } < "$table" > "$work/table"
 [[ $action != remove || $removed == 1 ]] || fail '找不到唯一的設備'

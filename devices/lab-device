@@ -34,7 +34,8 @@ DEV = Path("/dev")
 SYS = Path("/sys")
 PROC = Path("/proc")
 SUBUID = Path("/etc/subuid")
-Device = namedtuple("Device", "host name vendor product serial port group")
+Device = namedtuple("Device", "host name vendor product serial port")
+GROUP_PATTERN = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"
 Node = namedtuple("Node", "name path number devpath")
 ERRORS = (OSError, ValueError, subprocess.SubprocessError, csv.Error, struct.error)
 XATTR = "system.posix_acl_access"
@@ -61,8 +62,8 @@ def log(message):
 def valid_device(fields):
     patterns = (r"[A-Za-z0-9_][A-Za-z0-9_.-]*", r"[a-z0-9][a-z0-9-]{0,30}",
                 r"[0-9a-f]{4}", r"[0-9a-f]{4}", r"[A-Za-z0-9._:-]{0,64}",
-                r"(?:[0-9]+-[0-9]+(?:\.[0-9]+)*)?", r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
-    return (isinstance(fields, list) and len(fields) == 7 and any(fields[4:6])
+                r"(?:[0-9]+-[0-9]+(?:\.[0-9]+)*)?")
+    return (isinstance(fields, list) and len(fields) == len(Device._fields) and any(fields[4:6])
             and all(isinstance(v, str) and re.fullmatch(p, v) for p, v in zip(patterns, fields)))
 
 
@@ -94,7 +95,7 @@ def parse_table(text):
 
 def parse_config(text):
     config = dict(MAX_STALE_HOURS="72", ON_STALE="revoke", ON_REVOKE="block")
-    patterns = dict(MAX_STALE_HOURS="[0-9]+", ON_STALE="revoke|keep", ON_REVOKE="block|kill")
+    patterns = dict(GROUP=GROUP_PATTERN, MAX_STALE_HOURS="[0-9]+", ON_STALE="revoke|keep", ON_REVOKE="block|kill")
     for line in text.splitlines():
         if not line:
             continue
@@ -102,6 +103,8 @@ def parse_config(text):
         if key not in patterns or not re.fullmatch(patterns[key], value):
             raise ValueError(f"設定錯誤：{key}")
         config[key] = value
+    if "GROUP" not in config:
+        raise ValueError("缺少設定：GROUP")
     config["MAX_STALE_HOURS"] = int(config["MAX_STALE_HOURS"])
     return config
 
@@ -150,6 +153,7 @@ def load():
         raise ValueError("狀態錯誤")
     for name, record in state.items():
         if (not isinstance(record, dict) or not isinstance(record.get("uids"), list)
+                or not isinstance(record.get("group"), str) or not re.fullmatch(GROUP_PATTERN, record["group"])
                 or not valid_device(record.get("device"))
                 or record["device"][1] != name or (not record.get("last_success") and record["uids"])
                 or any(type(uid) is not int or not 1000 <= uid < 2**32-1 for uid in record["uids"])
@@ -274,6 +278,8 @@ def apply(name, path):
                 if device not in parse_table(TABLE.read_text()) or not physical(devpath, device):
                     raise ValueError("設備與狀態不符")
                 config = parse_config(CONFIG.read_text())
+                if config["GROUP"] != record["group"]:
+                    raise ValueError("群組與狀態不符")
                 last = record["last_success"]
                 if not last or (config["ON_STALE"] == "revoke" and
                                 int(time.time()) - last > config["MAX_STALE_HOURS"] * 3600):
@@ -390,34 +396,38 @@ def members(group, domains):
 
 
 def refresh(rows, config, previous):
+    if not rows:
+        return {}
+    group = config["GROUP"]
     try:
         domains = run("sssctl", "domain-list").splitlines()
+        result = members(group, domains) if domains else None
     except ERRORS:
-        domains = []
-    groups = {}
-    for group in dict.fromkeys(d.group for d in rows):
-        try:
-            groups[group] = members(group, domains) if domains else None
-        except ERRORS:
-            groups[group] = None
+        result = None
     now = int(time.time())
+    history = [r for r in previous.values() if r["group"] == group]
+    failed = any(r["failures"] for r in history)
+    if result is None:
+        if not failed:
+            log(f"{group} 群組查詢失敗")
+    else:
+        uids, skipped = result
+        last = max(history, key=lambda r: r["last_success"], default={})
+        if skipped != last.get("skipped", []):
+            log(f"{group} 略過成員 {skipped}")
+        if failed:
+            log(f"{group} 群組查詢恢復")
     state = {}
     for d in rows:
         old = previous.get(d.name, {})
-        if old.get("device") != list(d):
+        if old.get("device") != list(d) or old.get("group") != group:
             old = {}
-        if groups[d.group] is not None:
-            uids, skipped = groups[d.group]
-            if skipped != old.get("skipped", []):
-                log(f"{d.name} {d.group} 略過成員 {skipped}")
+        if result is not None:
             record = dict(uids=uids, skipped=skipped, last_success=now, failed_since=0, failures=0)
-            if old.get("failures"):
-                log(f"{d.name} 群組查詢恢復")
         else:
             record = dict(old) or dict(uids=[], last_success=0, failures=0)
             if not record["failures"]:
                 record["failed_since"] = now
-                log(f"{d.name} 群組查詢失敗")
             record["failures"] += 1
             age = max(0, now - record["last_success"])
             if record["last_success"] and age > config["MAX_STALE_HOURS"] * 3600:
@@ -426,6 +436,7 @@ def refresh(rows, config, previous):
                 record["expired"] = True
                 if config["ON_STALE"] == "revoke":
                     record["uids"] = []
+        record["group"] = group
         record["device"] = list(d)
         record["pids"] = old.get("pids", [])
         state[d.name] = record
@@ -705,7 +716,7 @@ def install(rows, config, table_data, config_data, kill):
     files = {TABLE: table_data, CONFIG: config_data, RULES: rules(rows).encode(),
              SERVICE: SERVICE_TEXT.encode(), TIMER: TIMER_TEXT.encode()}
     backup = {p: p.read_bytes() if p.exists() else None for p in files}
-    removed = [d for d in old if not any(d[:-1] == new[:-1] for new in rows)]
+    removed = [d for d in old if d not in rows]
     handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         for sig in handlers:
@@ -782,6 +793,7 @@ def remove_all(rows, config, kill):
 
 
 def check(rows):
+    config = parse_config(CONFIG.read_text())
     state = load()
     devices = nodes()
     bad = not RULES.exists() or RULES.read_text() != rules(rows)
@@ -802,7 +814,7 @@ def check(rows):
         if not attached and d.name not in present:
             print("未接上")
         parents = set()
-        if record.get("device") != list(d):
+        if record.get("device") != list(d) or record.get("group") != config["GROUP"]:
             print(f"{d.name} 設備與狀態不符")
             bad = True
         for node in attached:
@@ -881,7 +893,7 @@ def main(argv):
                 sync(parse_table(TABLE.read_text()), parse_config(CONFIG.read_text()), args.kill, previous_state())
             else:
                 rows = parse_table(TABLE.read_text()) if TABLE.exists() else []
-                config = parse_config(CONFIG.read_text()) if CONFIG.exists() else parse_config("")
+                config = parse_config(CONFIG.read_text()) if rows or CONFIG.exists() else {"ON_REVOKE": "block"}
                 remove_all(rows, config, args.kill)
         return 0
     except (*ERRORS, InstallInterrupted) as exc:
