@@ -177,17 +177,23 @@ def cmd_hosts_pairs(path):
             print("%s\t%s\t%d" % (f[0], n, len(f) - 1))
 
 
-def entry_line(ip, fqdn):
-    return ip + " " * max(15 - len(ip), 1) + fqdn
+def entry_line(ip, fqdn, alias):
+    return ip + " " * max(15 - len(ip), 1) + fqdn + "  " + alias
 
 
-def cmd_dns_insert(path, ip, fqdn):
+def cmd_dns_insert(path, ip, fqdn, alias):
     text = read(path)
     lines = text.splitlines()
-    for raw in lines:
+    for i, raw in enumerate(lines):
         f = raw.split("#", 1)[0].split()
         if len(f) >= 2 and f[0] == ip and fqdn in f[1:]:
-            sys.stdout.write(text)
+            if alias in f[1:]:
+                sys.stdout.write(text)
+                return
+            body, sep, comment = raw.partition("#")
+            body = entry_line(ip, fqdn, alias) if len(f) == 2 else body.rstrip().replace("\t", "  ") + "  " + alias
+            lines[i] = body + ((" " + sep + comment) if sep else "")
+            sys.stdout.write("\n".join(lines) + "\n")
             return
     key = int(ipaddress.IPv4Address(ip))
     pos = len(lines)
@@ -198,17 +204,18 @@ def cmd_dns_insert(path, ip, fqdn):
         if f and is_ip(f[0]) and int(ipaddress.IPv4Address(f[0])) > key:
             pos = i
             break
-    lines.insert(pos, entry_line(ip, fqdn))
+    lines.insert(pos, entry_line(ip, fqdn, alias))
     sys.stdout.write("\n".join(lines) + "\n")
 
 
-def remove_name(path, name):
+def remove_name(path, name, alias):
     text = read(path)
     keep, removed = [], False
+    own = {name, alias}
     for raw in text.splitlines():
         f = raw.split("#", 1)[0].split()
-        if len(f) >= 2 and is_ip(f[0]) and name in f[1:]:
-            if f[1:] != [name]:
+        if len(f) >= 2 and is_ip(f[0]) and own & set(f[1:]):
+            if not set(f[1:]) <= own:
                 fail("%s 那一行還有其他名稱，請手動處理:%s" % (name, raw.strip()), 3)
             removed = True
             continue
@@ -217,18 +224,6 @@ def remove_name(path, name):
         sys.stdout.write(text)
         return
     sys.stdout.write("\n".join(keep) + ("\n" if keep else ""))
-
-
-def cmd_wsh_add(path, ip, name):
-    text = read(path)
-    for raw in text.splitlines():
-        f = raw.split("#", 1)[0].split()
-        if len(f) >= 2 and f[0] == ip and name in f[1:]:
-            sys.stdout.write(text)
-            return
-    if text and not text.endswith("\n"):
-        text += "\n"
-    sys.stdout.write(text + "%s\t%s\n" % (ip, name))
 
 
 HOST_RE = re.compile(r"^\s*(host|match)\b", re.I)
@@ -472,10 +467,8 @@ CMDS = {
     "dhcpd-candidate": (cmd_dhcpd_candidate, 4),
     "dhcpd-has": (cmd_dhcpd_has, 5),
     "hosts-pairs": (cmd_hosts_pairs, 1),
-    "dns-insert": (cmd_dns_insert, 3),
-    "dns-remove": (remove_name, 2),
-    "wsh-add": (cmd_wsh_add, 3),
-    "wsh-remove": (remove_name, 2),
+    "dns-insert": (cmd_dns_insert, 4),
+    "dns-remove": (remove_name, 3),
     "ssh-add": (cmd_ssh_add, 4),
     "ssh-remove": (cmd_ssh_remove, 4),
     "ssh-listed": (cmd_ssh_listed, 4),

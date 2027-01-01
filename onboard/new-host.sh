@@ -151,7 +151,7 @@ resume() {
 stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1"; exit "${3:-1}"; }
 
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
-reserved_ip() { getent hosts "${A[HOSTS_PREFIX]}.$1" 2>/dev/null | awk '{print $1; exit}' || true; }
+reserved_ip() { { getent hosts "${A[HOSTS_PREFIX]}.$1" || { [ -z "${A[DOMAIN]:-}" ] || getent hosts "$1.${A[DOMAIN]}"; }; } 2>/dev/null | awk '{print $1; exit}' || true; }
 at_ip() {
     local ip="$1" mac="$2" ok=0 seen st
     [ -n "$ip" ] && [ -n "$mac" ] || return 1
@@ -255,7 +255,7 @@ fi
 
 for n in "${NAMES[@]}"; do
     RIP[$n]="$(reserved_ip "$n")"
-    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n);add-host 做完了嗎?"
+    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n${A[DOMAIN]:+ 或 $n.${A[DOMAIN]}});add-host 做完了嗎?"
 done
 
 if in_range nfs; then
