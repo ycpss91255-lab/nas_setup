@@ -245,7 +245,7 @@ reverse_ssh() {
                 [BbcDEeFIiJLlmOopPQRSWw])
                     value=$flags flags=
                     if [[ ! $value ]]; then value=${1:-}; shift; fi
-                    value=${value,,}
+                    value=${value,,} value=${value//\"/}
                     case $flag in
                         R) reverse=1 ;;
                         w) tunnel=${tunnel:-yes} ;;
@@ -483,7 +483,7 @@ scan_files() {
             [[ $line ]] || continue
             file=${line##*/} kind=INST
             [[ ${file,,} =~ ^($DESKTOPS)(\.exe|\.appimage)?$ ]] && kind=DESK
-            [[ $file == autossh@*.service ]] && line=${line%/*}/autossh@.service file=autossh@.service
+            [[ ${file,,} == autossh@*.service ]] && line=${line%/*}/autossh@.service file=autossh@.service
             emit "$kind" 檔名 "$user" "$file" "${line#"$R"}"
         done <<< "$out"
         judge 檔名 "${path#"$R"}" "$rc" 1
