@@ -311,10 +311,10 @@ ps1_kit() {
             add_signature "$d/$f"
         done
         cp -a "$d" "$d.before"
-        run --separate-stderr bash "$P" "$T/kit" "$dest"
+        run bash -c 'bash "$@" 2>&1 >/dev/null' _ "$P" "$T/kit" "$dest"
         [ "$status" -ne 0 ]
         for f in 設定.ps1 mac.ps1; do
-            grep -Fx "錯誤:$f 已簽章，內容有更新，請先重新簽章再發佈" <<< "$stderr"
+            grep -Fx "錯誤:$f 已簽章，內容有更新，請先重新簽章再發佈" <<< "$output"
         done
         diff -r "$d.before" "$d"
     done
