@@ -73,8 +73,10 @@ deploy() {
     run deploy remove "ok1 none1"
     [ "$status" -eq 0 ]
     [[ "$output" != *"RUN none1"* ]]
-    run deploy remove "none1"
+    run deploy remove "none1 none2"
     [ "$status" -eq 0 ]
+    [[ "$output" == *不用移除*none1*不用移除*none2* ]]
+    [[ "$output" != *RUN* ]]
 }
 
 @test "cleanup-ldap-user:有一台失敗就回傳非零" {
@@ -111,7 +113,7 @@ install_all() {
              monitor/client/install-node-exporter ldap/install-docker-access; do
         printf '#!/bin/bash\necho "STEP %s"\n[ "$FAIL" != "%s" ]\n' "${s##*/}" "${s##*/}" > "$T/r/$s.sh"
     done
-    printf 'a\nb\nc\n' | FAIL="$1" bash "$T/r/ldap/install-all.sh" --nas 192.0.2.10 --domain example.com \
+    printf 'a\nb\nc\n' | FAIL="$1" bash "$T/r/ldap/install-all.sh" --scan-user reader --nas 192.0.2.10 --domain example.com \
         --host admin@192.0.2.21 --ldap-admin alice --allow-groups g --sudo-groups g -y --password-stdin
 }
 
@@ -144,7 +146,7 @@ precheck_with() {
         r_ssh() {
             case "$2" in
                 "id -u") echo 1000 ;;
-                *mktemp*) echo /tmp/x ;;
+                *mktemp*) echo /tmp/ldap-user-rm.A1b2C3 ;;
                 "rm -rf"*) : ;;
                 *) [ -z "$FAKE_OUT" ] || echo "$FAKE_OUT"; return "$FAKE_RC" ;;
             esac
@@ -153,8 +155,10 @@ precheck_with() {
             cat >/dev/null
             case "$2" in
                 *"-v") return 0 ;;
-                *) [ -z "$FAKE_OUT" ] || echo "$FAKE_OUT"; return "$FAKE_RC" ;;
+                "sudo "*) echo sudo >> "$T/how" ;;
             esac
+            [ -z "$FAKE_OUT" ] || echo "$FAKE_OUT"
+            return "$FAKE_RC"
         }
         TARGET_USER=alice
         rc=0; precheck 0 || rc=$?
@@ -177,6 +181,7 @@ precheck_with() {
     run precheck_with remove-sssd-ldap.sh "installed" 0
     echo "$output"
     [[ "$output" == *"RC=0 "* ]]
+    [ "$(cat "$T/how")" = $'sudo\nsudo' ]
     run precheck_with remove-sssd-ldap.sh "garbage" 0
     echo "$output"
     [[ "$output" == *"RC=1 "* ]]
@@ -255,4 +260,37 @@ remove_real_check() {
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"/var/mail/nobody-here-mail"* ]]
+}
+
+nothing_to_remove() {
+    export FAKE_HOSTS="$2"
+    run in_tty "bash -c 'source /repo/$1.sh; source $T/fake.sh; main --yes'"
+    [ "$status" -eq "$3" ]
+    [[ "$output" == *不用移除*none1* ]]
+    [[ "$output" != *RUN* ]]
+    if [ "$3" = 1 ]; then
+        [[ "$output" == *跳過*skip1* ]]
+    else
+        [[ "$output" == *不用移除*none2* ]]
+    fi
+}
+
+@test "remove-sssd-ldap:沒有可移除但有跳過時回傳 1" {
+    nothing_to_remove ldap/remove-sssd-ldap "none1 skip1" 1
+}
+
+@test "remove-nas-folders:全部沒裝過時回傳 0" {
+    nothing_to_remove ldap/remove-nas-folders "none1 none2" 0
+}
+
+@test "remove-nas-folders:沒有可移除但有跳過時回傳 1" {
+    nothing_to_remove ldap/remove-nas-folders "none1 skip1" 1
+}
+
+@test "remove-syslog:全部沒裝過時回傳 0" {
+    nothing_to_remove syslog/remove-syslog "none1 none2" 0
+}
+
+@test "remove-syslog:沒有可移除但有跳過時回傳 1" {
+    nothing_to_remove syslog/remove-syslog "none1 skip1" 1
 }

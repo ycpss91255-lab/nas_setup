@@ -2,8 +2,9 @@ LOCK_REFS=()
 LOCK_DIGESTS=()
 LOCK_IDS=()
 
-REF_HOST='((localhost|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)(:[0-9]+)?|[A-Za-z0-9-]+:[0-9]+)'
-REF_PART='[a-z0-9]+([._-]+[a-z0-9]+)*'
+REF_LABEL='[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?'
+REF_HOST="((localhost|${REF_LABEL}(\.${REF_LABEL})+)(:[0-9]+)?|${REF_LABEL}:[0-9]+)"
+REF_PART='[a-z0-9]+(([.]|_{1,2}|-+)[a-z0-9]+)*'
 REF_TAG='[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}'
 REF_RE="^(${REF_HOST}/)?${REF_PART}(/${REF_PART})*:${REF_TAG}\$"
 
