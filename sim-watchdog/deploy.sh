@@ -59,7 +59,7 @@ valid_host() {
     if [[ $1 =~ ^[0-9.]+$ ]]; then
         [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
         for part in ${1//./ }; do
-            (( 10#$part <= 255 )) || return 1
+            [[ $part != 0?* ]] && (( part <= 255 )) || return 1
         done
     fi
 }
