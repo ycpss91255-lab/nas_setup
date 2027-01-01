@@ -141,7 +141,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"新主機上線"* ]]
     [[ "$output" == *"--from"* ]]
-    [[ "$output" == *"3. onboard"*"folders engine rootless docker syslog hostaudit servermode noise mdns monitor"*"--from STEP"*"folders engine rootless docker syslog hostaudit servermode noise mdns monitor"* ]]
+    [[ "$output" == *"3. onboard"*"folders engine rootless docker syslog hostaudit servermode noise sshdlog mdns monitor"*"--from STEP"*"folders engine rootless docker syslog hostaudit servermode noise sshdlog mdns monitor"* ]]
 }
 
 @test "new-host:兩台依序 add-host、一次 NFS、每台一個 onboard session" {
@@ -1149,7 +1149,7 @@ INPUT
     [ "$status" -eq 0 ]
     [[ "$output" == *"--reboot auto|manual"* && "$output" == *"--reboot-wait"* ]]
     grep -E '4.*重開|重開.*4' <<< "$output"
-    grep -Fq 'noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
+    grep -Fq 'noise sshdlog mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
 }
 
 personal() { printf 'SESSION_USER=ldapuser\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/onboard.conf"; }

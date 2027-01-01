@@ -266,11 +266,11 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     cp /repo/onboard/verify.sh "$T/v/onboard/"
     printf 'echo "$*" > %s/log/servermode\necho "仍安裝的 apt 套件:gdm3"\nexit 1\n' "$T" > "$T/v/onboard/server-mode.sh"
     run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
     [ "$status" -eq 0 ]
     [ ! -e "$T/log/servermode" ]
     run bash "$T/v/onboard/verify.sh" here --server-mode --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
     [ "$status" -ne 0 ]
     [ "$(cat "$T/log/servermode")" = check ]
     [[ "$output" == *"NG   仍安裝的 apt 套件:gdm3"* ]]
@@ -454,7 +454,7 @@ add_ghost() {
         ln -s "$T/required" /run/reboot-required
     fi
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,audit,monitor
+        --skip hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,audit,monitor
     [ "$status" -eq 0 ]
     [[ "$output" != *重開* && "$output" != *reboot* ]]
 }

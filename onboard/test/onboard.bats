@@ -187,7 +187,7 @@ EOF
 
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
-    grep -q '^步驟:.* noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
+    grep -q '^步驟:.* noise sshdlog mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
     grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless ' <<< "$output"
 }
 

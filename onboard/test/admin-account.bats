@@ -241,7 +241,7 @@ ok_with() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"$fp"* ]]
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --admin-pubkey "$T/all" \
-        --skip tailscale,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip tailscale,apthold,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
     [ "$status" -ne 0 ]
     [[ "$output" == *NG*"$fp"* ]]
     sed 's/$/ changed/' "$T/second.pub" >> /home/opsadmin/.ssh/authorized_keys
