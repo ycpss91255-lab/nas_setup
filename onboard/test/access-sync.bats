@@ -953,6 +953,10 @@ STUB
       printf 'if [ -e "%s/hang-$meet" ] && [[ "$all" == *"access-sync-host apply "* ]]; then : > "%s/started"; exec sleep 60; fi\n' "$T" "$T"
       cat <<'STUB'
 if [ -e "$T/offline" ] && [ ! -e "$T/seen-$meet" ] && [[ "$all" == *"access-sync-host collect"* ]]; then : > "$T/seen-$meet"; exit 255; fi
+if [ -e "$T/back-$meet" ] && [[ "$all" == *"access-sync-host collect"* ]]; then
+    if [ -e "$T/back-seen-$meet" ]; then sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-users/' "$T/hosts/$meet/etc/sssd/sssd.conf"; fi
+    : > "$T/back-seen-$meet"
+fi
 if [ -e "$T/race-$meet" ] && [[ "$all" == *"access-sync-host collect"* ]]; then
     if [ -e "$T/race-seen" ]; then sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins/' "$T/hosts/$meet/etc/sssd/sssd.conf"; fi
     : > "$T/race-seen"
@@ -1032,6 +1036,17 @@ STUB
     echo "$output"
     [ "$status" -eq 1 ]
     [ -e "$T/seen-host-4" ]
+    [ "$(grep -c ' apply$' "$T/log/order" || true)" -eq 0 ]
+}
+
+@test "apply 多台:檢查時不用改，之後變成要改的主機不動" {
+    many host-1 host-2 host-3 host-4
+    sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins/' "$T"/hosts/host-*/etc/sssd/sssd.conf
+    touch "$T/back-host-2" "$T/back-host-3"
+    run_sync apply --csv "$T/a.csv" --hosts host-1,host-2,host-3,host-4
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"可能有人同時在改"* ]]
     [ "$(grep -c ' apply$' "$T/log/order" || true)" -eq 0 ]
 }
 

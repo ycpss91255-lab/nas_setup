@@ -360,6 +360,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     pkill -TERM -o -f '^bash /repo/onboard/lab-admin-passwd.sh h1 h2$'
     await "$T/rc"
     cat "$T/out"
+    [ "$(cat "$T/rc")" = rc=143 ]
     sudo_ok h1 "$NEW"
     sudo_ok h2 "$OLD"
     grep -q '已完成:h1' "$T/out"
