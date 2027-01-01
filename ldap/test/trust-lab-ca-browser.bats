@@ -301,8 +301,10 @@ no_zh() { local rc=0; LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef
     for a in "--ca $T/ca.pem" "--ca $T/none.pem --yes" "--check --remove" "--bad" "--ca"; do
         run s $a; [ "$status" -ne 0 ]; no_zh "$output"
     done
+    cat "$T/ca.pem" "$T/ca.key" > "$T/key.pem"
+    cat "$T/ca.pem" "$T/ca.pem" > "$T/two.pem"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$T/leaf.pem" -days 30 -subj "/CN=leaf" -addext basicConstraints=critical,CA:FALSE 2>/dev/null
     for f in key two leaf; do
-        case $f in key) cat "$T/ca.pem" "$T/ca.key" ;; two) cat "$T/ca.pem" "$T/ca.pem" ;; leaf) openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -days 30 -subj "/CN=leaf" -addext basicConstraints=critical,CA:FALSE 2>/dev/null ;; esac > "$T/$f.pem"
         run s --ca "$T/$f.pem" --yes; [ "$status" -ne 0 ]; no_zh "$output"
     done
     certutil -d "sql:$FF" -A -t ",," -n "My CA" -i "$T/ca.pem"

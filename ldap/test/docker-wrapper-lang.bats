@@ -8,7 +8,7 @@ WRAP=/usr/local/bin/docker
 setup() {
     common_setup
     unset LC_ALL LC_MESSAGES LANGUAGE LANG
-    id dwl1 >/dev/null 2>&1 || useradd -M -u 4201 -s /bin/bash dwl1
+    useradd -M -u 4201 -s /bin/bash dwl1
     install -m755 "$S" "$WRAP"
     printf '#!/bin/sh\necho "real-docker $*"\n' > /usr/bin/docker; chmod 755 /usr/bin/docker
     install -d -m700 -o dwl1 /run/user/4201
@@ -19,6 +19,7 @@ teardown() {
     setup_ok || return 0
     rm -rf /run/user/4201
     rm -f "$WRAP" /usr/bin/docker
+    userdel dwl1
     common_teardown
 }
 first_use() {
