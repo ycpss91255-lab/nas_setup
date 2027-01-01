@@ -142,16 +142,16 @@ unchanged() {
 }
 running_ids() { nas_docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Status}}' "${services[@]}"; }
 job_state() { nas_docker inspect -f '{{.Id}} {{.State.StartedAt}}' "zabbix-$1"; }
-sql() { nas_docker exec zabbix-db psql -U zabbix -d zabbix -Atq -v ON_ERROR_STOP=1 -c "$1"; }
+sql() { nas_docker exec "${2:-zabbix-db}" psql -U zabbix -d zabbix -Atq -v ON_ERROR_STOP=1 -c "$1"; }
 first_sample() {
     sql "SELECT v.itemid,v.clock,v.ns,v.value FROM history v JOIN items i USING(itemid)
          JOIN hosts h USING(hostid) WHERE h.host='node-1' AND v.value=8589934592
-         ORDER BY v.clock,v.ns LIMIT 1"
+         ORDER BY v.clock,v.ns LIMIT 1" "${1:-}"
 }
 wait_data() {
     local deadline=$((SECONDS+240))
     while [ "$SECONDS" -lt "$deadline" ]; do
-        sample="$(first_sample)" || return 1
+        sample="$(first_sample "${1:-}")" || return 1
         if [ -n "$sample" ]; then return 0; fi
         sleep 5
     done
@@ -703,6 +703,47 @@ done
 check "SSH 斷線後暫存已清除" test "$before" = "$(temporaries)"
 check "SSH 斷線後還原 access" nas cmp -s /data/previous/access "$dir/access"
 healthy
+
+project_state() {
+    nas_docker inspect -f '{{.Id}} {{.State.StartedAt}}' zabbix-{db,server,web,agent,provision,setup,alert}"$1"
+}
+production_files() { nas_root find "$dir" -type f -exec sha256sum {} + | sort; }
+production_unchanged() {
+    check "$1 後正式容器 ID 與 StartedAt 不變" test "$production" = "$(project_state '')"
+    check "$1 後正式資料夾內容不變" test "$files" = "$(production_files)"
+}
+production="$(project_state '')"
+files="$(production_files)"
+run_case "只給實例名稱" 2 deploy plan --conf full --instance test-1
+run_case "只給埠號" 2 deploy remove --port 18081 -y
+for name in Test a_b a.b -test https 123456789012345678901; do
+    run_case "拒絕實例名稱 $name" 2 deploy check --instance "$name" --port 18081
+done
+for port in 1023 65536 8081 18081x; do
+    run_case "拒絕實例埠 $port" 2 deploy here --conf full --instance test-1 --port "$port"
+done
+instance=(--instance test-1 --port 18081)
+run_case "並存部署實例" 0 deploy here --conf full "${instance[@]}"
+production_unchanged 部署
+check "實例網頁只綁定本機" test "$(nas_docker port zabbix-web-test-1 8080/tcp)" = 127.0.0.1:18081
+check "實例各服務限制一顆 CPU 與 1 GiB 記憶體" test "$(nas_docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' \
+    zabbix-{db,server,web,agent,provision,setup,alert}-test-1 | grep -cx '1000000000 1073741824')" = 7
+check "實例已收到主機資料" wait_data zabbix-db-test-1
+run_case "遠端檢查實例" 0 bash "$module/deploy.sh" check --nas nas@127.0.0.1 --conf "$work/site" "${instance[@]}"
+mentions 'zabbix-web-test-1 狀態'
+production_unchanged 檢查
+ids="$(project_state -test-1)"
+run_case "重跑實例" 0 deploy here --conf full "${instance[@]}"
+check "實例不重建也不重啟" test "$ids" = "$(project_state -test-1)"
+production_unchanged 重跑
+nas_docker run -d --name zabbix-https "$python_image" sleep 86400 >/dev/null
+run_case "有正式 zabbix-https 時仍可移除實例" 0 deploy remove "${instance[@]}" -y
+check "實例容器已移除" test -z "$(nas_docker ps -aq --filter label=com.docker.compose.project=zabbix-test-1)"
+check "實例網路已移除" test -z "$(nas_docker network ls -q --filter name=zabbix-test-1_default)"
+check "保留實例設定" nas test -f "$dir-test-1/compose.yaml"
+check "保留實例資料庫" nas_root test -f "$data-test-1/postgres/pgdata/PG_VERSION"
+production_unchanged 移除
+nas_docker rm -f zabbix-https >/dev/null
 
 run_case "移除還原的服務" 0 deploy remove -y
 nas_root mv "$data" "$data.saved"

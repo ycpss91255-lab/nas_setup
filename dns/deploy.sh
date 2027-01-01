@@ -6,11 +6,8 @@ export LC_ALL=C
 MODULE="$(cd "$(dirname "$0")" && pwd)"
 . "$MODULE/../tools/nas-deploy.sh"
 
-PROJECT=dns
+INSTANCE="" PORT=""
 OVERRIDE=""
-DIR=/share/Container/dns
-PENDING="$DIR/.deploy-pending"
-OLD="$DIR/.deploy-old"
 DEPLOY_LOCK=""
 SITES=(Corefile lab.hosts reverse.db)
 ACTION="${1:-}"
@@ -21,7 +18,7 @@ NAS_NAME="" HOSTS_FILE="" EXTERNAL_NAME=""
 KEYS="NAS_IP DOMAIN SUBNET UPSTREAM NAS_NAME CORP_DOMAIN CORP_DNS HOSTS_FILE EXTERNAL_NAME"
 
 usage() {
-    echo "用法：bash dns/deploy.sh plan|here|check|remove [--nas <SSH 目標>] [--conf <設定檔> | --from <備份資料夾>] [--replace] [-y]"
+    echo "用法：bash dns/deploy.sh plan|here|check|remove [--nas <SSH 目標>] [--conf <設定檔> | --from <備份資料夾>] [--instance NAME --port N] [--replace] [-y]"
 }
 
 case "$ACTION" in
@@ -31,13 +28,15 @@ case "$ACTION" in
 esac
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --nas|--conf|--from|--external-name)
+        --nas|--conf|--from|--external-name|--instance|--port)
             [ -n "${2:-}" ] && [[ "$2" != -* ]] || nas_error "$1 缺少值" 2
             case "$1" in
                 --nas) NAS="$2" ;;
                 --conf) CONF="$2" ;;
                 --from) FROM="$2" ;;
                 --external-name) EXTERNAL_NAME="$2" ;;
+                --instance) INSTANCE="$2" ;;
+                --port) PORT="$2" ;;
             esac
             shift 2 ;;
         --replace) REPLACE=1; shift ;;
@@ -45,6 +44,18 @@ while [ "$#" -gt 0 ]; do
         *) usage >&2; exit 2 ;;
     esac
 done
+if [ -n "$INSTANCE$PORT" ]; then
+    [ -n "$INSTANCE" ] && [ -n "$PORT" ] || nas_error "--instance 與 --port 要一起給" 2
+    [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || nas_error "實例名稱須為 1 到 20 個小寫英文字母、數字或連字號，開頭不可為連字號" 2
+    [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] ||
+        nas_error "--port 須為 1024 到 65535 的整數" 2
+else
+    PORT=53
+fi
+PROJECT="dns${INSTANCE:+-$INSTANCE}"
+DIR="/share/Container/$PROJECT"
+PENDING="$DIR/.deploy-pending"
+OLD="$DIR/.deploy-old"
 [ -z "$FROM" ] || [ -z "$CONF" ] || nas_error "--from 與 --conf 只能選一個" 2
 
 read_conf() {
@@ -130,6 +141,15 @@ generate() {
 
 dns_config() {
     local dir="$1" info zone origin upstream ip
+    if [ -n "$INSTANCE" ] && ! awk '
+        {sub(/#.*/,""); sub(/\r$/,"")}
+        !NF {next}
+        !depth && /:/ {exit 1}
+        $1 ~ /^(health|ready|prometheus|pprof)$/ {exit 1}
+        {if($NF=="{") depth++; if($1=="}") depth--}
+    ' "$dir/Corefile"; then
+        nas_error "測試實例的 Corefile 不可自帶埠號，也不可啟用 health、ready、prometheus、pprof" 2
+    fi
     info="$(awk -v external="$EXTERNAL_NAME" '
         function internal(s, suffix) {
             sub(/\.$/,"",s)
@@ -216,7 +236,7 @@ dns_interface() {
 
 dns_queries() {
     local server="@${1:-$BIND}" missing="deploy-$$-$RANDOM.$LAB"
-    local opts=(+tries=1 +time=2 "$server" -p "${2:-53}")
+    local opts=(+tries=1 +time=2 "$server" -p "${2:-$PORT}")
     nas_check "第一筆正查" forward_answer
     nas_check "第一筆反查" reverse_answer
     nas_check "不存在的名稱回 NXDOMAIN" missing_answer
@@ -228,15 +248,16 @@ reverse_answer() { dig "${opts[@]}" +short -x "$FIRST_IP" | grep -Fxi "$FIRST_NA
 missing_answer() { dig "${opts[@]}" +noall +comments "$missing" | grep 'status: NXDOMAIN,' >/dev/null; }
 external_answer() { dig "${opts[@]}" +short "$EXTERNAL_NAME" A | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' >/dev/null; }
 
-running() { [ "$(nas_inspect dns '{{.State.Status}}')" = running ]; }
-locked_image() { [ "$(nas_inspect dns '{{.Image}}')" = "${LOCK_IDS[0]}" ]; }
+running() { [ "$(nas_inspect "$PROJECT" '{{.State.Status}}')" = running ]; }
+instance_port() { nas_inspect "$PROJECT" '{{index .Config.Cmd 1}}'; }
+locked_image() { [ "$(nas_inspect "$PROJECT" '{{.Image}}')" = "${LOCK_IDS[0]}" ]; }
 
 dns_check() {
     local name safe=1
     nas_check "容器執行中" running
     nas_check "容器 Image ID" locked_image
     nas_check "部署資料夾權限" nas_mode "$DIR" 755
-    nas_check "部署完成" test ! -e "$DIR/.deploy-pending"
+    nas_check "部署完成" test ! -e "$PENDING"
     nas_check "compose.yaml 內容" compose_matches
     nas_check "compose.yaml 權限" nas_mode "$DIR/compose.yaml" 644
     for name in "${SITES[@]}"; do
@@ -255,7 +276,7 @@ dns_check() {
 }
 
 site_readable() { [ -f "$1" ] && nas_mode "$1" 644; }
-compose_matches() { [ -f "$DIR/compose.yaml" ] && [ ! -L "$DIR/compose.yaml" ] && cmp -s "$MODULE/compose.yaml" "$DIR/compose.yaml"; }
+compose_matches() { [ -f "$DIR/compose.yaml" ] && [ ! -L "$DIR/compose.yaml" ] && cmp -s "$COMPOSE_SOURCE" "$DIR/compose.yaml"; }
 
 dns_trial() {
     local trial="$WORK/trial" port
@@ -292,9 +313,10 @@ rollback() {
         OVERRIDE="$WORK/restore.yaml"
         printf 'services:\n  dns:\n    image: %s\n' "$OLD_REF" > "$OVERRIDE" || return 1
     fi
-    nas_up && nas_stable dns && [ "$(nas_inspect dns '{{.Image}}')" = "$OLD_ID" ] || return 1
+    nas_up && nas_stable "$PROJECT" && [ "$(nas_inspect "$PROJECT" '{{.Image}}')" = "$OLD_ID" ] || return 1
     FAILED=0
     dns_config "$DIR" || return 1
+    if [ -n "$INSTANCE" ]; then PORT="$(instance_port)" || return 1; fi
     dns_queries
     nas_checks_ok && nas_finish
 }
@@ -307,7 +329,7 @@ cleanup() {
     if [ -n "$TRIAL" ]; then "$DOCKER" rm -f "$TRIAL" >/dev/null; fi
     if [ "$TRANSACTION" = 1 ]; then
         rc=1
-        if [ "$STARTED" = 1 ]; then nas_logs dns; fi
+        if [ "$STARTED" = 1 ]; then nas_logs "$PROJECT"; fi
         rollback || echo "還原失敗，請檢查 $DIR 和容器狀態" >&2
     fi
     nas_release
@@ -320,6 +342,7 @@ remote_dns() {
     mkdir -p "$bundle/dns"
     cp "$MODULE"/{deploy.sh,images.lock,compose.yaml} "$bundle/dns/"
     set -- "$ACTION" -y --external-name "$EXTERNAL_NAME"
+    if [ -n "$INSTANCE" ]; then set -- "$@" --instance "$INSTANCE" --port "$PORT"; fi
     if [ -d "$INPUT" ]; then
         mv "$INPUT" "$bundle/input"
         set -- "$@" --from input
@@ -329,10 +352,10 @@ remote_dns() {
 }
 
 if [ "$ACTION" = remove ]; then
-    echo "移除前請先把 DHCP 的 DNS 改回原本的位址，等用戶端更新後再移除。"
+    if [ -z "$INSTANCE" ]; then echo "移除前請先把 DHCP 的 DNS 改回原本的位址，等用戶端更新後再移除。"; fi
     if [ "$YES" = 0 ]; then
         [ -t 0 ] || nas_error "非互動移除需要 -y"
-        read -r -p "確定移除 dns？[y/N] " answer || exit 1
+        read -r -p "確定移除 $PROJECT？[y/N] " answer || exit 1
         case "$answer" in y|Y|yes) ;; *) exit 1 ;; esac
     fi
 fi
@@ -341,13 +364,19 @@ if [ -z "$FROM" ] && { [ "$ACTION" = here ] || [ "$ACTION" = plan ]; }; then req
 EXTERNAL_NAME="${EXTERNAL_NAME:-example.com}"
 valid_name "$EXTERNAL_NAME" || nas_error "EXTERNAL_NAME 格式錯誤" 2
 nas_lock "$MODULE/images.lock"
-[ "${#LOCK_REFS[@]}" = 1 ] && [ "$(awk '$1=="image:" {print $2}' "$MODULE/compose.yaml")" = "${LOCK_REFS[0]}" ] ||
-    nas_error "compose.yaml 與 images.lock 不一致" 2
 
 TRIAL="" OLD_ID="" OLD_REF="" WAS_RUNNING=0 STARTED=0 TRANSACTION=0
 WORK="$(mktemp -d)"
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+COMPOSE_SOURCE="$MODULE/compose.yaml"
+if [ -n "$INSTANCE" ]; then
+    nas_instance_compose "$COMPOSE_SOURCE" "$INSTANCE" /share/Container/dns |
+        sed "s/command: \\[/command: [\"-dns.port\", \"$PORT\", /" > "$WORK/compose.yaml"
+    COMPOSE_SOURCE="$WORK/compose.yaml"
+fi
+[ "${#LOCK_REFS[@]}" = 1 ] && [ "$(awk '$1=="image:" {print $2}' "$COMPOSE_SOURCE")" = "${LOCK_REFS[0]}" ] ||
+    nas_error "compose.yaml 與 images.lock 不一致" 2
 INPUT="$WORK/input"
 if [ "$ACTION" = plan ] || [ "$ACTION" = here ]; then
     mkdir "$INPUT"
@@ -364,13 +393,13 @@ if [ -n "$NAS" ]; then remote_dns; exit 0; fi
 
 nas_share Container || { echo "NG  Container 共用資料夾" >&2; exit 1; }
 nas_docker
-nas_owner dns || nas_error "無法確認 dns 屬於本專案"
+nas_owner "$PROJECT" || nas_error "無法確認 $PROJECT 屬於本專案"
 if [ "$ACTION" = check ]; then dns_check; fi
 if [ "$ACTION" = remove ]; then
     [ ! -L "$DIR" ] || nas_error "$DIR 是符號連結"
     nas_safe_file "$DIR/compose.yaml"
     nas_acquire
-    nas_owner dns || exit 1
+    nas_owner "$PROJECT" || exit 1
     nas_compose down || exit 1
     nas_finish || exit 1
     echo "保留設定檔、資料和備份於 $DIR"
@@ -379,7 +408,7 @@ fi
 
 preflight() {
     nas_plan_dir 755
-    nas_plan_file program "$MODULE/compose.yaml" compose.yaml 644
+    nas_plan_file program "$COMPOSE_SOURCE" compose.yaml 644
     for file in "${SITES[@]}"; do nas_plan_file site "$INPUT/$file" "$file" 644; done
     dns_config "$WORK/new"
     dns_interface
@@ -387,26 +416,28 @@ preflight() {
     "$DOCKER" compose -p "$PROJECT" -f "$WORK/new/compose.yaml" config -q >/dev/null 2>&1 ||
         nas_error "Compose 設定驗證失敗" 2
     WAS_RUNNING=0
-    OLD_ID="$(nas_inspect dns '{{.Image}}' || true)"
+    OLD_ID="$(nas_inspect "$PROJECT" '{{.Image}}' || true)"
     OLD_REF=""
-    if [ -n "$OLD_ID" ]; then OLD_REF="$(nas_inspect dns '{{.Config.Image}}')"; fi
+    if [ -n "$OLD_ID" ]; then OLD_REF="$(nas_inspect "$PROJECT" '{{.Config.Image}}')"; fi
     if running; then
         WAS_RUNNING=1
         [ -n "$OLD_ID" ] || nas_error "無法取得原容器的 Image ID"
-        if [ "$CHANGED" = 1 ] || ! locked_image; then echo "需要重建 dns"; else echo "保留執行中的 dns"; fi
+        if [ "$CHANGED" = 1 ] || ! locked_image; then echo "需要重建 $PROJECT"; else echo "保留執行中的 $PROJECT"; fi
     else
-        echo "建立或啟動 dns"
-        netstat -lnut | awk -v ip="$BIND" '
-            $4==ip":53" || $4=="0.0.0.0:53" || $4==":::53" || $4=="[::]:53" || $4=="*:53" {used=1}
+        echo "建立或啟動 $PROJECT"
+    fi
+    if [ "$WAS_RUNNING" = 0 ] || { [ -n "$INSTANCE" ] && [ "$(instance_port)" != "$PORT" ]; }; then
+        netstat -lnut | awk -v ip="$BIND" -v port="$PORT" '
+            $4==ip":"port || $4=="0.0.0.0:"port || $4==":::"port || $4=="[::]:"port || $4=="*:"port {used=1}
             END {exit used}
-        ' || nas_error "無法確認 $BIND 的 TCP、UDP 53 埠可用，請檢查是否被占用"
+        ' || nas_error "無法確認 $BIND 的 TCP、UDP $PORT 埠可用，請檢查是否被占用"
     fi
 }
 
 preflight
 if [ "$ACTION" = plan ]; then nas_images; exit 0; fi
 nas_acquire
-nas_owner dns || exit 1
+nas_owner "$PROJECT" || exit 1
 preflight >/dev/null
 nas_images
 if [ "${NAS_PREFLIGHT:-0}" = 1 ]; then exit 0; fi
@@ -415,9 +446,9 @@ if [ "$CHANGED" = 1 ] || [ "$WAS_RUNNING" = 0 ] || ! locked_image; then
     nas_install || nas_error "無法安裝檔案"
 fi
 STARTED=1
-if ! nas_up || ! nas_stable dns || ! locked_image; then nas_error "dns 啟動失敗或 Image ID 不符"; fi
+if ! nas_up || ! nas_stable "$PROJECT" || ! locked_image; then nas_error "$PROJECT 啟動失敗或 Image ID 不符"; fi
 dns_queries
 nas_checks_ok || nas_error "DNS 查詢驗證失敗"
 TRANSACTION=0
 nas_finish
-echo "dns 部署完成"
+echo "$PROJECT 部署完成"

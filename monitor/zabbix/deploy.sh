@@ -6,12 +6,7 @@ export LC_ALL=C
 MODULE="$(cd "$(dirname "$0")" && pwd)"
 . "$MODULE/../../tools/nas-deploy.sh"
 
-PROJECT=zabbix
-DIR=/share/Container/monitor/zabbix
-DATA=/share/monitor-data/zabbix
-OVERRIDE="$DIR/compose.site.yaml"
-OLD="$DIR/.deploy-old"
-PENDING="$DIR/.deploy-pending"
+INSTANCE="" PORT=""
 DAEMONS="db server web agent provision"
 SERVICES="$DAEMONS setup alert"
 PROGRAMS="compose.yaml ldap.conf zabbix-setup.py zabbix-alert.py zabbix-provision.py alertscripts/zabbix-syslog.sh"
@@ -26,7 +21,7 @@ SETTINGS="LDAP_HOST LDAP_PORT LDAP_BASE_DN LDAP_BIND_USER DNS_SERVER"
 FILES="LDAP_CA_FILE LDAP_BIND_PW_FILE ACCESS_FILE NODES_FILE ALERT_ENV_FILE ADMIN_PW_FILE"
 
 usage() {
-    echo "用法：bash monitor/zabbix/deploy.sh plan|here|check|remove [--nas <SSH 目標>] [--conf <設定檔>] [--from <備份資料夾>] [--replace] [-y]"
+    echo "用法：bash monitor/zabbix/deploy.sh plan|here|check|remove [--nas <SSH 目標>] [--conf <設定檔>] [--from <備份資料夾>] [--instance NAME --port N] [--replace] [-y]"
 }
 
 case "$ACTION" in
@@ -36,12 +31,14 @@ case "$ACTION" in
 esac
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --nas|--conf|--from)
+        --nas|--conf|--from|--instance|--port)
             [ -n "${2:-}" ] && [[ "$2" != -* ]] || nas_error "$1 缺少值" 2
             case "$1" in
                 --nas) NAS="$2" ;;
                 --conf) CONF="$2" ;;
                 --from) FROM="$2" ;;
+                --instance) INSTANCE="$2" ;;
+                --port) PORT="$2" ;;
             esac
             shift 2 ;;
         --replace) REPLACE=1; shift ;;
@@ -49,6 +46,22 @@ while [ "$#" -gt 0 ]; do
         *) usage >&2; exit 2 ;;
     esac
 done
+if [ -n "$INSTANCE$PORT" ]; then
+    [ -n "$INSTANCE" ] && [ -n "$PORT" ] || nas_error "--instance 與 --port 要一起給" 2
+    [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || nas_error "實例名稱須為 1 到 20 個小寫英文字母、數字或連字號，開頭不可為連字號" 2
+    [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] ||
+        nas_error "--port 須為 1024 到 65535 的整數" 2
+    [ "$INSTANCE" != https ] && [ "$PORT" != 8081 ] || nas_error "https 與 8081 保留給正式服務" 2
+else
+    PORT=8081
+fi
+SUFFIX="${INSTANCE:+-$INSTANCE}"
+PROJECT="zabbix$SUFFIX"
+DIR="/share/Container/monitor/$PROJECT"
+DATA="/share/monitor-data/$PROJECT"
+OVERRIDE="$DIR/compose.site.yaml"
+OLD="$DIR/.deploy-old"
+PENDING="$DIR/.deploy-pending"
 
 read_conf() {
     local line key value n=0 seen=""
@@ -168,6 +181,7 @@ remote_zabbix() {
     mkdir -p "$dest/alertscripts"
     for file in $PROGRAMS deploy.sh zabbix-check.py images.lock; do cp "$MODULE/$file" "$dest/$file"; done
     set -- "$ACTION" -y
+    if [ -n "$INSTANCE" ]; then set -- "$@" --instance "$INSTANCE" --port "$PORT"; fi
     if [ -f "$WORK/compose.site.yaml" ]; then
         for key in $SETTINGS; do printf '%s=%s\n' "$key" "${!key}"; done > "$bundle/site"
         if [ "$ACTION" = check ] && [ -n "$LDAP_CA_FILE" ]; then
@@ -187,8 +201,8 @@ remote_zabbix() {
 owner() {
     local service
     set --
-    for service in $SERVICES; do set -- "$@" "zabbix-$service"; done
-    nas_owner "$@" || nas_error "無法確認 zabbix 容器歸屬"
+    for service in $SERVICES; do set -- "$@" "zabbix-$service$SUFFIX"; done
+    nas_owner "$@" || nas_error "無法確認 $PROJECT 容器歸屬"
 }
 
 image_ref() {
@@ -267,7 +281,7 @@ plan_password() {
     nas_plan_file site "$src" "$name" 640:0
 }
 
-status() { nas_inspect "zabbix-$1" '{{.State.Status}}:{{.State.ExitCode}}'; }
+status() { nas_inspect "zabbix-$1$SUFFIX" '{{.State.Status}}:{{.State.ExitCode}}'; }
 
 desired_status() {
     case "$1" in
@@ -281,9 +295,9 @@ inspect_services() {
     WAS_RUNNING=0 OLD_ID="" OLD_REF="" UPGRADE=0 NEED_UP=0 BOOTSTRAP=0
     : > "$WORK/recovery"
     for service in $SERVICES; do
-        id="$(nas_inspect "zabbix-$service" '{{.Image}}' || true)"
+        id="$(nas_inspect "zabbix-$service$SUFFIX" '{{.Image}}' || true)"
         if [ -n "$id" ]; then
-            ref="$(nas_inspect "zabbix-$service" '{{.Config.Image}}')"
+            ref="$(nas_inspect "zabbix-$service$SUFFIX" '{{.Config.Image}}')"
             printf '%s %s %s\n' "$service" "$id" "$ref" >> "$WORK/recovery"
             if [ "$service" = db ]; then OLD_ID="$id"; OLD_REF="$ref"; fi
             state="$(status "$service")"
@@ -292,12 +306,12 @@ inspect_services() {
         if [ "$id" != "$(image_id "$service")" ]; then
             if [ -n "$id" ] && { [ "$service" = db ] || [ "$service" = server ]; }; then UPGRADE=1; fi
             NEED_UP=1
-            echo "建立或更新 zabbix-$service"
+            echo "建立或更新 zabbix-$service$SUFFIX"
         elif ! desired_status "$service"; then
             NEED_UP=1
-            echo "啟動 zabbix-$service"
+            echo "啟動 zabbix-$service$SUFFIX"
         else
-            echo "保留 zabbix-$service"
+            echo "保留 zabbix-$service$SUFFIX"
         fi
     done
     if [ -f "$PENDING" ]; then
@@ -321,6 +335,14 @@ inspect_services() {
     if [ "$BOOTSTRAP" = 1 ]; then UPGRADE=1; fi
 }
 
+program_source() {
+    if [ "$1" = compose.yaml ]; then echo "$COMPOSE_SOURCE"; else echo "$MODULE/$1"; fi
+}
+
+instance_binding() {
+    "$DOCKER" port "zabbix-web$SUFFIX" 8080/tcp 2>/dev/null
+}
+
 preflight() {
     local name contents parent="${DIR%/*}"
     safe_dir "$parent"
@@ -340,7 +362,7 @@ preflight() {
     fi
     safe_dir "$DATA/dump"
     for name in $PROGRAMS; do
-        nas_plan_file program "$MODULE/$name" "$name" "$(file_mode "$name")"
+        nas_plan_file program "$(program_source "$name")" "$name" "$(file_mode "$name")"
     done
     nas_plan_file program "$WORK/compose.site.yaml" compose.site.yaml 644
     for name in $SITES; do nas_plan_file site "$INPUT/$name" "$name" "$(file_mode "$name")"; done
@@ -349,6 +371,12 @@ preflight() {
     "$DOCKER" compose -p "$PROJECT" -f "$WORK/new/compose.yaml" -f "$WORK/new/compose.site.yaml" config -q >/dev/null 2>&1 ||
         nas_error "Compose 設定驗證失敗" 2
     inspect_services
+    if [ -n "$INSTANCE" ] && [ "$(instance_binding)" != "127.0.0.1:$PORT" ]; then
+        netstat -lnt | awk -v port="$PORT" '
+            $4 ~ /^(127\.0\.0\.1|0\.0\.0\.0|::|\[::\]|\*):/ && $4 ~ ":" port "$" {used=1}
+            END {exit used}
+        ' || nas_error "無法確認 127.0.0.1 的 TCP $PORT 埠可用，請檢查是否被占用"
+    fi
     FULL=0
     if [ -f "$PENDING" ] || grep -Ev '^(access|nodes\.yml|alert\.env) ' "$WORK/changes" >/dev/null; then
         FULL=1
@@ -372,7 +400,7 @@ preflight() {
 
 check_space() {
     local needed available
-    needed="$("$DOCKER" exec zabbix-db psql -U zabbix -Atqc 'SELECT pg_database_size(current_database())/1024')" || nas_error "無法取得資料庫大小"
+    needed="$("$DOCKER" exec "zabbix-db$SUFFIX" psql -U zabbix -Atqc 'SELECT pg_database_size(current_database())/1024')" || nas_error "無法取得資料庫大小"
     available="$(df -Pk "$DATA" | awk 'END {print $4}')"
     [[ "$available" =~ ^[0-9]+$ && "$needed" =~ ^[0-9]+$ ]] && [ "$available" -gt "$((needed*2))" ] ||
         nas_error "monitor-data 空間不足以備份及還原資料庫"
@@ -382,7 +410,7 @@ dump_database() {
     local tmp
     directory "$DATA/dump" 700 install || return 1
     tmp="$(mktemp "$DATA/dump/$(date +%Y%m%d-%H%M%S)${1:-}-XXXXXX")" || return 1
-    if ! nas_chmod "$tmp" 600 || ! "$DOCKER" exec zabbix-db pg_dump -U zabbix -Fc zabbix > "$tmp" || [ ! -s "$tmp" ]; then
+    if ! nas_chmod "$tmp" 600 || ! "$DOCKER" exec "zabbix-db$SUFFIX" pg_dump -U zabbix -Fc zabbix > "$tmp" || [ ! -s "$tmp" ]; then
         rm -f "$tmp"
         return 1
     fi
@@ -399,8 +427,8 @@ file_ok() { [ -f "$DIR/$1" ] && nas_mode "$DIR/$1" "$(file_mode "$1")"; }
 mounted_ca() {
     valid_ca "$DIR/ldap-ca.pem" &&
         { [ -z "$LDAP_CA_FILE" ] || cmp -s "$LDAP_CA_FILE" "$DIR/ldap-ca.pem"; } &&
-        "$DOCKER" exec zabbix-web cat /etc/openldap/ldap-ca.pem | cmp -s - "$DIR/ldap-ca.pem" &&
-        "$DOCKER" exec zabbix-web cat /etc/openldap/ldap.conf | cmp -s - "$MODULE/ldap.conf"
+        "$DOCKER" exec "zabbix-web$SUFFIX" cat /etc/openldap/ldap-ca.pem | cmp -s - "$DIR/ldap-ca.pem" &&
+        "$DOCKER" exec "zabbix-web$SUFFIX" cat /etc/openldap/ldap.conf | cmp -s - "$MODULE/ldap.conf"
 }
 
 api_check() {
@@ -416,16 +444,17 @@ zabbix_check() {
     for name in $PROGRAMS compose.site.yaml $SITES secrets/db_password secrets/admin_password secrets/ldap_bind_password; do
         nas_check "$name 檔案與權限" file_ok "$name"
     done
-    for name in $PROGRAMS; do nas_check "$name 內容" cmp -s "$MODULE/$name" "$DIR/$name"; done
+    for name in $PROGRAMS; do nas_check "$name 內容" cmp -s "$(program_source "$name")" "$DIR/$name"; done
     for name in $PASSWORDS; do
         if file_ok "secrets/$name"; then nas_check "$name 格式" password_ok "$DIR/secrets/$name" "$name"; fi
     done
-    nas_check "zabbix_default 網路" test "$("$DOCKER" network inspect -f '{{.Name}}' zabbix_default 2>/dev/null || true)" = zabbix_default
+    nas_check "${PROJECT}_default 網路" test "$("$DOCKER" network inspect -f '{{.Name}}' "${PROJECT}_default" 2>/dev/null || true)" = "${PROJECT}_default"
+    if [ -n "$INSTANCE" ]; then nas_check "網頁埠" test "$(instance_binding)" = "127.0.0.1:$PORT"; fi
     ready="$FAILED"
     if [ -n "$CONF" ]; then nas_check "LDAP 與 DNS 設定" cmp -s "$WORK/compose.site.yaml" "$OVERRIDE"; fi
     for service in $SERVICES; do
-        nas_check "zabbix-$service 狀態" desired_status "$service"
-        nas_check "zabbix-$service Image ID" test "$(nas_inspect "zabbix-$service" '{{.Image}}' || true)" = "$(image_id "$service")"
+        nas_check "zabbix-$service$SUFFIX 狀態" desired_status "$service"
+        nas_check "zabbix-$service$SUFFIX Image ID" test "$(nas_inspect "zabbix-$service$SUFFIX" '{{.Image}}' || true)" = "$(image_id "$service")"
     done
     nas_check "LDAP CA 與驗證設定" mounted_ca
     if [ "$ready" = 0 ] && desired_status web; then
@@ -438,7 +467,7 @@ zabbix_check() {
 
 validate_inputs() {
     local name
-    TRIAL="zabbix-validate-$$"
+    TRIAL="$PROJECT-validate-$$"
     {
         printf 'services:\n  validate:\n    image: %s\n' "$(image_ref setup "$MODULE/compose.yaml")"
         printf '    network_mode: none\n    command: ["python", "/check.py", "validate"]\n    volumes:\n'
@@ -469,24 +498,24 @@ wait_api() {
     for ((i=0; i<120; i++)); do
         if curl -fsS --max-time 5 -H 'Content-Type: application/json-rpc' \
             -d '{"jsonrpc":"2.0","method":"apiinfo.version","params":{},"id":1}' \
-            http://127.0.0.1:8081/api_jsonrpc.php 2>/dev/null | grep '"result"' >/dev/null; then return 0; fi
+            "http://127.0.0.1:$PORT/api_jsonrpc.php" 2>/dev/null | grep '"result"' >/dev/null; then return 0; fi
         sleep 3
     done
-    nas_logs zabbix-server
-    nas_logs zabbix-web
+    nas_logs "zabbix-server$SUFFIX"
+    nas_logs "zabbix-web$SUFFIX"
     return 1
 }
 
 job() {
-    if ! up "$CHANGED" "$1" || [ "$("$DOCKER" wait "zabbix-$1")" != 0 ]; then
-        nas_logs "zabbix-$1"
-        echo "zabbix-$1 執行失敗" >&2 || true
+    if ! up "$CHANGED" "$1" || [ "$("$DOCKER" wait "zabbix-$1$SUFFIX")" != 0 ]; then
+        nas_logs "zabbix-$1$SUFFIX"
+        echo "zabbix-$1$SUFFIX 執行失敗" >&2 || true
         return 1
     fi
 }
 
 stable() {
-    nas_stable "zabbix-$1" || { nas_logs "zabbix-$1"; return 1; }
+    nas_stable "zabbix-$1$SUFFIX" || { nas_logs "zabbix-$1$SUFFIX"; return 1; }
 }
 
 start_services() {
@@ -505,7 +534,7 @@ wait_db() {
     local i
     stable db || return 1
     for ((i=0; i<60; i++)); do
-        if "$DOCKER" exec zabbix-db pg_isready -U zabbix -q; then return 0; fi
+        if "$DOCKER" exec "zabbix-db$SUFFIX" pg_isready -U zabbix -q; then return 0; fi
         sleep 1
     done
     return 1
@@ -515,21 +544,21 @@ restore_database() {
     local dump="$DATA/dump/$1" temp="restore_$$" previous="previous_$$"
     [[ "$1" =~ ^[a-zA-Z0-9-]+\.dump$ ]] && [ -s "$dump" ] && nas_mode "$dump" 600 || return 1
     up 0 db && wait_db || return 1
-    "$DOCKER" exec zabbix-db createdb -U zabbix -T template0 "$temp" || return 1
-    if ! "$DOCKER" exec -i zabbix-db pg_restore -U zabbix -d "$temp" --exit-on-error < "$dump" 2> "$WORK/restore.log"; then
+    "$DOCKER" exec "zabbix-db$SUFFIX" createdb -U zabbix -T template0 "$temp" || return 1
+    if ! "$DOCKER" exec -i "zabbix-db$SUFFIX" pg_restore -U zabbix -d "$temp" --exit-on-error < "$dump" 2> "$WORK/restore.log"; then
         echo "無法從 $dump 還原資料庫，原資料庫未切換" >&2 || true
-        "$DOCKER" exec zabbix-db dropdb -U zabbix "$temp"
+        "$DOCKER" exec "zabbix-db$SUFFIX" dropdb -U zabbix "$temp"
         return 1
     fi
-    "$DOCKER" exec zabbix-db psql -U zabbix -d postgres -v ON_ERROR_STOP=1 \
+    "$DOCKER" exec "zabbix-db$SUFFIX" psql -U zabbix -d postgres -v ON_ERROR_STOP=1 \
         -c "ALTER DATABASE zabbix ALLOW_CONNECTIONS false" \
         -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='zabbix'" \
         -c "BEGIN; ALTER DATABASE zabbix RENAME TO $previous; ALTER DATABASE $temp RENAME TO zabbix; COMMIT;" >/dev/null || {
-        "$DOCKER" exec zabbix-db psql -U zabbix -d postgres -c "ALTER DATABASE zabbix ALLOW_CONNECTIONS true" >/dev/null
+        "$DOCKER" exec "zabbix-db$SUFFIX" psql -U zabbix -d postgres -c "ALTER DATABASE zabbix ALLOW_CONNECTIONS true" >/dev/null
         return 1
     }
     rm -f "$OLD/started" || return 1
-    "$DOCKER" exec zabbix-db dropdb -U zabbix "$previous" || echo "無法刪除已換下的資料庫 $previous" >&2 || true
+    "$DOCKER" exec "zabbix-db$SUFFIX" dropdb -U zabbix "$previous" || echo "無法刪除已換下的資料庫 $previous" >&2 || true
 }
 
 replace_database() {
@@ -574,6 +603,10 @@ rollback() {
     echo "部署失敗，還原檔案與原服務" >&2 || true
     if [ -f "$OLD/started" ] && { [ "$FULL" = 1 ] || [ "$UPGRADE" = 1 ]; }; then nas_compose stop || return 1; fi
     nas_restore && restore_images || return 1
+    if [ -n "$INSTANCE" ]; then
+        PORT="$(awk -F: '/"127[.]0[.]0[.]1:[0-9]+:8080"/ {print $2}' "$DIR/compose.yaml")"
+        [ -n "$PORT" ] || return 1
+    fi
     if [ -n "$dump" ]; then
         replace_database "$dump" || return 1
         FULL=0 NEED_UP=1
@@ -582,7 +615,7 @@ rollback() {
     start_services || return 1
     while read -r service id ref; do
         [ "$service" = dump ] && continue
-        [ "$(nas_inspect "zabbix-$service" '{{.Image}}')" = "$id" ] || return 1
+        [ "$(nas_inspect "zabbix-$service$SUFFIX" '{{.Image}}')" = "$id" ] || return 1
     done < "$OLD/recovery"
     nas_finish
 }
@@ -608,8 +641,8 @@ remove_zabbix() {
     safe_dir "$DIR"
     nas_safe_file "$DIR/compose.yaml"
     nas_safe_file "$OVERRIDE"
-    if nas_inspect zabbix-https '{{.Id}}' >/dev/null ||
-        [ -n "$("$DOCKER" ps -aq --filter label=com.docker.compose.project=zabbix-https)" ]; then
+    if [ -z "$INSTANCE" ] && { nas_inspect zabbix-https '{{.Id}}' >/dev/null ||
+        [ -n "$("$DOCKER" ps -aq --filter label=com.docker.compose.project=zabbix-https)" ]; }; then
         nas_error "請先移除 zabbix-https"
     fi
     if [ -d "${DIR%/*}" ]; then
@@ -624,7 +657,7 @@ remove_zabbix() {
 
 if [ "$ACTION" = remove ] && [ "$YES" = 0 ]; then
     [ -t 0 ] || nas_error "非互動移除需要 -y"
-    read -r -p "確定移除 zabbix？[y/N] " answer || exit 1
+    read -r -p "確定移除 $PROJECT？[y/N] " answer || exit 1
     case "$answer" in y|Y|yes) ;; *) exit 1 ;; esac
 fi
 [ -z "$CONF" ] || read_conf
@@ -648,6 +681,14 @@ for service in $SERVICES; do
 done
 if [ -n "$NAS" ]; then remote_zabbix; exit 0; fi
 
+COMPOSE_SOURCE="$MODULE/compose.yaml"
+if [ -n "$INSTANCE" ]; then
+    nas_instance_compose "$COMPOSE_SOURCE" "$INSTANCE" /share/Container/monitor/zabbix 1 1g |
+        sed "s|/share/monitor-data/zabbix/|$DATA/|g; s|\"\(127[.]0[.]0[.]1:\)\{0,1\}8081:8080\"|\"127.0.0.1:$PORT:8080\"|" > "$WORK/compose.yaml"
+    grep -F "127.0.0.1:$PORT:8080" "$WORK/compose.yaml" >/dev/null || nas_error "無法設定實例的網頁埠" 2
+    COMPOSE_SOURCE="$WORK/compose.yaml"
+fi
+
 for share in Container monitor-data; do
     nas_share "$share" || nas_error "NG  $share 共用資料夾"
 done
@@ -668,7 +709,7 @@ nas_images
 if [ "$CHANGED" = 0 ] && [ "$NEED_UP" = 0 ]; then
     for service in $DAEMONS; do stable "$service" || exit 1; done
     wait_api || nas_error "Zabbix API 沒有回應"
-    echo "zabbix 已在執行，無需更新"
+    echo "$PROJECT 已在執行，無需更新"
     exit 0
 fi
 if [ "$WAS_RUNNING" = 1 ] && [ ! -f "$PENDING" ]; then
@@ -694,10 +735,10 @@ if [ ! -f "$OLD/started" ]; then
     fi
     nas_atomic /dev/null "$OLD/started" 600 || nas_error "無法記錄新版啟動狀態"
 fi
-start_services || nas_error "zabbix 啟動失敗"
+start_services || nas_error "$PROJECT 啟動失敗"
 for service in $SERVICES; do
-    [ "$(nas_inspect "zabbix-$service" '{{.Image}}')" = "$(image_id "$service")" ] || nas_error "$service Image ID 不符"
+    [ "$(nas_inspect "zabbix-$service$SUFFIX" '{{.Image}}')" = "$(image_id "$service")" ] || nas_error "$service Image ID 不符"
 done
 TRANSACTION=0
 nas_finish
-echo "zabbix 部署完成"
+echo "$PROJECT 部署完成"

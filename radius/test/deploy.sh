@@ -589,4 +589,41 @@ check "重跑已產生密碼" nas test -s "$dir/secrets/radius_secret"
 nas cat "$dir/secrets/radius_secret" >> "$work/patterns"
 check "重跑產生的密碼未印出" clean_output "$work/output"
 no_ca_key
+
+production="$(state)"
+files > "$work/production"
+run_case "只給實例名稱" 2 deploy plan --conf full --instance test-1
+run_case "只給埠號" 2 deploy remove --port 11812 -y
+for name in Test a_b a.b -test 123456789012345678901; do
+    run_case "拒絕實例名稱 $name" 2 deploy check --instance "$name" --port 11812
+done
+for port in 1023 1812 1813 65536 11812x; do
+    run_case "拒絕實例埠 $port" 2 deploy here --conf full --instance test-1 --port "$port"
+done
+
+instance() { bash radius/deploy.sh "$1" --nas nas@127.0.0.1 --instance test-1 --port 11812 "${@:2}"; }
+instance_reply() {
+    docker exec -i "$FAKE_NAS-router" sh -ec '
+        secret="$(mktemp)"
+        trap '\''rm -f "$secret"'\'' EXIT
+        cat > "$secret"
+        printf "%s\n" User-Name=member Message-Authenticator=0x00 |
+            radclient -S "$secret" -t 10 -r 1 "$1:11812" auth || true
+    ' _ "$FAKE_IP" < "$work/input/radius_secret" 2>&1 | grep '^Received Access-Reject' >/dev/null
+}
+sed 's/^SYSLOG_HOST=.*/SYSLOG_HOST=192.0.2.254/' "$work/remote" > "$work/instance"
+run_case "遠端部署並存實例" 0 instance here --conf "$work/instance"
+instance_id="$(nas_docker inspect -f '{{.Id}}' wifi-radius-test-1)"
+check "實例限制 0.5 CPU 和 256 MiB" test "$(nas_docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' wifi-radius-test-1)" = '500000000 268435456'
+run_case "遠端檢查實例" 0 instance check --conf "$work/instance"
+run_case "實例不能改用正式埠" 2 deploy here --conf full --instance test-1 --port 1812 -y
+run_case "重跑實例" 0 instance here --conf "$work/instance"
+check "重跑實例不重建" test "$instance_id" = "$(nas_docker inspect -f '{{.Id}}' wifi-radius-test-1)"
+check "假路由器在 UDP 11812 收到非 EAP 請求的拒絕回應" instance_reply
+run_case "遠端移除實例" 0 instance remove -y
+check "已移除實例容器" test -z "$(nas_docker ps -aq --filter name=^/wifi-radius-test-1$)"
+check "保留實例密碼" nas test -s "$dir-test-1/secrets/radius_secret"
+check "正式容器 ID、StartedAt 和執行狀態不變" test "$production" = "$(state)"
+files > "$work/after"
+check "正式資料夾內容不變" cmp -s "$work/production" "$work/after"
 exit "$FAILED"
