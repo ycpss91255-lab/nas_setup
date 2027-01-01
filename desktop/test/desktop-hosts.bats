@@ -1,0 +1,55 @@
+#!/usr/bin/env bats
+
+load ../../multi-host/test/batch
+
+ADD="desktop/install-desktop-fixes.sh --yes"
+RM="desktop/remove-desktop-fixes.sh --yes"
+
+setup() {
+    lab_setup
+    printf '%s\n' '機器:Ubuntu 桌面機' '  待套用 portal      項目' '  已套用 spice       項目' > "$S/check"
+}
+teardown() { lab_teardown; }
+
+@test "安裝:三台同時執行" { runs_together $ADD; [[ "$output" == *"要處理:portal"* ]]; }
+@test "安裝:主機清單和同時數量" { limits_jobs $ADD; }
+@test "安裝:一台失敗,其他繼續,列出重跑指令" { one_fails $ADD; }
+@test "安裝:一台連不上,其他繼續" { one_offline $ADD; no_leftovers; }
+@test "安裝:密碼錯誤只試一台,相同密碼不再試" { wrong_password $ADD; }
+@test "安裝:用金鑰登入、sudo 密碼錯誤也只試一台" {
+    lab_passwords wrong
+    lab_run $ADD --host a,b,c
+    [ "$status" -ne 0 ]
+    [ "$(wc -l < "$S/tries")" -eq 1 ]
+    ! grep -q ' here ' "$S/runs" || false
+    no_leftovers
+}
+@test "安裝:密碼不同的機器照常執行,密碼不進紀錄" { other_password_continues $ADD; }
+@test "安裝:中斷時停下遠端工作並清掉暫存" { interrupted $ADD; }
+@test "安裝:單台照原本的流程" {
+    touch "$S/a.nopw"
+    lab_run $ADD --host a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"==> 檢查 "*"==> ========== "*"==> 結果"*完成* ]]
+    [[ "$output" != *同時檢查* ]]
+    [ ! -e "$S/state" ]
+}
+
+@test "只看狀態:每台的結果都印出來,一台連不上就回傳失敗" {
+    lab_run desktop/install-desktop-fixes.sh --check --host a,b
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '待套用 portal' <<< "$output")" -eq 2 ]
+    [[ "$output" == *"成功 2 台，失敗 0 台，未執行 0 台"* ]]
+    touch "$S/b.offline"
+    lab_run desktop/install-desktop-fixes.sh --check --host a,b
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '待套用 portal' <<< "$output")" -eq 1 ]
+    [[ "$output" == *"成功 1 台，失敗 1 台，未執行 0 台"* ]]
+    [[ "$output" == *"--check --host b"* ]]
+    [ ! -s "$S/tries" ]
+}
+
+@test "移除:三台同時執行" { runs_together $RM; [[ "$output" == *"要處理:spice"* ]]; }
+@test "移除:主機清單和同時數量" { limits_jobs $RM; }
+@test "移除:一台失敗,其他繼續,列出重跑指令" { one_fails $RM; grep -q -- --remove <<< "$retry"; }
+@test "移除:中斷時停下遠端工作並清掉暫存" { interrupted $RM; }
