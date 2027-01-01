@@ -53,3 +53,8 @@ teardown() { lab_teardown; }
 @test "移除:主機清單和同時數量" { limits_jobs $RM; }
 @test "移除:一台失敗,其他繼續,列出重跑指令" { one_fails $RM; grep -q -- --remove <<< "$retry"; }
 @test "移除:中斷時停下遠端工作並清掉暫存" { interrupted $RM; }
+
+@test "安裝:後面的主機拒絕密碼時,還沒試的不再試" { rejected_later $ADD; }
+@test "安裝:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $ADD; }
+@test "安裝:密碼不會匯出到子程序" { no_exported_password $ADD; }
+@test "安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $ADD; }
