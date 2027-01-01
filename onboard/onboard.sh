@@ -657,7 +657,7 @@ here_main() {
             echo "錯誤:這台還沒有 docker,${s} 需要它。裝好 docker 後從 ${s} 接著做(--from ${s})" >&2
             exit 3
         fi
-        if [ "$DRY" -eq 0 ] && [[ "$s" =~ ^(reboot|gpu-exporter|cleanup)$ ]] && port_used; then require_port_confirmation; fi
+        if [ "$DRY" -eq 0 ] && [[ "$s" =~ ^(reboot|gpu-exporter|cleanup|verify)$ ]] && port_used; then require_port_confirmation; fi
         step_cmd "$s"
         if [ ${#CMD[@]} -eq 0 ]; then log "【${i}/${#todo[@]}】${s}:不用做"; continue; fi
         log "【${i}/${#todo[@]}】${s}:${CMD[0]}"
