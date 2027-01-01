@@ -28,6 +28,7 @@
   - [換發與到期](#換發與到期)
   - [讓瀏覽器信任實驗室 CA](#讓瀏覽器信任實驗室-ca)
 - [install-nas-folders](#install-nas-folders)
+  - [資料夾一次多台](#資料夾一次多台)
   - [三層資料夾](#三層資料夾)
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
   - [目標機器上做了什麼](#目標機器上做了什麼)
@@ -469,6 +470,22 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
 
 不帶 `--personal`/`--shared` 時預設就是上面三組,掛在 `/mnt/nas/homes`、`/mnt/nas/lab-share`、`/mnt/nas/public-share`。
 
+### 資料夾一次多台
+
+`--host` 可重複或用逗號分隔，也可用 `--hosts-file` 給清單，每行寫「名稱 [SSH 目標]」，`#` 後面是註解。兩台以上時同時處理，單台的用法與輸出不變。
+
+```sh
+bash install-nas-folders.sh --nas <NAS_IP> --hosts-file <主機清單> --jobs 10
+```
+
+- `--host` 逐台問密碼，`--hosts-file` 只問一次，所有目標機器共用。確認只問一次。
+- 相同的密碼先拿一台試。登入失敗時，其他用同一組密碼的機器都不嘗試。
+- `--jobs` 是同時處理的台數，1 到 50，預設 5。
+- 安裝會卸載舊的掛載，所以先做一台，成功後其他台才同時做，同時最多總數的一半(四台以上才會有兩台同時做)。有一台失敗就不再開始下一台。
+- 每台的輸出存在 `~/.local/state/nas_setup/` 底下。最後列出每台結果、總數、跳過的原因，以及只重跑沒完成機器的指令。重跑指令用 `--host`，會逐台問密碼。有機器失敗、跳過或未執行時，結束碼不是 0。
+- 按 Ctrl-C 會停止派工，關閉連線並刪除遠端暫存目錄。遠端正在做的那一步可能會做完，重跑前請先確認。
+
+
 ### 三層資料夾
 
 | 資料夾 | 誰能用 | 說明 |
@@ -550,6 +567,12 @@ sudo bash remove-nas-folders.sh here
 ```
 
 停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結。有程式正在使用時會停止並列出是哪個掛載,不強制卸載、不改設定,關閉程式後重跑。**NAS 上的資料不動**,`nfs-common` 保留。
+
+一次多台時用法同[安裝](#資料夾一次多台)，也是先做一台，成功後其他台才同時做，有一台失敗就不再開始下一台。沒裝過的機器不算失敗。
+
+```sh
+bash remove-nas-folders.sh --hosts-file <主機清單>
+```
 
 讀不到 `/etc/fstab`,或檔案裡沒有 nas-folders 段落但 `/mnt/nas/` 底下仍有 NFS 掛載時,會停止移除且不改設定。若仍有掛載,請先手動 `umount` 列出的掛載點後重跑。
 
@@ -799,6 +822,12 @@ bash install-docker-access.sh check
 
 登入用的帳號要有 sudo(本機管理員或有 sudo 的 LDAP 帳號)。`--group <名稱>` 換成別的 LDAP 群組,預設為所有帳號的主要群組。可以重複執行,結果相同,已設定的 drop-in 與 ACL 不再修改。有機器被跳過(例如沒有 docker)或失敗時結束碼是 1,`install-all.sh` 會停在第 6 步。
 
+一次多台時用法同[資料夾安裝](#資料夾一次多台)。這支不中斷服務，所以直接同時做，一台失敗不影響其他台。
+
+```sh
+bash install-docker-access.sh --remove --hosts-file <主機清單> --jobs 10
+```
+
 `install-all.sh` 第 6 步預設執行 `--remove`(`CFG_DOCKER_ACCESS=remove`);設成 1 才會用預設群組安裝。
 
 ## 做法
@@ -852,6 +881,17 @@ sudo bash install-rootless-docker.sh subid --user <LDAP 帳號> [--restart]
 sudo bash install-rootless-docker.sh linger --user <LDAP 帳號> [--off]
 sudo bash install-rootless-docker.sh remove
 ```
+
+`remote` 一次多台時：
+
+```sh
+bash install-rootless-docker.sh remote --hosts-file <主機清單> --jobs 10
+```
+
+- 每台都要能用 SSH 金鑰登入，主機金鑰要已經在 `known_hosts`。單台時照舊，可以用密碼登入。
+- sudo 密碼與確認各問一次，所有機器共用。先拿一台試密碼，錯了就停，不試其他台。
+- 先做一台，成功後其他台才同時做，同時最多總數的一半。有一台失敗就不再開始下一台。
+- 執行完列出每台的輸出，包含要管理員確認後才重啟 user manager 的提醒。
 
 `onboard` 的 `rootless` 步驟就是 `here`;`verify` 會跑 `check`(有 `LDAP_CHECK_USER` 時帶 `--user`)。
 
