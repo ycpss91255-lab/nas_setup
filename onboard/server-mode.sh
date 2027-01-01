@@ -10,9 +10,9 @@ usage() {
   bash server-mode.sh      check
   sudo bash server-mode.sh remove
 
-here 依 server-mode.csv 移除桌面套件,改用文字模式開機。
+here 依 server-mode.csv 和自動偵測結果移除桌面套件,改用文字模式開機。
 check 檢查開機模式和剩餘的桌面套件。
-remove 安裝 restore-default 清單中的桌面套件,改用圖形模式開機。
+remove 安裝 restore-default 和可取得的 restore-available 套件,改用圖形模式開機。
 TXT
     exit "${1:-1}"
 }
@@ -21,12 +21,17 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
 LIST="$(dirname "${BASH_SOURCE[0]}")/server-mode.csv"
-APT=(env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120)
+ROOT="${SERVER_MODE_ROOT:-}"
+APT=(env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120)
 KEEP_CONF=/etc/apt/apt.conf.d/90-server-mode-keep
 KEEP=()
 KEEP_OPTS=()
 HELD=()
 DEFAULTS=()
+OPTIONAL=()
+BLOCK=()
+BLOCK_ARGS=()
+declare -A EXACT=()
 APTS=()
 SNAPS=()
 
@@ -44,7 +49,11 @@ read_list() {
         read -r _
         while IFS=, read -r action name; do
             case "$action" in
-                remove-apt) APTS+=("$name") ;;
+                remove-apt)
+                    APTS+=("$name")
+                    if [[ "$name" != *\** ]]; then EXACT[$name]=1; fi
+                    ;;
+                block-apt) BLOCK+=("$name") ;;
                 remove-snap) SNAPS+=("$name") ;;
                 keep)
                     regex="${name//./[.]}"
@@ -53,25 +62,54 @@ read_list() {
                     KEEP_OPTS+=(-o "APT::NeverAutoRemove::=$regex")
                     ;;
                 restore-default) DEFAULTS+=("$name") ;;
+                restore-available) OPTIONAL+=("$name") ;;
                 *) die "不認得的動作:$action" ;;
             esac
         done
     } < "$LIST"
 }
 
+desktop_packages() {
+    local file
+    local -a paths=()
+    for file in "$ROOT"/usr/share/{xsessions,wayland-sessions,applications}/*.desktop; do
+        [ -f "$file" ] || continue
+        if [[ "$file" == "$ROOT"/usr/share/applications/* ]]; then
+            awk '
+                /^\[/ {entry = /^\[Desktop Entry\][[:space:]]*$/; if (entry) found=1}
+                entry && /^(NoDisplay|Terminal|Hidden)[[:space:]]*=[[:space:]]*true[[:space:]]*$/ {hidden=1}
+                END {exit (!found || hidden)}
+            ' "$file" || continue
+        fi
+        paths+=("${file#"$ROOT"}")
+    done
+    if [ "${#paths[@]}" -gt 0 ]; then
+        { LC_ALL=C dpkg -S "${paths[@]}" 2>/dev/null || true; } | awk -F ': ' '
+            /^diversion by / {next}
+            NF > 1 {
+                n=split($1, owners, /, */)
+                for (i=1; i<=n; i++) print owners[i]
+            }
+        '
+    fi
+    dpkg-query -W -f='${binary:Package}\t${Section}\t${Provides}\n' | awk -F '\t' '
+        $2 ~ /(^|\/)games$/ ||
+        $3 ~ /(^|,)[[:space:]]*(x-display-manager|x-window-manager|x-session-manager|x-terminal-emulator|notification-daemon|polkit-1-auth-agent)([[:space:]]|,|$)/ {print $1}
+    '
+}
+
 inspect() {
-    local packages snaps name want status
+    local packages snaps name want status pattern detected file
     local -A installed=() held=() available=()
     local -a apt_matches=() snap_matches=()
     TARGET="$(systemctl get-default)"
     packages="$(dpkg-query -W -f='${binary:Package} ${Status}\n')"
     while read -r name want _ status; do
         [ "$status" = installed ] || continue
+        name="${name%%:*}"
         installed[$name]=1
-        installed[${name%%:*}]=1
         if [ "$want" = hold ]; then
             held[$name]=1
-            held[${name%%:*}]=1
         fi
     done <<< "$packages"
     if command -v snap >/dev/null 2>&1; then
@@ -81,29 +119,68 @@ inspect() {
             available[$name]=1
         done <<< "$snaps"
     fi
-    for name in "${APTS[@]}"; do
-        if [[ -v installed[$name] ]]; then apt_matches+=("$name"); fi
+    detected="$(desktop_packages)"
+    while read -r name; do
+        [ -n "$name" ] || continue
+        APTS+=("${name%%:*}")
+    done <<< "$detected"
+    for name in "${BLOCK[@]}"; do
+        if [ "$cmd" = here ] && [[ ! -v installed[$name] ]] && apt-cache show "$name" 2>/dev/null | grep '^Package: ' >/dev/null; then
+            BLOCK_ARGS+=("$name-")
+        fi
+    done
+    for pattern in "${APTS[@]}"; do
+        if [[ "$pattern" == *\** ]]; then
+            for name in "${!installed[@]}"; do
+                [[ "$name" == @($pattern) ]] || continue
+                kept "$name" && continue
+                apt_matches+=("$name")
+                unset 'installed[$name]'
+            done
+        elif [[ -v installed[$pattern] ]] && { [[ -v EXACT[$pattern] ]] || ! kept "$pattern"; }; then
+            apt_matches+=("$pattern")
+            unset 'installed[$pattern]'
+        fi
+    done
+    for name in "${apt_matches[@]}"; do
         if [[ -v held[$name] ]]; then HELD+=("$name"); fi
     done
-    for name in "${SNAPS[@]}"; do
-        if [[ -v available[$name] ]]; then snap_matches+=("$name"); fi
+    for file in "$ROOT"/var/lib/snapd/desktop/applications/*_*.desktop; do
+        [ -f "$file" ] || continue
+        name="${file##*/}"
+        name="${name%%_*}"
+        if [[ -n "$name" && -v available[$name] ]] && ! kept "$name"; then
+            snap_matches+=("$name")
+            unset 'available[$name]'
+        fi
+    done
+    for pattern in "${SNAPS[@]}"; do
+        for name in "${!available[@]}"; do
+            [[ "$name" == @($pattern) ]] || continue
+            kept "$name" && continue
+            snap_matches+=("$name")
+            unset 'available[$name]'
+        done
     done
     APTS=("${apt_matches[@]}")
     SNAPS=("${snap_matches[@]}")
 }
 
 simulate() {
-    local plan verb name details
+    local plan verb name details blocked
     local -A removed=()
-    plan="$(apt-get "${KEEP_OPTS[@]}" -s -y purge --autoremove "${APTS[@]}")" || die "模擬失敗"
+    plan="$(apt-get "${KEEP_OPTS[@]}" -s -y purge --autoremove "${APTS[@]}" "${BLOCK_ARGS[@]}")" || die "模擬失敗"
     while read -r verb name details; do
         case "$verb" in
             Remv|Purg)
                 [ -n "${name%%:*}" ] || die "無法解析模擬結果"
-                if kept "$name"; then die "模擬會移除保留套件:$name"; fi
+                if [[ ! -v EXACT[${name%%:*}] ]] && kept "$name"; then die "模擬會移除保留套件:$name"; fi
                 removed[${name%%:*}]=1
                 ;;
             Inst)
+                for blocked in "${BLOCK[@]}"; do
+                    if [ "${name%%:*}" = "$blocked" ]; then die "模擬會安裝桌面套件:$name"; fi
+                done
                 [[ "$details" == "["* ]] && die "模擬會變更已安裝套件版本:$name"
                 [[ -n "$name" && "$details" == "("* ]] || die "無法解析模擬結果"
                 ;;
@@ -125,7 +202,7 @@ here() {
         [ "${#HELD[@]}" -eq 0 ] || die "套件被 hold,請先執行 apt-mark unhold ${HELD[*]}"
         simulate
         printf 'APT::NeverAutoRemove:: "%s";\n' "${KEEP[@]}" > "$KEEP_CONF"
-        "${APT[@]}" "${KEEP_OPTS[@]}" purge -y --autoremove "${APTS[@]}"
+        "${APT[@]}" "${KEEP_OPTS[@]}" purge -y --autoremove "${APTS[@]}" "${BLOCK_ARGS[@]}"
     fi
     for name in "${SNAPS[@]}"; do snap remove "$name"; done
     systemctl set-default multi-user.target
@@ -142,8 +219,14 @@ check() {
 }
 
 remove() {
+    local name
     rm -f "$KEEP_CONF"
     "${APT[@]}" update
+    for name in "${OPTIONAL[@]}"; do
+        if LC_ALL=C apt-cache policy "$name" 2>/dev/null | awk '$1 == "Candidate:" && NF > 1 && $2 != "(none)" {found=1} END {exit !found}'; then
+            DEFAULTS+=("$name")
+        fi
+    done
     "${APT[@]}" install -y "${DEFAULTS[@]}"
     systemctl set-default graphical.target
 }

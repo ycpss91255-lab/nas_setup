@@ -497,14 +497,18 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 只有 `CLASS_<類別>_SERVER=yes` 的類別會執行並驗證 `servermode`，這些類別會跳過 [desktop/](../desktop/) 的桌面修正。將 `servermode` 加入 `CLASS_<類別>_SKIP` 時，驗證也會跳過這項檢查。
 
-`servermode` 會移除桌面、遊戲與內建不需要的軟體,開機進 `multi-user.target`。套件清單在 [`server-mode.csv`](server-mode.csv)(`remove-apt`、`remove-snap` 要移除,`keep` 是一定保留的套件樣式,`restore-default` 是恢復時一律安裝的桌面套件)。
+`here` 移除桌面套件並改用 `multi-user.target` 開機，`check` 依相同規則檢查所有伺服器。
 
-- 保留網路設定（含 Wi-Fi）、CA 憑證、NFS、ACL、OpenSSH、SSSD/LDAP、Docker（含 rootless）、NVIDIA 驅動與 CUDA（含 Jetson 的 `nvidia-l4t-*`、TensorRT、DeepStream、VPI）、rsyslog、auditd、校時。
+- [`server-mode.csv`](server-mode.csv) 的 `remove-apt`、`remove-snap` 可用 `*` 比對已安裝套件。萬用字元與自動偵測都略過 `keep`，完整名稱的 `remove-apt` 優先於 `keep`。
+- 自動偵測擁有 X 或 Wayland 工作階段、可見應用程式 `.desktop` 的套件，以及有桌面捷徑的 snap。應用程式的 `[Desktop Entry]` 有 `NoDisplay=true`、`Terminal=true` 或 `Hidden=true` 就略過。
+- 也偵測 Section 為 `games` 或 `*/games`，或 Provides 含 `x-display-manager`、`x-window-manager`、`x-session-manager`、`x-terminal-emulator`、`notification-daemon`、`polkit-1-auth-agent` 的套件。
+- 保留網路設定（含 Wi-Fi）、CA 憑證、NFS、ACL、OpenSSH、SSSD/LDAP、Docker（含 rootless）、NVIDIA 驅動與 CUDA（含 Jetson 的 `nvidia-l4t-*`、TensorRT、DeepStream、VPI）、rsyslog、auditd、校時與自動更新。
+- 保留 kdump 和記憶體測試，避免改寫 GRUB。保留 `dgxstation-grub`，因為移除會重寫 GRUB，重裝會改 EFI 開機項目。
 - 若要移除的套件被 hold，`here` 會中止，請先執行 `apt-mark unhold <套件>`。
-- 移除前先模擬一次。若會移除保留套件、升降級已安裝套件，或有指定移除的套件未列入移除清單，就中止，不做任何修改。
+- 移除前先模擬一次。若會新裝 `block-apt` 列出的桌面套件、移除其他保留套件、升降級已安裝套件，或有指定移除的套件未列入移除清單，就中止，不做任何修改。
 - 模擬通過後，將 `keep` 樣式寫入 `/etc/apt/apt.conf.d/90-server-mode-keep`，用 `APT::NeverAutoRemove` 防止自動移除保留套件，不改手動安裝標記，也不升級套件。
 - 若 `snap list` 失敗，`here` 會中止，`check` 會回報問題。
-- `remove` 會刪除上述設定檔、更新 apt 套件索引，只裝回 `restore-default` 的預設桌面並設回 `graphical.target`，不還原遊戲、LibreOffice 與 snap。
+- `remove` 會刪除上述設定檔、更新 apt 套件索引，一律裝回 `restore-default`，另裝回 `restore-available` 中有候選版本的套件，並設回 `graphical.target`，不還原遊戲、LibreOffice 與 snap。
 
 在目標機器上執行(整個 `onboard/` 目錄要在機器上):
 
