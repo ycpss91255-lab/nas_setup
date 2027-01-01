@@ -45,6 +45,7 @@ def read_token():
 
 def check_ldap():
     context = ssl.create_default_context(cafile=LDAP_CA_FILE)
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     with socket.create_connection((LDAP_HOST, LDAP_PORT), timeout=10) as sock:
         with context.wrap_socket(sock, server_hostname=LDAP_HOST):
             pass
