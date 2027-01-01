@@ -292,7 +292,8 @@ assert d['state']==expected, d['state']['host']"
       "mediatype":[{"mediatypeid":"10","name":"Lab mail","status":"0"}]}'
     run_script alert syslog
     [[ "$output" == *"error: cannot restore action 9"* ]]
-    q "assert d['state']['mediatype']==d['initial']['mediatype'] and d['state']['action'][0]['status']=='1'" 1
+    q "assert d['initial']['mediatype'][0] in d['state']['mediatype'] and d['state']['action'][0]['status']=='1'
+assert not [c for c in d['calls'][d['remove_start']:] if c['method'].endswith('.delete')]" 1
     [ -s "$ALERT_STATE" ]
 }
 

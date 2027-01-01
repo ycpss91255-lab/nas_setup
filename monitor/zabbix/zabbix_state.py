@@ -128,14 +128,16 @@ OBJECT_REFS = {
     "13": ("mediatype", "mediatypeid"),
 }
 LIST_REFS = {
-    "host": (("groups", "hostgroup", "groupid"), ("templates", "template", "templateid")),
-    "user": (("medias", "mediatype", "mediatypeid"), ("usrgrps", "usergroup", "usrgrpid")),
-    "dashboard": (("users", "user", "userid"), ("userGroups", "usergroup", "usrgrpid")),
+    "host": (("groups", "hostgroup", "groupid", "groupid"), ("templates", "template", "templateid", "templateid")),
+    "user": (("medias", "mediatype", "mediatypeid", "mediatypeid"), ("usrgrps", "usergroup", "usrgrpid", "usrgrpid")),
+    "dashboard": (("users", "user", "userid", "userid"), ("userGroups", "usergroup", "usrgrpid", "usrgrpid")),
+    "trigger": (("dependencies", "trigger", "triggerid", "triggerid"),),
+    "usergroup": (("hostgroup_rights", "hostgroup", "groupid", "id"),),
 }
 
 
 def drop_missing(call, auth, obj, params, log):
-    lists = [(params[field], target, key, key) for field, target, key in LIST_REFS.get(obj, ()) if params.get(field)]
+    lists = [(params[field], target, key, source) for field, target, key, source in LIST_REFS.get(obj, ()) if params.get(field)]
     if obj == "dashboard":
         for page in params.get("pages", []):
             for widget in page["widgets"]:
@@ -150,6 +152,22 @@ def drop_missing(call, auth, obj, params, log):
                 entries.remove(entry)
                 log(f"warning: {obj} {params[KEYS.get(obj, obj + 'id')]} used {target} {entry[source]}, "
                     "which no longer exists, skipping it.")
+
+
+def drop_missing_mappings(call, auth, ident, params, log):
+    mappings = params.get("provision_groups", [])
+    roles = {m["roleid"] for m in mappings}
+    groups = {g["usrgrpid"] for m in mappings for g in m["user_groups"]}
+    if not mappings:
+        return
+    roles = {r["roleid"] for r in call("role.get", {"roleids": sorted(roles), "output": ["roleid"]}, auth)}
+    groups = {g["usrgrpid"] for g in call("usergroup.get", {"usrgrpids": sorted(groups), "output": ["usrgrpid"]}, auth)}
+    for mapping in list(mappings):
+        mapping["user_groups"] = [g for g in mapping["user_groups"] if g["usrgrpid"] in groups]
+        if mapping["roleid"] not in roles or not mapping["user_groups"]:
+            mappings.remove(mapping)
+            log(f"warning: userdirectory {ident} mapping {mapping['name']} used a role or user group "
+                "which no longer exists, skipping it.")
 
 
 def dashboard_fields(params):
@@ -341,7 +359,7 @@ def check_ldap(call, auth, directory):
                                     "test_password": "zabbix-remove-check"}, auth)
     except Exception as e:
         if getattr(e, "code", None) != -32500:
-            raise StateError(f"LDAP lookup failed, existing users were not provisioned: {e}") from e
+            raise StateError(f"LDAP lookup failed, existing users may not be provisioned: {e}") from e
 
 
 def restore_users(call, auth, baseline, directories, restored, log):
@@ -358,6 +376,8 @@ def restore_users(call, auth, baseline, directories, restored, log):
             call("user.provision", [ident], auth)
         except Exception as e:
             raise StateError(f"cannot provision user {ident}: {e}") from e
+    for directory in sorted({u["userdirectoryid"] for u in provision}):
+        check_ldap(call, auth, directory)
     if provision:
         rows = call("user.get", {"userids": [u["userid"] for u in provision], "output": ["userid", "roleid"]}, auth)
         disabled = sorted(u["userid"] for u in rows if u.get("roleid") == "0")
@@ -367,10 +387,18 @@ def restore_users(call, auth, baseline, directories, restored, log):
 
 def restore(call, auth, data, order, log=print):
     problems = []
+    failed = []
     before = data["before"]
+
+    def attempt(what, action, *args):
+        try:
+            action(*args)
+        except Exception as e:
+            failed.append(f"cannot {what}: {e}")
+
     for obj in ("authentication", "housekeeping"):
         if obj in before:
-            call(obj + ".update", before[obj], auth)
+            attempt(f"restore {obj}", call, obj + ".update", before[obj], auth)
     for host, links in data["links"].items():
         rows = call("host.get", {"hostids": [host], "output": ["hostid"],
                                  "selectParentTemplates": ["templateid"]}, auth)
@@ -378,9 +406,14 @@ def restore(call, auth, data, order, log=print):
             linked = {t["templateid"] for t in rows[0]["parentTemplates"]}
             for tpl, added in links.items():
                 if added and tpl in linked:
-                    call("host.massremove", {"hostids": [host], "templateids_clear": [tpl]}, auth)
+                    attempt(f"unlink template {tpl}", call, "host.massremove",
+                            {"hostids": [host], "templateids_clear": [tpl]}, auth)
                 elif not added and tpl not in linked:
-                    call("host.massadd", {"hosts": [{"hostid": host}], "templates": [{"templateid": tpl}]}, auth)
+                    if not call("template.get", {"templateids": [tpl], "output": ["templateid"]}, auth):
+                        log(f"warning: host {host} used template {tpl}, which no longer exists, skipping it.")
+                        continue
+                    attempt(f"link template {tpl}", call, "host.massadd",
+                            {"hosts": [{"hostid": host}], "templates": [{"templateid": tpl}]}, auth)
     for obj in order:
         saved = before.get(obj, {})
         created = data["created"].get(obj, [])
@@ -398,8 +431,8 @@ def restore(call, auth, data, order, log=print):
             query["selectMedias" if obj == "user" else "selectMacros"] = "extend"
         rows = {r[key]: r for r in call(obj + ".get", query, auth)} if ids else {}
         existing = [i for i in created if i in rows]
-        if obj == "token" and existing:
-            call("token.delete", existing, auth)
+        if obj == "token" and existing and not failed:
+            attempt("delete token", call, "token.delete", existing, auth)
             existing = []
         for ident, params in saved.items():
             if ident in rows:
@@ -420,6 +453,11 @@ def restore(call, auth, data, order, log=print):
                         for entry in params["interfaces"]:
                             if entry["interfaceid"] not in current:
                                 del entry["interfaceid"]
+                                twin = next((n for n, i in current.items() if n not in kept and
+                                             fields(i, entry.keys()) == entry), None)
+                                if twin:
+                                    entry["interfaceid"] = twin
+                                    kept.add(twin)
                         params["interfaces"].extend(i for n, i in current.items() if n not in kept)
                 if obj == "dashboard":
                     restore_dashboard(call, auth, params, data.get("dashboard_refs", {}).get(ident, {}), problems)
@@ -427,19 +465,23 @@ def restore(call, auth, data, order, log=print):
                 drop_missing(call, auth, obj, params, log)
                 if obj == "host" and grouped and params.get("groups") == []:
                     params["groups"] = rows[ident]["hostgroups"]
-                try:
-                    call(obj + ".update", params, auth)
-                except Exception as e:
-                    if obj == "userdirectory":
-                        raise
-                    problems.append(f"cannot restore {obj} {ident}: {e}")
+                if obj == "userdirectory":
+                    mapped = params.get("provision_groups")
+                    drop_missing_mappings(call, auth, ident, params, log)
+                    if mapped == [] and before[obj][ident].get("provision_status") == "1":
+                        failed.append(f"cannot restore {obj} {ident}: none of its LDAP group mappings can be restored")
+                        continue
+                attempt(f"restore {obj} {ident}", call, obj + ".update", params, auth)
             else:
                 log(f"warning: {obj} {ident} missing, skipping restore. If deleted intentionally, "
                     "no action needed. Otherwise restore it manually from backup.")
-        if obj == "userdirectory" and (existing or "users" in data):
+        if obj == "userdirectory" and (existing or "users" in data) and not failed:
             restored = saved.keys() & rows.keys()
             off = {i for i in restored if "users" in data and saved[i].get("provision_status", "1") != "1"}
-            restore_users(call, auth, data.get("users", {}), {*existing, *off}, restored - off, log)
-        if existing:
-            call(obj + ".delete", existing, auth)
-    return problems
+            attempt("restore LDAP users", restore_users, call, auth, data.get("users", {}),
+                    {*existing, *off}, restored - off, log)
+        if existing and not failed:
+            attempt(f"delete {obj}", call, obj + ".delete", existing, auth)
+    if failed:
+        failed.append("created objects were kept, fix the errors above and run remove again")
+    return failed + problems
