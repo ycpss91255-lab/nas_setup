@@ -531,7 +531,7 @@ bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 
 1. 主機端以 root 複查名稱、登入者、程序和容器，並用 `getent -s files passwd` 確認管理帳號在本機。管理帳號可保持登入，系統容器只允許 `nas-node-exporter` 與 `nas-gpu-exporter`。socket 存在卻無法查詢時停止。檢查通過後依序移除 GPU 與節點監控、主機稽核、syslog 轉送、Docker socket 額外 ACL、rootless Docker 設定、NAS 掛載與相關連結、家目錄權限登入程式、桌面修正、LDAP CA、SSSD，最後還原 APT 自動更新設定。若處理 ACL 後 Docker socket 的擁有者、群組與權限不符 `root:docker 660`，`install-docker-access.sh` 會停止，請管理員確認後修正。先移除 CA 可避免改到 SSSD 還原的原始 `sssd.conf`。任一模組失敗就停，NAS 尚未修改。
 2. 修改 NAS 前再跑一次 `add-host.sh remove --dry-run`。IP 或 MAC 若有變更、新增或消失，就停止並要求重新預覽。有 `monitor/zabbix/add-node.sh` 時移除 Zabbix 主機（**歷史資料也會一併刪除**）與 `nodes.yml` 紀錄，缺少時列為未涵蓋。接著從符合的 NFS 允許名單刪除該 IP。
-3. 由 `network/add-host.sh remove` 清 DHCP 保留、DNS、管理電腦的 SSH 設定與已設定的主機清單。
+3. 由 `network/add-host.sh remove` 清 DHCP 保留、DNS、管理電腦的 SSH 設定與已設定的主機清單。 接著從管理電腦的 `~/.ssh/known_hosts` 拿掉 `<HOSTS_PREFIX>.<名稱>` 與 IP 的舊主機金鑰（`ssh-keygen -R`，舊檔留在 `known_hosts.old`），同名重新上線時不會被舊金鑰擋下。
 4. 指定 `--guide-dir` 時，只刪除兩個檔案中第一欄完全符合名稱的行。修改前先備份為 `<檔名>.bak-remove-host-<時間>`（600），沒有符合的行就不改。沒給目錄時清單列為未涵蓋。只有清單有改動時，重建與發佈才會列為未涵蓋，請依結尾的 `ssh-guide.sh build` 和 `publish` 範本手動重建與發佈。
 
 **保留與重跑**

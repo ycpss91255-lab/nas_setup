@@ -546,6 +546,14 @@ if [[ -n $shares ]]; then
 fi
 "${network[@]}" --yes </dev/null || die "add-host.sh 失敗"
 if [[ $network_status == 要做 ]]; then network_status=完成; fi
+known="$HOME/.ssh/known_hosts"
+if [[ -f $known ]]; then
+    for key in "$ALIAS" "$IP"; do
+        ssh-keygen -F "$key" -f "$known" >/dev/null 2>&1 || continue
+        ssh-keygen -R "$key" -f "$known" >/dev/null 2>&1 || die "無法從 $known 拿掉 $key 的主機金鑰"
+        echo "已從 $known 拿掉 $key 的舊主機金鑰（備份在 $known.old）"
+    done
+fi
 
 for f in "${guide_files[@]}"; do
     backup="$f.bak-remove-host-$(date +%Y%m%d-%H%M%S-%N)"
