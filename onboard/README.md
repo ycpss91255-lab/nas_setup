@@ -318,9 +318,9 @@ bash monitor/zabbix/add-node.sh remove --host box-01
   - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
   - sssd 每個網域都要用 `access_provider = simple`，且 `simple_allow_groups` 或 `simple_allow_users` 至少一份非空
-  - Wi-Fi 群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
+  - Wi-Fi 群組或已設定的設備群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers。docker socket 的 ACL 不算：沒有登入權限就用不到 docker
-  - 不用 `DenyGroups` 擋 Wi-Fi 群組：同時在可登入群組的人照常能登入，規則是「Wi-Fi 群組不給任何主機權限」
+  - 不用 `DenyGroups` 擋 Wi-Fi 群組或設備群組。同時在可登入群組的人照常能登入
 
 遠端執行時，最後確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，並確認 `ADMIN_USER` 拒絕密碼登入。設定 `SESSION_USER` 時，`verify.sh here --admin-pubkey` 會把 `ADMIN_PUBKEY` 交給 `admin-account.sh check --pubkey`，逐把比對備援帳號的公鑰指紋，缺少的指紋會列為 NG。
 
@@ -520,6 +520,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號。`new-host.sh` 有給 `--login`、最後要刪安裝帳號時必填；安裝帳號和它同名時要加 `--merge-to-ldap` |
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
 | `WIFI_GROUP` | Wi-Fi 用的 LDAP 群組，與 RADIUS 設定一致。只給無線登入，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
+| `DEVICE_GROUP` | 設備用的 LDAP 群組，可省略或留空，預設不檢查。使用時須與 `devices.conf` 的 `GROUP` 一致。設備群組不授予登入、sudo 或系統 Docker 權限，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `EVERYONE_GROUP` | 所有 LDAP 帳號都有的群組(NAS 新帳號自動加入)。只在 Wi-Fi 群組的人也有它，所以類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `CLASS_<類別>_*` | 見下一節 |
 

@@ -197,14 +197,15 @@ check_ldap_ca() {
 }
 
 check_wifi_group() {
-    local w e k g
-    w="$(cfg WIFI_GROUP lab-wifi)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
+    local w d e k g
+    w="$(cfg WIFI_GROUP lab-wifi)"; d="$(cfg DEVICE_GROUP)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
     for k in "${!C[@]}"; do
         [[ "$k" =~ ^CLASS_[a-z0-9]+_(ALLOW|SUDO)$ ]] || continue
         IFS=',' read -ra _wg <<< "${C[$k]}"
         for g in "${_wg[@]}"; do
             g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
             [ "${g,,}" != "${w,,}" ] || die "${k} 含 Wi-Fi 群組 ${w}。Wi-Fi 群組只給無線登入，不能放進主機登入或 sudo 的群組"
+            [ -z "$d" ] || [ "${g,,}" != "${d,,}" ] || die "${k} 含設備群組 ${d}。設備群組不能放進主機登入或 sudo 的群組"
             [ -z "$e" ] || [ "${g,,}" != "${e,,}" ] || die "${k} 含所有 LDAP 帳號都有的群組 ${e}(只在 Wi-Fi 群組的人也會有)。主機登入和 sudo 要用指定的群組"
         done
     done
@@ -325,7 +326,7 @@ step_cmd() {
                    CMD=(onboard/remove-account.sh here --user "$REMOVE" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)")
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
-                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --device-group "$(cfg DEVICE_GROUP)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ -z "$SESSION_USER" ] || CMD+=(--admin-pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
