@@ -740,6 +740,8 @@ EOF
 }
 
 sms_setup() {
+    seen="$S/install/state/sms-sent"
+    if [[ $1 == baseline ]]; then echo baseline > "$seen"; fi
     sed -i '/^SMS_INTERVAL=/d' "$S/conf"
     echo up > "$S/net"
     cat > "$S/inbox" <<'EOF'
@@ -750,8 +752,97 @@ sms_setup() {
 EOF
 }
 
-@test "首次轉寄收件匣簡訊為一行，略過寄件匣，只登入、讀取與登出" {
+@test "首次只記錄既有簡訊，之後只寄一封新簡訊" {
     sms_setup
+    sed -i '2i{"From":"Bank","TimeStamp":"26/12/31,12:35","Content":"old"},' "$S/inbox"
+    mail_listener
+    run_at 0
+    errors 0
+    [ "$(head -n 1 "$seen")" = baseline ]
+    [ "$(grep -Ec '^[0-9a-f]{64}$' "$seen")" -eq 2 ]
+    sed -i '2i{"From":"Bank","TimeStamp":"26/12/31,12:36","Content":"new"},' "$S/inbox"
+    run_at 601
+    run_at 1202
+    errors 1 'SIM router SMS from Bank at 2026-12-31 12:36: new'
+    [ "$(grep -c '^<133>.*2 existing SIM router SMS marked as seen$' "$S/received")" -eq 1 ]
+}
+
+@test "狀態檔遺失、空白或首行錯誤都重新記錄，不重寄" {
+    sms_setup baseline
+    mail_listener
+    run_at 0
+    errors 1
+    for mode in missing empty broken; do
+        case $mode in
+            missing) rm "$seen" ;;
+            empty) : > "$seen" ;;
+            broken) printf 'broken\nbaseline\n' > "$seen" ;;
+        esac
+        t=$((t + 601))
+        run_at "$t"
+        [ "$(head -n 1 "$seen")" = baseline ]
+        [ "$(wc -l < "$seen")" -eq 2 ]
+        grep -Ex '[0-9a-f]{64}' "$seen"
+    done
+    errors 1
+}
+
+@test "首次收件匣為空也寫入標記，之後第一則簡訊照寄" {
+    sms_setup
+    mv "$S/inbox" "$S/original"
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    mail_listener
+    run_at 0
+    [ "$(<"$seen")" = baseline ]
+    mv "$S/original" "$S/inbox"
+    run_at 601
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+    grep '^<133>.*0 existing SIM router SMS marked as seen$' "$S/received"
+}
+
+@test "首次寫入中途失敗時保留原檔，不寄信，下次重做" {
+    sms_setup
+    echo old > "$seen"
+    cat >> "$S/conf" <<'END'
+printf() {
+    if [[ -e $S/full && $2 == baseline ]]; then
+        builtin printf 'baseline\n'
+        return 1
+    fi
+    builtin printf "$@"
+}
+END
+    touch "$S/full"
+    mail_listener
+    run_at 0
+    [ "$(<"$seen")" = old ]
+    [ ! -e "$seen.new" ]
+    rm "$S/full"
+    run_at 601
+    [ "$(head -n 1 "$seen")" = baseline ]
+    grep -Ex '[0-9a-f]{64}' "$seen"
+    errors 0
+}
+
+@test "首次查詢無回應或解析不完整不建立標記，成功後先記錄既有簡訊" {
+    sms_setup
+    mail_listener
+    cp "$S/inbox" "$S/original"
+    : > "$S/inbox"
+    run_at 0
+    [ ! -e "$seen" ]
+    sed '2i{},' "$S/original" > "$S/inbox"
+    run_at 601
+    [ ! -e "$seen" ]
+    mv "$S/original" "$S/inbox"
+    run_at 1202
+    [ "$(head -n 1 "$seen")" = baseline ]
+    grep -Ex '[0-9a-f]{64}' "$seen"
+    errors 0
+}
+
+@test "轉寄收件匣簡訊為一行，略過寄件匣，只登入、讀取與登出" {
+    sms_setup baseline
     mail_listener
     run_at 0
     errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
@@ -767,7 +858,7 @@ https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
 }
 
 @test "簡訊檢查間隔跨次執行，查詢失敗或資料不完整後也不重寄" {
-    sms_setup
+    sms_setup baseline
     mail_listener
     run_at 0
     run_at 599
@@ -784,9 +875,9 @@ https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
 }
 
 @test "簡訊送出失敗後下次查詢重試，成功後不重寄" {
-    sms_setup
+    sms_setup baseline
     run_at 0
-    [ ! -s "$S/install/state/sms-sent" ]
+    [ "$(<"$seen")" = baseline ]
     errors 0
     mail_listener
     run_at 601
@@ -795,7 +886,7 @@ https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
 }
 
 @test "每則簡訊各寄一封，解碼 GSM 寄件者、中文與表情符號" {
-    sms_setup
+    sms_setup baseline
     cat > "$S/inbox" <<'EOF'
 {"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
 {"State":1,"From":"414200","FromType":208,"TimeStamp":"26/12/31,12:34:56+32","CharacterSet":2,"Content":"4E2D6587D83DDE00"},
@@ -957,7 +1048,7 @@ EOF
 }
 
 @test "簡訊容許無效 UTF-8 和未跳脫的控制字元" {
-    sms_setup
+    sms_setup baseline
     printf '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[{"State":0,"From":"+886","FromType":145,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"a\xff\nb"}]}]}' > "$S/inbox"
     mail_listener
     run_at 0
@@ -965,7 +1056,7 @@ EOF
 }
 
 @test "簡訊寄件者或內容無法解碼時保留原值，只略過狀態 2 和 3" {
-    sms_setup
+    sms_setup baseline
     cat > "$S/inbox" <<'EOF'
 {"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
 {"State":0,"From":"Bank","FromType":208,"TimeStamp":"26/12/31,12:34","CharacterSet":2,"Content":"4E2D"},
@@ -985,7 +1076,7 @@ EOF
 }
 
 @test "收件匣中有缺欄位的資料時通知一次，其他簡訊照寄" {
-    sms_setup
+    sms_setup baseline
     sed -i '2i{},' "$S/inbox"
     mail_listener
     run_at 0
