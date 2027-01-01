@@ -705,7 +705,7 @@ restore_tool() {
         warn "查不到受影響的 bind mount 來源"
         [ "$dry" = 1 ] || confirm_binds here
     elif [ -n "$binds" ]; then
-        warn "以下 bind mount 來源裡的檔案會改擁有者或群組:"
+        warn "以下 bind mount 來源裡的檔案可能會改擁有者或群組:"
         printf '%s\n' "$binds" >&2
         [ "$dry" = 1 ] || confirm_binds here
     fi

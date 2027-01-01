@@ -1067,11 +1067,11 @@ check_bind_unchanged() {
 @test "restore 只還原主要群組時，掛載來源不在家目錄路徑下也要列出" {
     mkdir -p "$R"
     echo "1000 100 1000 0" > "$R/gid:$(id -nu 1000)"
-    owned /srv/data/a
-    fake_docker /srv/data
+    owned /srv/work/a
+    fake_docker /srv/work
     in_script 'main restore </dev/null'
     [ "$status" -ne 0 ]
-    [[ "$output" == */srv/data*--allow-bind-mounts* ]]
+    [[ "$output" == */srv/work*--allow-bind-mounts* ]]
     [ "$(id -g 1000)" = 1000 ]
 }
 
