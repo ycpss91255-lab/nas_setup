@@ -53,6 +53,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`dns/`](dns/) | 實驗室的機器名稱解析(NAS 上的 CoreDNS 容器) |
 | [`log-forwarder/`](log-forwarder/) | NAS 上 DNS、Zabbix 容器的紀錄送到 NAS 的 Syslog 伺服器(Fluent Bit 容器) |
 | [`tools/`](tools/) | 管理電腦上的共用工具：固定版本的映像檔搬到 NAS(離線部署)、部署前檢查 NAS 上的映像檔版本 |
+| [`multi-host/`](multi-host/) | 同一支腳本同時在多台主機執行的共用模組：先做一台、失敗不影響其他台、只重跑失敗的主機 |
 | [`test/`](test/) | 腳本的自動測試(在 docker 容器裡執行) |
 
 ## NAS 上的功能：內建或容器
