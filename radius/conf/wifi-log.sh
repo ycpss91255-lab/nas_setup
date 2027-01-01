@@ -91,8 +91,8 @@ budget() {
             add_alert "Wi-Fi alerts paused: further $(category "$1") alerts suppressed until $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null) (limit $max per $window min)."
         fi
         extra=$((extra + 1))
-        if [ -n "$3" ] && [ "$(wc -l < "$state/g-$1-names" 2>/dev/null || echo 0)" -lt 5 ]; then
-            printf '[%s]\n' "$(printf %s "$3" | cut -c1-64)" >> "$state/g-$1-names" 2>/dev/null || full=1
+        if [ -n "$3" ] && [ "$(wc -l 2>/dev/null < "$state/g-$1-names" || echo 0)" -lt 5 ]; then
+            printf '[%s]\n' "$(printf %s "$3" | cut -c1-64)" 2>/dev/null >> "$state/g-$1-names" || full=1
         fi
     fi
     printf '%s %s %s\n' "$count" "$first" "$extra" 2>/dev/null > "$state/g-$1" || full=1

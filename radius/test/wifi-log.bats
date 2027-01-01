@@ -126,6 +126,15 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     sent | grep -qF 'Wi-Fi login failures: account u6'
 }
 
+@test "第一筆被壓下的通知，名單檔還不存在時 stderr 沒有輸出" {
+    for u in u1 u2 u3 u4; do
+        for i in 1 2 3 4 5 6; do fail "$u" "02-00-00-00-0${u#u}-0$i"; done
+    done 2> "$T/err"
+    [ "$(sent | grep -c 'further account alerts suppressed until ')" = 1 ]
+    cat "$T/err"
+    [ ! -s "$T/err" ]
+}
+
 @test "裝置的 err 另外計算，不會用掉帳號的額度" {
     for m in 1 2 3 4; do
         for i in 1 2 3 4 5 6; do log unknown "x$m$i" wifi_ap "02-00-00-00-0$m-aa"; done
