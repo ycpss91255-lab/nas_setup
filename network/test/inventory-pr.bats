@@ -50,12 +50,14 @@ EOF
 #!/bin/bash
 echo "gh $*" >> "$T/log/calls"
 case "$1 $2" in
-    "pr list") [ ! -e "$T/gh-down" ] || exit 1; cat "$T/prs" ;;
+    "pr list") [ ! -e "$T/gh-down" ] || exit 1; if [ "$5" = --head ]; then awk -F'\t' -v b="$6" '$1==b {print $2}' "$T/prs"; else cat "$T/prs"; fi ;;
     "pr create")
+        [ ! -e "$T/gh-create-drop" ] || touch "$T/gh-down"
         [ ! -e "$T/gh-create-fail" ] || exit 1
         while [ $# -gt 0 ]; do case "$1" in --head) b="$2" ;; --body-file) cp "$2" "$T/body" ;; esac; shift; done
         n=$(( $(wc -l < "$T/prs") + 1 ))
         printf '%s\thttps://example.test/pull/%s\n' "$b" "$n" >> "$T/prs"
+        [ ! -e "$T/gh-create-late" ] || exit 124
         echo "https://example.test/pull/$n" ;;
     *) exit 9 ;;
 esac
@@ -227,6 +229,48 @@ row="| node-05 | 待補 | 02:00:00:00:00:05 | 192.0.2.25 | NAS 保留 |"
     [ "$status" -eq 0 ]
     [[ "$output" == *https://example.test/pull/2* ]]
     [ "$(wc -l < "$T/prs")" -eq 2 ]
+}
+
+@test "inventory-pr:開著的改名 PR 不會被當成已經移除" {
+    inv rename box-01 server-07
+    run inv remove box-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/prs")" -eq 2 ]
+}
+
+@test "inventory-pr:一次多台時其中一台有相反的 PR 也停下" {
+    inv remove node-01
+    run inv add node-01 02:00:00:00:01:01 192.0.2.21 "${new[@]}"
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *https://example.test/pull/1* ]]
+    [ "$(wc -l < "$T/prs")" -eq 1 ]
+}
+
+@test "inventory-pr:改名只換設備名稱，括號裡的說明不動" {
+    sed -i 's/^| box-01 | server/| box-09（原名 box-01）、box-01 | server/' "$T/src/network/README.md"
+    git -C "$T/src" commit -qam note
+    git -C "$T/src" push -q "$T/origin.git" HEAD:main
+    run inv rename box-01 server-07
+    [ "$status" -eq 0 ]
+    show network/README.md | grep -q '^| box-09（原名 box-01）、server-07 | server'
+}
+
+@test "inventory-pr:開 PR 沒有回應時先查有沒有開成，不刪掉 PR 的分支" {
+    touch "$T/gh-create-late"
+    run inv add "${new[@]}"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *https://example.test/pull/1* ]]
+    [ -n "$(branches)" ]
+    : > "$T/prs"
+    touch "$T/gh-create-drop"
+    run inv remove node-01
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *保留遠端分支* ]]
+    [ "$(branches | grep -c .)" -eq 2 ]
 }
 
 @test "inventory-pr:開著的移除 PR 不會被當成已經改名" {
