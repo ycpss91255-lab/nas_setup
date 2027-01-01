@@ -246,7 +246,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 節點沒有裝 Zabbix agent(只有 node-exporter);放在節點上還會跟著那台節點停機而誤報。
   - `zabbix-agent` 和 server、DNS 都在 NAS 上，只在 compose 的內部網路讓 server 被動查詢，不對外開埠、不收主動檢查(`ZBX_ACTIVE_ALLOW=false`)。
 - 「wrong answer」比對 `net.dns.record` 的回答裡有沒有 `LAB_DNS_EXPECT`(整個位址比對,`.2` 不會誤配 `.21`)。
-- `zabbix-agent` 停掉時，從最後一個 DNS 值算起，最慢是：下一次查詢(1 個 `LAB_DNS_INTERVAL`)失敗、約 52 秒後判定 agent 不可用、下一次查 `zabbix[host,agent,available]`(10 秒內),合計約間隔 + 70 秒觸發 checker agent unavailable。no answer 的 nodata 要在這之後才到期，相依才擋得住，所以 `LAB_DNS_NODATA` 至少要是間隔 + 120 秒(多留 50 秒),否則報錯。測試用預設值(間隔 1m、nodata 3m)在 agent 剛查完時停掉它：只收到 checker agent unavailable,agent 回來後也沒有 no answer 的信。agent 回來後要連續可用滿 `LAB_DNS_NODATA`,沒資料才算 no answer,避免把離線期間的空檔誤報成 DNS 沒回答。
+- `zabbix-agent` 停掉時，從最後一個 DNS 值算起，最慢是：下一次查詢(1 個 `LAB_DNS_INTERVAL`)失敗、約 52 秒後判定 agent 不可用、下一次查 `zabbix[host,agent,available]`(10 秒內),合計約間隔 + 70 秒觸發 checker agent unavailable。no answer 的 nodata 要在這之後才到期，相依才擋得住，所以 `LAB_DNS_NODATA` 至少要是間隔 + 120 秒(多留 50 秒),否則報錯。測試用預設值(間隔 1m、nodata 3m)在 agent 剛查完時停掉它：只收到 checker agent unavailable,agent 回來後也沒有 no answer 的信。agent 回來後要連續可用滿 `LAB_DNS_NODATA`,沒資料才算 no answer,避免把離線期間的空檔誤報成 DNS 沒回答。no answer 發生中時，UDP、TCP 都有新資料才算恢復。
 - Zabbix 不掛 docker socket(等同 root)。容器有沒有活著，看它提供的服務(DNS、網頁埠)有沒有回應。
 - `Services` host group 只有 Super admin 看得到。
 - `Lab DNS`、`NAS`、`Lab certificates` 建立時加 tag `managed-by=zabbix-alert`。已經有同名主機但沒有這個 tag 時，`zabbix-alert` 停止並報錯，不會接管別人建的主機;確定要交給它管，就在那台主機加上這個 tag。
@@ -267,7 +267,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 已送出的 event id 記在 server 容器的 `/tmp`,RECOVERY 送出才刪除;沒送出 PROBLEM 的 event 也不送 RECOVERY。容器重建後紀錄會消失。
   - DNS 的 UDP、TCP 沒回答合併成一個 no answer trigger。
   - `zabbix-syslog.sh` 也接受舊版 media type 的六個參數(多一個 rate limit,會忽略)。換腳本後、重跑 `syslog` 更新 media type 前，告警不會失敗。
-  - trigger 相依:NAS 的 TCP 埠依賴 ICMP、DNS 的 no answer 依賴 checker agent unavailable。
+  - trigger 相依:NAS 的 TCP 埠依賴 ICMP、DNS 的 no answer 依賴 checker agent unavailable、主機下線依賴 DNS 近期查詢失敗。
   - symptom、維護期間被抑制的問題不送(`pause_symptoms`、`pause_suppressed`)。
 - `SYSLOG_HOST` 要填 NAS 的區網 IP:NAS 的 Syslog 伺服器會丟掉來源是 127.0.0.1 的紀錄，填本機位址時 `zabbix-alert` 會停下。
 - 送不出去時 Zabbix 重試 3 次(間隔 10 秒),結果在網頁「報表 → 動作紀錄」。
@@ -288,6 +288,15 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 `Node extras by Prom` 範本的 `Host down: no response for 3 checks` trigger(High)使用 `Node exporter TCP` item，並帶有事件標籤 `lab-mail=host-down`。action 依這個標籤篩選事件，請先執行 `zabbix-setup` 加上標籤再執行 `zabbix-alert`。`Lab syslog` 呼叫 `alertscripts/zabbix-syslog.sh` 將名稱完全符合 `Host down: no response for 3 checks` 的事件轉成上述格式。換監控工具時，替換這些檢查和轉送邏輯，送相同格式的 `daemon.err` syslog 到 NAS 即可，寄信設定不用改。
 
 限制是只看 TCP 埠是否回應，node-exporter 停掉也算下線。
+
+`nodes.yml` 填主機名稱時，檢查要先查 DNS。為了避免 DNS 停掉時每台都寄下線信，DNS 壞掉期間不判斷主機下線，只寄 DNS 那一封：
+
+- `zabbix-alert` 在 `Lab DNS` 建立不寄信的 `Lab DNS: recent query failure`，`Host down` 依賴它。DNS 有一次 UDP 查詢失敗就成立，最後一次失敗後約 `LAB_DNS_INTERVAL` + 3 分鐘解除，讓每台主機先用正常的 DNS 重新檢查。DNS 正常時，偵測時間不變。
+- 這段期間真的下線的主機，解除後才寄下線信，信上的時間是依寄信時間往前推，會比實際晚；已恢復的主機也可能晚幾分鐘才寄恢復信。
+- 單次查詢失敗也會讓下線信最多晚約 6 分鐘。DNS 如果一直時好時壞(每 4 分鐘至少失敗一次，但沒有連續 3 次)，下線信會一直被擋住，也不會有 DNS 的信。
+- `LAB_DNS_INTERVAL` 不要超過 1 分鐘，否則主機可能比 DNS 先被判定下線。
+- 沒有設定 DNS 檢查，或 `zabbix-agent` 停掉時，沒有這層保護。
+- 第一次安裝時，`zabbix-alert` 若印出 `no host down trigger`，等 `zabbix-setup` 完成後再執行一次 `zabbix-alert`。
 
 ### 設定檔 `alert.env`(私有檔，不進 repo)
 
