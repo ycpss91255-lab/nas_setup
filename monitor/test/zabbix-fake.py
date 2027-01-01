@@ -163,10 +163,11 @@ def read_trigger(row, params):
                         if h.get("hostid", h.get("templateid")) == row["hostid"]]
 
 
-def coded(message, code):
-    error = mod.ApiError(message)
-    error.code = code
-    return error
+def ldap_groups(directory, name):
+    broken = remove_started and (os.environ.get("FAKE_LDAP_DOWN") or os.environ.get("FAKE_LDAP_EMPTY"))
+    groups = [g for g in directory.get("provision_groups", []) if g["name"] in members.get(name, []) and not broken]
+    ids = dict.fromkeys(g["usrgrpid"] for mapping in groups for g in mapping["user_groups"])
+    return {"roleid": groups[0]["roleid"] if groups else 0, "usrgrps": [{"usrgrpid": i} for i in ids]}
 
 
 REFERENCES = {
@@ -329,9 +330,17 @@ def api(method, params):
                         widget["widgetid"] = "31"
         return rows
     if method == "userdirectory.test":
+        directory = next(d for d in seed["userdirectory"] if d["userdirectoryid"] == params["userdirectoryid"])
         if os.environ.get("FAKE_LDAP_DOWN"):
-            raise coded("Cannot bind to LDAP server.", -32602)
-        raise coded("Incorrect user name or password or account is temporarily blocked.", -32500)
+            raise mod.ApiError("Cannot bind to LDAP server.")
+        if (params.get("base_dn"), params.get("search_filter")) != (directory["bind_dn"], "(objectClass=*)") or \
+                params["test_password"] != directory["bind_password"]:
+            raise mod.ApiError("Incorrect user name or password or account is temporarily blocked.")
+        for name in members:
+            escaped = name.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
+            if params["group_filter"] == directory["group_filter"].replace("%{user}", escaped):
+                return {"username": params["test_username"], **ldap_groups(directory, name)}
+        return {"username": params["test_username"], "usrgrps": [], "roleid": 0}
     if method == "user.provision":
         if os.environ.get("FAKE_LDAP_DROP") and remove_started:
             os.environ["FAKE_LDAP_DOWN"] = "1"
@@ -340,13 +349,9 @@ def api(method, params):
             directory = next(d for d in seed["userdirectory"] if d["userdirectoryid"] == user["userdirectoryid"])
             if directory.get("provision_status", "1") != "1":
                 raise mod.ApiError("No permissions to referred object or it does not exist!")
-            groups = [g for g in directory.get("provision_groups", [])
-                      if g["name"] in members.get(user["username"], [])]
-            if not groups or (os.environ.get("FAKE_LDAP_DOWN") and remove_started):
+            user.update(ldap_groups(directory, user["username"]))
+            if not user["usrgrps"]:
                 user.update(roleid="0", usrgrps=[{"usrgrpid": settings["authentication"]["disabled_usrgrpid"]}])
-            else:
-                ids = dict.fromkeys(g["usrgrpid"] for mapping in groups for g in mapping["user_groups"])
-                user.update(roleid=groups[0]["roleid"], usrgrps=[{"usrgrpid": i} for i in ids])
         return {"userids": params}
     if verb == "get":
         return []
@@ -502,7 +507,7 @@ def main():
                     mod.main()
                 except (SystemExit, mod.ApiError) as e:
                     result["first_exit"] = getattr(e, "code", None) or 1
-                for variable in ("FAKE_FAIL", "FAKE_LDAP_DOWN", "FAKE_LDAP_DROP"):
+                for variable in ("FAKE_FAIL", "FAKE_LDAP_DOWN", "FAKE_LDAP_DROP", "FAKE_LDAP_EMPTY"):
                     os.environ.pop(variable, None)
                 result["first"] = snapshot()
                 result["retry_start"] = len(calls)

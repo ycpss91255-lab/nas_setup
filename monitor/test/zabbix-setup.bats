@@ -495,9 +495,47 @@ assert not [c for c in calls[d['remove_start']:] if c['method'].endswith('.delet
     [ -s "$SECRETS_DIR/state/setup.json" ]
 }
 
+@test "setup remove 能登入 LDAP 但查不到任何人的群組時不同步帳號，恢復後重跑會還原" {
+    existing_directory
+    export FAKE_LDAP_EMPTY=1 FAKE_RETRY=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no user"*group* ]]
+    q "assert d['first_exit']!=0
+assert not [c for c in calls[d['remove_start']:d['retry_start']] if c['method']=='user.provision']
+assert d['first']['user']==d['initial']['user']
+assert d['exit']==0 and d['state']==d['initial'], d['state']"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+}
+
+@test "setup remove 預查群組時跳脫使用者名稱的特殊字元" {
+    existing_directory
+    export FAKE_OBJECTS="${FAKE_OBJECTS/\"username\":\"other\"/\"username\":\"o(t)h*r\"}"
+    export FAKE_MEMBERS='{"o(t)h*r":["example"],"external":["elsewhere"]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and d['state']==d['initial'], d['state']['user']"
+}
+
+@test "setup 既有目錄不是用群組過濾條件且已有帳號時拒絕套用且零寫入" {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    export FAKE_OBJECTS="${FAKE_OBJECTS/\"group_filter\":\"(member=%\{user\})\"/\"group_filter\":\"(member=%\{ref\})\"}"
+    [[ "$FAKE_OBJECTS" == *%{ref}* ]]
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"group filter"* ]]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+}
+
 @test "setup remove 列出同步後被停權的帳號" {
     existing_directory
-    export FAKE_MEMBERS='{"external":["elsewhere"]}'
+    export FAKE_OBJECTS="$(python3 -c "import json,os
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['user'].append(dict(d['user'][1],userid='20',username='active'))
+print(json.dumps(d))")"
+    export FAKE_MEMBERS='{"active":["example"],"external":["elsewhere"]}'
     run_setup
     [ "$status" -eq 0 ]
     [[ "$output" == *"warning: users without an LDAP group"*17* ]]
