@@ -2113,7 +2113,7 @@ resume_as_admin() {
 check_cleanup_session() {
     resume_as_admin "$@"
     calls | grep -q "$admin@.*sudo bash.*--from tailscale --until gpu-exporter"
-    mapfile -t checks < <(calls | grep "$session@" | grep -E ' true$|sudo bash.*onboard/onboard.sh here')
+    mapfile -t checks < <(calls | grep -E "$session@[^ ]+ (true$|.*sudo bash.*onboard/onboard.sh here)")
     [[ "${checks[0]}" == *"PreferredAuthentications=publickey"*"$session@"*" true" ]]
     [[ "${checks[1]}" == *"sudo bash"*"--from cleanup --until verify"* ]]
 }
