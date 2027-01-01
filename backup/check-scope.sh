@@ -78,6 +78,12 @@ if not sources:
     report("沒有備份 nas-backup")
 
 excluded = ["monitor-data/zabbix/postgres", "syslog"]
+rebuildable = [
+    "Container/welcome-mail/state",
+    "Container/log-forwarder/state",
+    "Container/syslog-watch/state",
+    "Container/login-watch/state",
+]
 
 
 def inside(folder, parents):
@@ -106,11 +112,16 @@ for line in mounts.splitlines():
         continue
     folder = re.sub(r"^/share/(?:(?:ZFS|CACHEDEV)\d+_DATA/)?", "", path)
     filters = [patterns for roots, patterns in sources if inside(folder, roots)]
-    if not filters and not inside(folder, excluded):
+    if (not sources or len(filters) < len(sources)) and not inside(folder, excluded):
         report(f"沒有備份 {label}：{path}")
     for patterns in filters:
         if any(fnmatch(part, pattern) for part in folder.split("/") for pattern in patterns):
-            warn(f"提醒 {label} 的 {path} 會被篩選條件略過")
+            message = f"{label} 的 {path} 會被篩選條件略過"
+            if inside(folder, rebuildable):
+                warn(f"提醒 {message}")
+            else:
+                report(message)
+            break
 for name in sorted(containers - composed):
     report(f"查不到 {name.lstrip('/')} 的 compose 資料夾")
 if not containers:
