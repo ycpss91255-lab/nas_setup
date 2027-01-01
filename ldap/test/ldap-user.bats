@@ -100,6 +100,15 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     [ "$(attr "uid=bob,ou=people,$B" sambaSID)" = "$SID-1010" ]
 }
 
+@test "ldap-user:add 更新 uidNumber 失敗時保留原本的錯誤訊息" {
+    export FAKE_MODIFY_RC=1
+    run lu add --user bats809 --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    grep -q '^ldapmodify ' "$FAKE_LDAP_LOG"
+    not grep -q '^ldapadd ' "$FAKE_LDAP_LOG"
+    grep -Fxq "錯誤:更新 cn=curid,ou=idpoolconf,$B 的 uidNumber 失敗(可能同時有人在建帳號，也可能是權限或連線問題),沒有建立帳號，請重跑" <<< "$output"
+}
+
 @test "ldap-user:add --group 同時加入群組" {
     run lu add --user bob --password-file "$T/upw" --group lab-gpu,lab-users --yes
     [ "$status" -eq 0 ]
@@ -513,6 +522,11 @@ for key, value in (("minid", "1000000"), ("maxid", "1000099")):
 domain = "sambaDomainName=EX," + base
 if case in ("low", "high"):
     db["cn=curid" + pool]["gidNumber"] = ["999999" if case == "low" else "1000100"]
+elif case in ("minid", "maxid"):
+    dn = "cn=" + case + pool
+    db[dn.upper()] = dict(db.pop(dn), objectClass=["organizationalRole"], gidNumber=["1000003"])
+elif case == "other_pool":
+    db["cn=other" + pool] = {"objectClass": ["sambaUnixIdPool"], "cn": ["other"], "gidNumber": ["1000003"]}
 elif case == "none":
     del db[domain]
 elif case == "multiple":
@@ -583,6 +597,26 @@ PY
     for conflict in cn uid gid sid; do group_rejected "$conflict"; done
 }
 
+@test "group-create 其他 sambaUnixIdPool 項目占用相同 GID 時停止且不寫入" {
+    group_rejected other_pool
+}
+
+group_at_limit() {
+    group_fixture "$1"
+    run lu group-create --group "$G" --yes
+    [ "$status" -eq 0 ]
+    [ "$(attr "$D" gidNumber)" = 1000003 ]
+    group_rechecked
+}
+
+@test "group-create GID 等於 minid 時可以建立群組" {
+    group_at_limit minid
+}
+
+@test "group-create GID 等於 maxid 時可以建立群組" {
+    group_at_limit maxid
+}
+
 @test "group-create GID 越界或 sambaDomain 非唯一時不寫入" {
     for case_name in low high none multiple; do group_rejected "$case_name"; done
 }
@@ -613,6 +647,24 @@ PY
     [ "$status" -ne 0 ]
     has_dn "$D"
     group_rechecked
+}
+
+group_mismatch() {
+    group_fixture
+    export CHANGE_FIELD="s/^$1: .*/$1: $2/"
+    sed -i 's/^exec /sed "$CHANGE_FIELD" | exec /' "$T/bin/ldapadd"
+    run lu group-create --group "$G" --yes
+    [ "$status" -ne 0 ]
+    [ "$(attr "$D" "$1")" = "$2" ]
+    group_rechecked
+}
+
+@test "group-create 建立後 displayName 不符時回報失敗" {
+    group_mismatch displayName unexpected
+}
+
+@test "group-create 建立後 sambaGroupType 不符時回報失敗" {
+    group_mismatch sambaGroupType 4
 }
 
 @test "group-create dry-run 顯示預計 GID 和 SID 且不寫入" {
