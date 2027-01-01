@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 
 setup() {
-    export S="$BATS_TEST_TMPDIR"
+    S="$(mktemp -d)"
+    export S
     export TMPDIR="$S/tmp"
     mkdir -p "$TMPDIR" "$S/bin" "$S/devices" "$S/remote/tmp" "$S/remote/usr/local/bin"
     cp "$BATS_TEST_DIRNAME/../deploy.sh" "$S/devices/"
@@ -25,6 +26,8 @@ setup() {
     cat "$S/expected.conf" >> "$S/conf"
     touch "$S/events"
 }
+
+teardown() { rm -rf "$S"; }
 
 deploy_action() {
     local action=$1

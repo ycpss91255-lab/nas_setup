@@ -1,8 +1,11 @@
 #!/usr/bin/env bats
 
 setup() {
-    export S="$BATS_TEST_TMPDIR"
+    S="$(mktemp -d)"
+    export S
 }
+
+teardown() { rm -rf "$S"; }
 
 scenario() {
     python3 -B "$BATS_TEST_DIRNAME/harness.py" "$1"
