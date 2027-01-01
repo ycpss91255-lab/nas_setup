@@ -181,6 +181,9 @@ case "$target" in
             [[ ${options[HostKeyAlias]} == rename-host-baseline &&
                ${options[HostName]} == 192.0.2.21 &&
                ${options[GlobalKnownHostsFile]} == /dev/null &&
+               ${options[ControlPath]} == none &&
+               ${options[KnownHostsCommand]} == none &&
+               ${options[VerifyHostKeyDNS]} == no &&
                ${options[StrictHostKeyChecking]} == yes &&
                ${options[UpdateHostKeys]} == no &&
                ${options[BatchMode]} == yes ]] || exit 255
@@ -1647,6 +1650,17 @@ rename_back() {
     [ "$(cat "$T/probe-keys")" = "rename-host-baseline ssh-ed25519 AAAAalice" ]
     calls | grep -F "ssh_host_*_key.pub" | grep -F -- "-l ops"
     no_changes
+}
+
+@test "改名預演：目的地 [node-2]:2222 多出的金鑰須用 2222 埠及該埠的基準金鑰探測" {
+    mkdir -p "$R/etc/ssh"
+    export RESPONDER_KEY="ssh-ed25519 AAAAport"
+    echo "[node-1]:2222 $RESPONDER_KEY" >> "$HOME/.ssh/known_hosts"
+    echo "[node-2]:2222 ssh-ed25519 AAAAextra" >> "$HOME/.ssh/known_hosts"
+    echo "ssh-ed25519 AAAAextra" > "$R/etc/ssh/ssh_host_ed25519_key.pub"
+    apply_name --dry-run
+    [ "$(cat "$T/probe-keys")" = "rename-host-baseline $RESPONDER_KEY" ]
+    calls | grep -F "ssh_host_*_key.pub" | grep -F -- " -p 2222 "
 }
 
 @test "改名續跑：目的地金鑰屬於回應 IP 的別台主機時停下" {
