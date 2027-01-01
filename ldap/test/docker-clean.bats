@@ -12,7 +12,7 @@ setup() {
     common_setup
     unset LC_ALL LC_MESSAGES LANGUAGE
     export LANG=zh_TW.UTF-8
-    getent group docker >/dev/null || groupadd docker
+    getent group docker >/dev/null || groupadd -r docker
     for u in dcu1:4101 dcu2:4102; do
         useradd -M -u "${u#*:}" -s /bin/bash "${u%:*}"
     done
