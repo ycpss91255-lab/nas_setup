@@ -768,6 +768,8 @@ SH
     grep -Fq '略過 host-x:連線失敗' "$T/err"
     list=$(grep -A1 只重跑這些主機 "$T/err" | tail -1 | awk '{print $NF}')
     [ "$(cat "$list")" = 'host-x dest-down' ]
+    grep -q '^成功 2 台，失敗 1 台，未執行 0 台' "$T/err"
+    grep -q '^host-x .*連不上' "$T/err"
     ! grep -rq secret-bind "$T/state" || false
 }
 
@@ -776,7 +778,7 @@ SH
     printf 'host-1 dest-1\nhost-2 dest-2\n' > "$T/hosts"
     run guide hostkeys --hosts "$T/hosts" --domain example.org
     [ "$status" -eq 0 ]
-    [ "$(grep -v '開始\|完成' <<< "$output")" = $'host-1.example.org ssh-ed25519 QUJD\nhost-2.example.org ssh-ed25519 QUJD' ]
+    [ "$(grep -v '開始\|完成\|成功' <<< "$output")" = $'host-1.example.org ssh-ed25519 QUJD\nhost-2.example.org ssh-ed25519 QUJD' ]
 }
 
 @test "collect 多台密碼錯誤只試一台，結束碼 3" {
@@ -788,11 +790,24 @@ SH
     [ -z "$output" ]
     [ "$(cat "$T/tried")" = dest-1 ]
     grep -Fq '略過 host-2:前面有主機密碼錯誤' "$T/err"
+    grep -q '^成功 0 台，失敗 1 台，未執行 2 台' "$T/err"
     echo good > "$T/password"
     export password=x mh_password=x
     run collect --password-file "$T/password"
     [ "$output" = $'host-1\tgrp-1\nhost-2\tgrp-2' ]
     ! grep -Eq '^(mh_)?password=good' "$T/env" || false
+}
+
+@test "collect 多台全部成功也列總數，單台不列" {
+    many_ssh
+    printf 'host-1 dest-1\nhost-2 dest-2\n' > "$T/hosts"
+    run collect
+    [ "$status" -eq 0 ]
+    grep -q '^成功 2 台，失敗 0 台，未執行 0 台' "$T/err"
+    printf 'host-1 dest-1\n' > "$T/hosts"
+    run collect
+    [ "$output" = $'host-1\tgrp-1' ]
+    ! grep -q '台，失敗' "$T/err" || false
 }
 
 @test "collect 多台的重跑清單固定兩欄，能直接拿去用" {

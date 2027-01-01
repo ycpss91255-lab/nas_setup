@@ -530,6 +530,8 @@ pty_fleet() {
     grep -q '^| host-b | Ubuntu' <<< "$output"
     [ "$(cat "$(retry_list "$(cat "$T/err")")")" = 'host-x host-x' ]
     grep -A1 只重跑 "$T/err" | grep -q -- '--admin admin-user'
+    grep -q '^成功 2 台，失敗 1 台，未執行 0 台' "$T/err"
+    grep -q '^host-x .*連不上' "$T/err"
 }
 
 @test "fleet --hosts-file:支援類別與 SSH 目標,單台不載入共用模組" {
@@ -569,6 +571,20 @@ pty_fleet() {
     [ "$status" -eq 3 ]
     [ "$(cat "$T/log/sudo")" = host-a ]
     [[ "$output" == *"host-b:沒有收集"* ]]
+    [[ "$output" == *"成功 0 台，失敗 1 台，未執行 2 台"* ]]
+}
+
+@test "fleet 多台:全部成功也在標準錯誤列總數,單台不列" {
+    fx host-a; fx host-b; multi_ssh
+    run bash -c 'bash /repo/onboard/fleet.sh --hosts host-a,host-b --admin admin-user --subnet 192.0.2.0/24 2> "$T/err"'
+    echo "$output"; cat "$T/err"
+    [ "$status" -eq 0 ]
+    grep -q '^成功 2 台，失敗 0 台，未執行 0 台' "$T/err"
+    ! grep -q '台，失敗' <<< "$output" || false
+    run std host-a
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '台，失敗' <<< "$output" || false
 }
 
 @test "fleet 多台:中斷時停下自己的連線,結束碼 130" {
