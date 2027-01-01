@@ -57,7 +57,7 @@ bash security/vpn-check.sh --config /path/to/vpn-check.conf --hosts host-a,host-
 
 - 網卡與 VPN 預設 port，包含每個容器自己的網路。
 - 執行中的程序，以及誰在使用虛擬網卡。包含 Tailscale、ZeroTier、NetBird、frp、ngrok、Cloudflare Tunnel 等。
-- 反向 SSH。只看指令列，不寫出連到哪裡。
+- 反向 SSH。只看指令列，不讀使用者的 SSH 設定檔，也不寫出連到哪裡。背景共用連線看不出來，會列為沒讀到。
 - 系統服務、套件、設定檔、cron。
 - 系統 Docker 和每個人的 Docker，包含已停止的容器。比對容器名稱和映像名稱。
 - 家目錄、常用的程式目錄和本機資料碟。只比對檔名，不讀內容。

@@ -6,8 +6,8 @@ R=${VPN_SCAN_ROOT:-}
 (( EUID == 0 )) || { echo '需要 root' >&2; exit 1; }
 [[ ${VPN_SCAN_CHILD:-} ]] || VPN_SCAN_CHILD=1 exec timeout -k 10 "${VPN_SCAN_LIMIT:-900}" bash "$0"
 
-NAMES='tailscaled?|derper|headscale|wg|wg-quick|wireguard(-go)?|boringtun(-cli)?|amneziawg(-go)?|openvpn3?|openvpn3-.*|openvpn-(client|server)|zerotier(-one|-cli)?|cloudflared|warp-(svc|cli|taskbar)|frpc|frps|ngrok|nebula|netbird(-ui)?|netclient|twingated?|softether.*|vpn(client|server|bridge|cmd|c|agentd?)|hamachid?|v2ray|v2raya|xray|sing-box|clash(-verge.*|-meta.*|-premium.*|-linux.*)?|mihomo|hysteria2?|tuic-(client|server)|trojan(-go)?|ss-(local|redir|server|tunnel)|ssserver|sslocal|shadowsocks.*|chisel|rathole|tincd?|n2n|supernode|protonvpn.*|nordvpnd?|mullvad.*|expressvpnd?|surfshark.*|windscribe.*|openconnect|ocserv|gpclient|globalprotect.*|pangp.*|openfortivpn|forticlient.*|charon(-nm|-systemd)?|strongswan.*|swanctl|xl2tpd|pptpd?|pppd|sshuttle|tun2socks|iodined?|innernet|firezone.*|easytier.*|tor|autossh|bore|npc|gost|cpolar|natapp|localxpose|loclx|pinggy|playit.*|zrok|ziti(-edge-tunnel|-router)?|inlets(-pro)?|tunnelto|pagekite|sshx|tmate|gs-netcat|code-tunnel|openp2p'
-DESKTOPS='anydesk|rustdesk|teamviewer.*|todesk.*|sunlogin.*|parsecd?|nxserver(\.bin)?|chrome-remote-desktop.*|dwagent|dwagsvc|splashtop.*'
+NAMES='tailscaled?|derper|headscale|wg|wg-quick|wireguard(-go)?|boringtun(-cli)?|amneziawg(-go)?|openvpn3?|openvpn3-[^/]*|openvpn-(client|server)|zerotier(-one|-cli)?|cloudflared|warp-(svc|cli|taskbar)|frpc|frps|ngrok|nebula|netbird(-ui)?|netclient|twingated?|softether[^/]*|vpn(client|server|bridge|cmd|c|agentd?)|hamachid?|v2ray|v2raya|xray|sing-box|clash(-verge[^/]*|-meta[^/]*|-premium[^/]*|-linux[^/]*)?|mihomo|hysteria2?|tuic-(client|server)|trojan(-go)?|ss-(local|redir|server|tunnel)|ssserver|sslocal|shadowsocks[^/]*|chisel|rathole|tincd?|n2n|supernode|protonvpn[^/]*|nordvpnd?|mullvad[^/]*|expressvpnd?|surfshark[^/]*|windscribe[^/]*|openconnect|ocserv|gpclient|globalprotect[^/]*|pangp[^/]*|openfortivpn|forticlient[^/]*|charon(-nm|-systemd)?|strongswan[^/]*|swanctl|xl2tpd|pptpd?|pppd|sshuttle|tun2socks|iodined?|innernet|firezone[^/]*|easytier[^/]*|tor|autossh|bore|npc|gost|cpolar|natapp|localxpose|loclx|pinggy|playit[^/]*|zrok|ziti(-edge-tunnel|-router)?|inlets(-pro)?|tunnelto|pagekite|sshx|tmate|gs-netcat|code-tunnel|openp2p'
+DESKTOPS='anydesk|rustdesk|teamviewer[^/]*|todesk[^/]*|sunlogin[^/]*|parsecd?|nxserver(\.bin)?|chrome-remote-desktop[^/]*|dwagent|dwagsvc|splashtop[^/]*'
 PACKAGES='tailscale|wireguard(-tools|-go|-dkms)?|amneziawg.*|openvpn3?(-client)?|zerotier-one|strongswan(-starter|-swanctl)?|libreswan|xl2tpd|pptpd|cloudflared|cloudflare-warp|frp[cs]?|ngrok|nebula|netbird(-ui)?|twingate.*|softether.*|logmein-hamachi|v2raya?|xray|sing-box|clash.*|mihomo|hysteria|trojan(-go)?|shadowsocks.*|sshuttle|tinc|n2n|nordvpn.*|protonvpn.*|proton-vpn.*|mullvad.*|expressvpn|openconnect|ocserv|openfortivpn|forticlient|globalprotect.*|vpnc|iodine|chisel|tor|autossh|gost|cpolar|zrok|ziti.*|pagekite|tmate'
 IMAGES='(^|[^a-z0-9])(tailscale|derper|headscale|wireguard|wg-easy|amneziawg|openvpn|zerotier|cloudflared|frpc|frps|ngrok|netbird|nebula|softether|strongswan|ipsec|gluetun|xray|v2ray|v2raya|sing-box|clash|mihomo|shadowsocks|hysteria|trojan|openconnect|ocserv|rathole|chisel|bore|gost|cpolar|localxpose|playit|zrok|ziti|inlets|pagekite|openp2p)([^a-z0-9]|$)'
 KINDS='wireguard|amneziawg|ovpn|tun|ppp|ipip|gre|gretap|sit|vti|vti6|ip6tnl|xfrm|l2tp'
@@ -237,6 +237,7 @@ reverse_ssh() {
             host=1
             continue
         fi
+        (( ${#arg} > 4096 )) && return 2
         flags=${arg#-}
         while [[ $flags ]]; do
             flag=${flags:0:1} flags=${flags:1}
@@ -253,7 +254,7 @@ reverse_ssh() {
 }
 
 scan_processes() {
-    local p comm exe base line word hit desktop found=0
+    local p comm exe base line word hit desktop rc found=0
     local -a argv
     for p in "$R"/proc/[0-9]*; do
         grab 名稱 "$p" cat "$p/comm" || continue
@@ -275,7 +276,17 @@ scan_processes() {
         done
         [[ $hit ]] && emit RUN 程序 "$(runner "$p")" "$hit" "程式 $exe"
         [[ $desktop ]] && emit DESK 程序 "$(runner "$p")" "$desktop" 執行中
-        [[ ${base##*/} == ssh ]] && reverse_ssh "${argv[@]}" && emit RUN '反向 SSH' "$(runner "$p")" ssh 把外部連線轉進來
+        [[ ${base##*/} == ssh ]] || continue
+        if [[ $line == 'ssh: '*'[mux]' ]]; then
+            emit GAP '反向 SSH' "$(runner "$p")" ssh '背景共用連線，看不出有沒有反向轉送'
+            continue
+        fi
+        rc=0
+        reverse_ssh "${argv[@]}" || rc=$?
+        case $rc in
+            0) emit RUN '反向 SSH' "$(runner "$p")" ssh '反向轉送或 SSH 通道' ;;
+            2) emit GAP '反向 SSH' "$(runner "$p")" ssh '參數太長，沒有解析' ;;
+        esac
     done
     (( found )) || gap 程序 '讀不到任何程序'
     report_lost 程序
