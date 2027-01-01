@@ -574,6 +574,7 @@ case "$*" in
         if [ -f "$WORK/during" ]; then
             mv "$WORK/during" "$WORK/interrupted" && kill -TERM "$DEPLOY_PID"
         fi
+        echo "${COMPOSE_PROJECT_NAME:-}" > "$WORK/project"
         cp "$WORK/image-id" "$WORK/container-image" ;;
 esac
 exec "$WORK/qpkg/bin/docker" "$@"
@@ -844,7 +845,8 @@ check "實例掛載目錄" "LOG_FORWARDER_DIR=$dir" "$(tail -n1 "$WORK/compose-e
 check "預檢使用實例設定" 1 "$(grep '^run ' "$WORK/commands" | grep 'BUFFER_LIMIT=50M' | grep -c 'INCLUDE_PROJECTS=log-forwarder-test-1-source ')"
 check "實例只聽本機指定埠" "127.0.0.1 15514" "$(awk '/listen:|port: [0-9]/{print $2}' "$dir/fluent-bit.yaml" | paste -sd ' ' -)"
 echo "$socket" > "$WORK/udp"
-for started in 2000-01-01T00:00:00.123456789Z ""; do
+check "環境變數不能改掉實例的 Compose 專案" log-forwarder-test-1 "$(cat "$WORK/project")"
+for started in 2000-01-01T00:00:00.123456789Z "$(date -u -r "$dir/fluent-bit.yaml" +%Y-%m-%dT%H:%M:%S).000000001Z" ""; do
     echo "$started" > "$WORK/started"
     instance here "${args[@]}"
     check "容器啟動時間 ${started:-讀不到}，無法確認埠是自己的就停止" "1 yes " "$rc $(reported UDP) $events"
@@ -857,13 +859,19 @@ check "檢查實例" "0 yes" "$rc $(reported log-forwarder-test-1)"
 echo 'udp 0 0 127.0.0.1:15515 0.0.0.0:*' >> "$WORK/udp"
 instance here --instance test-1 --port 15515
 check "執行中的實例也不能換到被占用的埠" "1 " "$rc $events"
-cp "$dir/fluent-bit.yaml" "$WORK/original"
+cp -p "$dir/fluent-bit.yaml" "$WORK/original"
+echo '      port: 15515' >> "$dir/fluent-bit.yaml"
+instance here --instance test-1 --port 15515
+check "別的區段寫了同一個埠也不算自己的" "1 " "$rc $events"
+cp -p "$WORK/original" "$dir/fluent-bit.yaml"
 chmod 666 "$dir/fluent-bit.yaml"
 for sig in INT TERM; do
     if [ "$sig" = INT ]; then echo "INT fluent-bit.yaml' 'fluent-bit.yaml'" > "$WORK/signal"; expected=""
     else echo "TERM up -d" > "$WORK/signal"; expected="up up"; fi
     instance here --instance test-1 --port 15516
     check "$sig 中斷更新後還原原檔，原服務執行中" "yes true $expected" "$([ "$rc" != 0 ] && [ ! -e "$WORK/signal" ] && cmp -s "$WORK/original" "$dir/fluent-bit.yaml" && echo yes) $(cat "$WORK/running") $events"
+    instance here "${args[@]}"
+    check "$sig 中斷後可以用原本的埠重跑" 0 "$rc"
 done
 for failure in owner ssh; do
     echo "$failure" > "$WORK/during"
