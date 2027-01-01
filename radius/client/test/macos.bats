@@ -13,7 +13,7 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     cp "$D/templates/wifi-mac-macos.command" "$T/"
     chmod +x "$T/wifi-mac-macos.command"
     mkdir "$T/home"
-    run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command"
+    run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang en
     [ "$status" -eq 0 ]
 
     report="$T/mac-$(hostname).txt"
@@ -43,7 +43,6 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
                 echo "# 網卡:$port ($dev) Wi-Fi" >&3
                 wifi_count=$((wifi_count + 1))
                 [[ "$line" == *" (Wi-Fi) MAC: "* ]] || false
-                [[ "$line" == *"<== Wi-Fi" ]] || false
                 ;;
             *)
                 echo "# 網卡:$port ($dev) Wired" >&3
@@ -63,12 +62,21 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     done < "$T/ports"
     echo "# Wi-Fi: $wifi_count 張" >&3
     [ "$count" -ge 1 ]
-    [ "$(wc -l < "$report")" -eq "$((count + 1))" ]
+    [ "$(wc -l < "$report")" -eq "$((count + 1 + wifi_count + (wifi_count > 0)))" ]
+    [ "$(grep -c '  <== Wi-Fi$' "$report")" -le 1 ]
+    [ "$wifi_count" != 1 ] || grep -q '  <== Wi-Fi$' "$report"
 
     pattern='^.+ \(.+\) \((Wi-Fi|Wired)\) MAC: [^ ]+(  Permanent MAC: [^ ]+)?(  <== Wi-Fi)?$'
     while IFS= read -r line; do
         [[ "$line" =~ $pattern ]] || false
-    done < <(tail -n +2 "$report")
+    done < <(grep -F ' MAC: ' "$report")
+    details="$(grep '^    ' "$report" || true)"
+    [ "$(printf '%s' "$details" | grep -c '' || true)" -eq "$wifi_count" ]
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        echo "# 細節:$line" >&3
+        [[ "$line" =~ ^\ {4}((Built-in|External),\ )?(not\ )?connected$ ]] || false
+    done <<< "$details"
 
     run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang zh
     [ "$status" -eq 0 ]
@@ -87,6 +95,7 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     [ "$(x PayloadContent.1.PayloadType)" = com.apple.wifi.managed ]
     [ "$(x PayloadContent.1.SSID_STR)" = LabWiFi ]
     [ "$(x PayloadContent.1.EncryptionType)" = WPA2 ]
+    [ "$(x PayloadContent.1.DisableAssociationMACRandomization)" = true ]
     eap=PayloadContent.1.EAPClientConfiguration
     [ "$(x "$eap.AcceptEAPTypes.0")" = 21 ]
     [ "$(x "$eap.TTLSInnerAuthentication")" = PAP ]

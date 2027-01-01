@@ -8,6 +8,7 @@ setup_file() {
 }
 
 setup() {
+    unset LC_ALL LC_MESSAGES LANG LANGUAGE
     S="$KIT/Linux/wifi-setup-linux.sh"
     T="$(mktemp -d)"
     mkdir -p "$T/bin" "$T/home"
@@ -766,11 +767,22 @@ sys.exit(subprocess.call(["bash", sys.argv[1], "--ask-every-time", "--lang", "zh
     grep -qx -- '--ask --wait 120 connection up uuid uuid-new' "$T/calls"
 }
 
-@test "中文環境仍預設英文，指定英文也一樣" {
-    LANG=zh_TW.UTF-8 run bash "$S" --user alice <<< ''
-    [ "$status" -ne 0 ]
-    [ "$output" = "Error: Password cannot be empty" ]
-    run bash "$S" --lang en --user alice <<< ''
+@test "沒給 --lang 時依語系選語言，中文用繁體中文，其他用英文，指定英文時優先" {
+    for l in zh_TW.UTF-8 zh_CN.UTF-8; do
+        LANG=$l run bash "$S" --user alice <<< ''
+        [ "$status" -ne 0 ]
+        [[ "$output" == *密碼不能空白* ]]
+    done
+    for l in C en_US.UTF-8 ja_JP.UTF-8; do
+        LANG=$l run bash "$S" --user alice <<< ''
+        [ "$status" -ne 0 ]
+        [ "$output" = "Error: Password cannot be empty" ]
+    done
+    LC_ALL=C LANG=zh_TW.UTF-8 LANGUAGE=zh_TW run bash "$S" --user alice <<< ''
+    [[ "$output" == *"Error: Password cannot be empty"* ]]
+    LANG=en_US.UTF-8 LANGUAGE=zh_TW:en run bash "$S" --user alice <<< ''
+    [[ "$output" == *密碼不能空白* ]]
+    LANG=zh_TW.UTF-8 run bash "$S" --lang en --user alice <<< ''
     [ "$status" -ne 0 ]
     [ "$output" = "Error: Password cannot be empty" ]
 }

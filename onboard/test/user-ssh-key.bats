@@ -5,6 +5,8 @@ T=""
 setup() {
     [ -f "${FLEET_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"
+    unset LC_ALL LC_MESSAGES LANGUAGE
+    export LANG=zh_TW.UTF-8
     export T HOME="$T/home" PATH="$T/bin:$PATH"
     SCRIPT="$BATS_TEST_DIRNAME/../user-ssh-key.sh"
     GUIDE="$T/README.md"
@@ -968,4 +970,78 @@ shared() {
     run bash -x "$SCRIPT" remove --guide "$GUIDE" --user "$NAME" --key "$KEY" --yes <<< "$EXPECTED"
     [[ "$output" == *登入密碼* ]]
     [[ "$output" != *"$EXPECTED"* ]]
+}
+
+@test "user-ssh-key:沒給 --lang 時依語系選語言，中文用繁體中文，其他用英文" {
+    for l in zh_TW.UTF-8 zh_CN.UTF-8; do
+        LANG=$l run bash "$SCRIPT" --help
+        [ "$status" -eq 0 ]
+        [[ "$output" == 用法* ]]
+    done
+    for l in C en_US.UTF-8 ja_JP.UTF-8; do
+        LANG=$l run bash "$SCRIPT" --help
+        [ "$status" -eq 0 ]
+        [[ "$output" == Usage* ]]
+    done
+    LANG=en_US.UTF-8 LANGUAGE=zh_TW:en run bash "$SCRIPT" --help
+    [[ "$output" == 用法* ]]
+    LC_ALL=C LANGUAGE=zh_TW run bash "$SCRIPT" --help
+    [[ "$output" == *Usage* && "$output" != *用法* ]]
+}
+
+@test "user-ssh-key:macOS 先看系統第一個語言，讀不到才看語系" {
+    printf '#!/bin/sh\necho Darwin\n' > "$T/bin/uname"
+    printf '#!/bin/sh\ncat "%s/langs"\n' "$T" > "$T/bin/defaults"
+    chmod +x "$T/bin/uname" "$T/bin/defaults"
+    printf '(\n    "en-TW",\n    "zh-Hant-TW"\n)\n' > "$T/langs"
+    run bash "$SCRIPT" --help
+    [[ "$output" == Usage* ]]
+    printf '(\n    "zh-Hant-TW",\n    en\n)\n' > "$T/langs"
+    LANG=C run bash "$SCRIPT" --help
+    [[ "$output" == 用法* ]]
+    rm "$T/langs"
+    run bash "$SCRIPT" --help
+    [[ "$output" == 用法* ]]
+}
+
+@test "user-ssh-key:--lang 優先於語系，可放在任何位置，省略動作時仍執行 setup" {
+    run bash "$SCRIPT" --lang en --help
+    [[ "$output" == Usage* ]]
+    run bash "$SCRIPT" setup --help --lang en
+    [[ "$output" == Usage* ]]
+    LANG=C run bash "$SCRIPT" --help --lang zh
+    [[ "$output" == 用法* ]]
+    cp "$SCRIPT" "$T/user-ssh-key.sh"
+    run bash "$T/user-ssh-key.sh" --lang en <<< "$NAME"$'\ny'
+    [ "$status" -eq 0 ]
+    cmp "$KEY.pub" "$AUTH"
+    grep -qxF "Host short-a $A" "$LAB"
+    for bad in fr ''; do
+        run bash "$SCRIPT" --lang $bad
+        [ "$status" -eq 2 ]
+        [[ "$output" == *--lang*en*zh* ]]
+    done
+}
+
+@test "user-ssh-key:--lang en 安裝、移除與失敗訊息都沒有中文，中文表頭仍讀得到主機" {
+    printf '%s\n' 'ssh-ed25519 AAAAb user-a' > "$HOME/.ssh/key-b.pub"
+    echo x > "$HOME/.ssh/key-b"
+    run bash "$SCRIPT" --lang en setup --guide "$GUIDE" <<< "$NAME"$'\n1\ny\n'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Create a new key"*"Configured $A"*"Done. Connect with ssh <short name>"* ]]
+    shown="$output"
+    run invoke remove --lang en --key "$KEY"
+    [ "$status" -eq 0 ]
+    shown="$shown$output"
+    fail_first
+    run invoke setup --lang en --key "$KEY"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"Failed: $C"* ]]
+    shown="$shown$output"
+    run invoke setup --lang en --key "$T/none"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "Error: Public key not found: $T/none.pub"* ]]
+    shown="$shown$output"
+    run python3 -I -c 'import re, sys; sys.exit(bool(re.search("[\u4e00-\u9fff]", sys.argv[1].replace("逐台詢問", "").replace("指紋", ""))))' "$shown"
+    [ "$status" -eq 0 ]
 }

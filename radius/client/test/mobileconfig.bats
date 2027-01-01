@@ -54,6 +54,7 @@ assert w["EncryptionType"] == "WPA2", w["EncryptionType"]
 assert w["HIDDEN_NETWORK"] is True
 assert "WPA2-Enterprise" in p["PayloadDescription"]
 assert w["AutoJoin"] is True
+assert w["DisableAssociationMACRandomization"] is True
 e = w["EAPClientConfiguration"]
 assert e["AcceptEAPTypes"] == [21]
 assert e["TTLSInnerAuthentication"] == "PAP"

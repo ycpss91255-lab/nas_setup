@@ -2,6 +2,7 @@
 
 setup() {
     T="$(mktemp -d "${BATS_TMPDIR:-/tmp}/mac.XXXXXX")"
+    unset LC_ALL LC_MESSAGES LANG LANGUAGE
     export HOME="$T/home" LAB_WIFI_SYSFS="$T/net" PATH="$T:$PATH"
     mkdir "$HOME"
     printf '#!/bin/sh\necho sample\n' > "$T/hostname"
@@ -18,21 +19,24 @@ teardown() {
 check_report() {
     local script="$T/$1"
     cp "$BATS_TEST_DIRNAME/../templates/$1" "$script"
-    run bash "$script"
+    run bash "$script" --lang en
     [ "$status" = 0 ]
-    [[ "$output" == *sample*"$2"*"<== Wi-Fi"*"$3"*Wired*"$file"*"Give this file to the lab administrator"* ]]
+    [[ "$output" == *sample*"$2"*"<== Use this one"*"$3"*Wired*"$file"*"Give this file to the lab administrator"* ]]
+    [ "${lines[${#lines[@]}-1]}" = "Register this address: 02:00:00:00:00:02" ]
     report="$(cat "$file")"
     [[ "$report" == *sample*"$2"*Wi-Fi*"02:00:00:00:00:01"*Permanent*"02:00:00:00:00:02"*"$3"*Wired*"02:00:00:00:00:03"* ]]
+    [ "$(tail -n 1 "$file")" = "Register this address: 02:00:00:00:00:02" ]
     [[ "$report" != *virtual* && "$report" != *:04* ]]
     [ "$(grep -o ':03' "$file" | wc -l)" -eq 1 ]
     [ ! -e "$desktop_file" ]
     mv "$file" "$T/english"
     run bash "$script" --lang zh
     [ "$status" = 0 ]
-    [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"<== 無線網卡"*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理者* ]]
+    [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"<== 用這張"*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理者* ]]
+    [ "${lines[${#lines[@]}-1]}" = "請登記這個位址：02:00:00:00:00:02" ]
     local line
     for line in "${lines[@]}"; do
-        [[ "$line" != "Hostname: "* && "$line" != *" (Wi-Fi) MAC: "* && "$line" != *" (Wired) MAC: "* && "$line" != *"  Permanent MAC: "* && "$line" != *"  <== Wi-Fi" ]]
+        [[ "$line" != "Hostname: "* && "$line" != *" (Wi-Fi) MAC: "* && "$line" != *" (Wired) MAC: "* && "$line" != *"  Permanent MAC: "* && "$line" != *"  <== Wi-Fi" && "$line" != *connected && "$line" != "Register "* ]]
     done
     cmp "$T/english" "$file"
     [ ! -e "$desktop_file" ]
@@ -107,4 +111,202 @@ SH
     [ "$status" = 0 ]
     [[ "$output" == *"永久 MAC 位址：未知"* ]]
     grep -q 'wlan0 (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: unknown' "$file"
+}
+
+linux_adapter() {
+    local dir="$LAB_WIFI_SYSFS/$1"
+    mkdir -p "$dir/device" "$dir/wireless" "$T/bus/$2"
+    ln -s "$T/bus/$2" "$dir/device/subsystem"
+    echo "$3" > "$dir/operstate"
+    echo "${6:-0}" > "$dir/addr_assign_type"
+    printf '%s: <UP> link/ether %s brd ff:ff:ff:ff:ff:ff%s\n' "9: $1" "$4" "${5:+ permaddr $5}" >> "$T/links"
+    printf '#!/bin/sh\ncat "%s/links"\n' "$T" > "$T/ip"
+    printf '#!/bin/sh\nexit 1\n' > "$T/ethtool"
+    cat > "$T/udevadm" <<'SH'
+#!/bin/sh
+case "$*" in
+    *wlan0) printf 'ID_MODEL=raw0\nID_MODEL_FROM_DATABASE=Sample\033 Radio A\n' ;;
+    *wlan1) echo 'ID_MODEL=Sample_Radio_B' ;;
+    *) exit 1 ;;
+esac
+SH
+    chmod +x "$T/ip" "$T/ethtool" "$T/udevadm"
+}
+
+run_linux() {
+    cp "$BATS_TEST_DIRNAME/../templates/wifi-mac-linux.sh" "$T/s.sh"
+    run bash "$T/s.sh" "$@"
+    [ "$status" = 0 ]
+}
+
+allow_import() {
+    local line pattern='^(.+) \(Wi-Fi\) MAC: ([^[:space:]]+)(  Permanent MAC: ([^[:space:]]+))?  <== Wi-Fi$'
+    marked=""
+    while IFS= read -r line; do
+        [[ "$line" == *'<== Wi-Fi' ]] || continue
+        [[ "$line" =~ $pattern ]]
+        marked="$marked${BASH_REMATCH[1]} ${BASH_REMATCH[4]:-${BASH_REMATCH[2]}};"
+    done < "$file"
+}
+
+@test "Linux 一張無線網卡時標示它，列出內建、型號、未連線" {
+    linux_adapter wlan0 pci down 02:00:00:00:00:01
+    run_linux
+    [ "$(cat "$file")" = 'Hostname: sample
+wlan0 (Wi-Fi) MAC: 02:00:00:00:00:01  <== Wi-Fi
+    Built-in, Sample Radio A, not connected
+Register this address: 02:00:00:00:00:01' ]
+    allow_import
+    [ "$marked" = "wlan0 02:00:00:00:00:01;" ]
+    run_linux --lang zh
+    [ "$output" = "主機名稱：sample
+wlan0 （無線網卡）MAC 位址：02:00:00:00:00:01  <== 用這張
+    內建，Sample Radio A，未連線
+$file
+把這個檔案交給管理者
+請登記這個位址：02:00:00:00:00:01" ]
+}
+
+@test "Linux 多張無線網卡時標示唯一已連線的那張" {
+    linux_adapter wlan0 pci down 02:00:00:00:00:01
+    linux_adapter wlan1 usb up 02:00:00:00:00:09 02:00:00:00:00:02
+    run_linux
+    [ "$(cat "$file")" = 'Hostname: sample
+wlan0 (Wi-Fi) MAC: 02:00:00:00:00:01
+    Built-in, Sample Radio A, not connected
+wlan1 (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: 02:00:00:00:00:02  <== Wi-Fi
+    USB, Sample_Radio_B, connected
+Register this address: 02:00:00:00:00:02' ]
+    allow_import
+    [ "$marked" = "wlan1 02:00:00:00:00:02;" ]
+}
+
+@test "Linux 多張無線網卡都沒連線時標示唯一內建的那張" {
+    linux_adapter wlan0 usb down 02:00:00:00:00:01
+    linux_adapter wlan1 pci down 02:00:00:00:00:02
+    run_linux
+    allow_import
+    [ "$marked" = "wlan1 02:00:00:00:00:02;" ]
+}
+
+@test "Linux 多張無線網卡分不出來時都不標，請使用者選" {
+    linux_adapter wlan0 usb up 02:00:00:00:00:01
+    linux_adapter wlan1 usb up 02:00:00:00:00:02
+    run_linux
+    allow_import
+    [ -z "$marked" ]
+    [[ "$output" != *"Register this address"* && "$output" != *"<=="* ]]
+    want="More than one Wi-Fi adapter. Choose the one you will use for Wi-Fi and tell the administrator its name."
+    [ "${lines[${#lines[@]}-1]}" = "$want" ]
+    [ "$(tail -n 1 "$file")" = "$want" ]
+    run_linux --lang zh
+    [ "${lines[${#lines[@]}-1]}" = "有多張無線網卡，請選要用來連 Wi-Fi 的那一張，把它的名稱告訴管理者" ]
+}
+
+@test "Linux 查不到永久位址時不要求登記目前的位址" {
+    linux_adapter wlan0 pci up 02:00:00:00:00:09 '' 3
+    run_linux
+    allow_import
+    [ "$marked" = "wlan0 unknown;" ]
+    [[ "$output" != *"Register this address"* ]]
+    [[ "${lines[${#lines[@]}-1]}" == "Permanent address not found. Do not register the address above."* ]]
+    run_linux --lang zh
+    [[ "${lines[${#lines[@]}-1]}" == "查不到永久位址，不要登記上面的位址。"* ]]
+}
+
+@test "Linux 改過的位址和永久位址相同時，用 ethtool 確認永久位址" {
+    linux_adapter wlan0 pci up 02:00:00:00:00:01 '' 3
+    printf '#!/bin/sh\n[ "$*" = "-P wlan0" ] && echo "Permanent address: 02:00:00:00:00:01"\n' > "$T/ethtool"
+    run_linux
+    [ "$(tail -n 1 "$file")" = "Register this address: 02:00:00:00:00:01" ]
+    [[ "$output" != *unknown* ]]
+}
+
+@test "Linux 依語系選語言，LC_ALL 優先，LANGUAGE 只在非 C 語系生效，--lang 最優先" {
+    linux_adapter wlan0 pci up 02:00:00:00:00:01
+    LANG=zh_TW.UTF-8 run_linux
+    [[ "$output" == 主機名稱* ]]
+    LANG=zh_CN.UTF-8 run_linux
+    [[ "$output" == 主機名稱* ]]
+    LANG=ja_JP.UTF-8 run_linux
+    [[ "$output" == Hostname* ]]
+    LC_MESSAGES=zh_TW.UTF-8 LANG=en_US.UTF-8 run_linux
+    [[ "$output" == *主機名稱* ]]
+    LC_ALL=C LC_MESSAGES=zh_TW.UTF-8 LANG=zh_TW.UTF-8 LANGUAGE=zh_TW run_linux
+    [[ "$output" == *Hostname* && "$output" != *主機名稱* ]]
+    LANG=en_US.UTF-8 LANGUAGE=zh_TW:en run_linux
+    [[ "$output" == 主機名稱* ]]
+    LANG=zh_TW.UTF-8 LANGUAGE=en:zh_TW run_linux
+    [[ "$output" == Hostname* ]]
+    LANG=zh_TW.UTF-8 run_linux --lang en
+    [[ "$output" == Hostname* ]]
+}
+
+mac_ports() {
+    printf '#!/bin/sh\ncat "%s/ports"\n' "$T" > "$T/networksetup"
+    cat > "$T/ifconfig" <<'SH'
+#!/bin/sh
+echo '    ether 02:00:00:00:00:09'
+if [ "$1" = en0 ]; then echo '    status: active'; else echo '    status: inactive'; fi
+SH
+    cat > "$T/ioreg" <<'SH'
+#!/bin/sh
+cat <<'REG'
++-o en0  <class IOEthernetInterface>
+    {
+      "IOBuiltin" = Yes
+      "BSD Name" = "en0"
+    }
++-o en1  <class IOEthernetInterface>
+    {
+      "BSD Name" = "en1"
+      "IOBuiltin" = No
+    }
+REG
+SH
+    printf '#!/bin/sh\n[ -f "%s/langs" ] && cat "%s/langs"\n' "$T" "$T" > "$T/defaults"
+    chmod +x "$T/networksetup" "$T/ifconfig" "$T/ioreg" "$T/defaults"
+    printf 'Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: %s\n' "$1" > "$T/ports"
+    cp "$BATS_TEST_DIRNAME/../templates/wifi-mac-macos.command" "$T/m.command"
+}
+
+@test "macOS 列出內建或外接與連線狀態，標示唯一已連線的那張" {
+    mac_ports 02:00:00:00:00:02
+    printf 'Hardware Port: Wi-Fi 2\nDevice: en1\nEthernet Address: 02:00:00:00:00:03\n' >> "$T/ports"
+    run bash "$T/m.command" --lang en
+    [ "$status" = 0 ]
+    [ "$(cat "$file")" = 'Hostname: sample
+Wi-Fi (en0) (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: 02:00:00:00:00:02  <== Wi-Fi
+    Built-in, connected
+Wi-Fi 2 (en1) (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: 02:00:00:00:00:03
+    External, not connected
+Register this address: 02:00:00:00:00:02' ]
+    allow_import
+    [ "$marked" = "Wi-Fi (en0) 02:00:00:00:00:02;" ]
+}
+
+@test "macOS 沒有永久位址時標示未知，不要求登記目前的位址" {
+    mac_ports N/A
+    run bash "$T/m.command" --lang en
+    [ "$status" = 0 ]
+    allow_import
+    [ "$marked" = "Wi-Fi (en0) unknown;" ]
+    [[ "$output" != *"Register this address"* ]]
+}
+
+@test "macOS 依系統第一個語言選語言，讀不到時看語系，--lang 最優先" {
+    mac_ports 02:00:00:00:00:02
+    printf '(\n    "zh-Hant-TW",\n    "en-TW"\n)\n' > "$T/langs"
+    run bash "$T/m.command"
+    [[ "$output" == 主機名稱* ]]
+    run bash "$T/m.command" --lang en
+    [[ "$output" == Hostname* ]]
+    printf '(\n    en,\n    "zh-Hant-TW"\n)\n' > "$T/langs"
+    LANG=zh_TW.UTF-8 run bash "$T/m.command"
+    [[ "$output" == Hostname* ]]
+    rm "$T/langs"
+    LANG=zh_TW.UTF-8 run bash "$T/m.command"
+    [[ "$output" == 主機名稱* ]]
+    run bash "$T/m.command"
+    [[ "$output" == Hostname* ]]
 }
