@@ -56,7 +56,7 @@ while True:
     data += chunk
     if data.count("的密碼:".encode()) > sent:
         sent += 1
-        os.write(fd, sys.argv[1].encode() + b"\n")
+        os.write(fd, open(sys.argv[1], "rb").read().strip() + b"\n")
 print(data.decode(errors="replace").replace("\r", ""))
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 PY
@@ -78,22 +78,30 @@ no_leftover() {
 @test "真的 ssh 與 sudo：密碼只問一次，多台同時執行，結束後沒有連線與暫存" {
     printf 'node1\nnode2\nnode3\n' > "$T/hosts"
     echo 1 > "$T/need"
-    run timeout 90 python3 "$T/drive.py" "$(cat "$T/password")"
+    run timeout 90 python3 "$T/drive.py" "$T/password"
     echo "$output"; cat "$T"/state/nas_setup/*/*.log
     [ "$status" -eq 0 ]
     [ "$(ls "$T/marks" | grep -c '^end')" = 3 ]
     [[ $output == *'成功 3 台，失敗 0 台'* ]]
     grep -q '帳號 root 第 hbt2' "$T"/state/nas_setup/*/*:23202.log
-    ! grep -rqF "$(cat "$T/password")" "$T/state" || false
+    ! grep -rqFf "$T/password" "$T/state" || false
     no_leftover
 }
 
 @test "真的 ssh：密碼錯誤只登入一台一次" {
     printf 'node1\nnode2\nnode3\n' > "$T/hosts"
-    run timeout 90 python3 "$T/drive.py" wrong-word
+    echo wrong-word > "$T/wrong"
+    for n in 1 2 3; do
+        printf 'UsePAM yes\nKbdInteractiveAuthentication yes\n' >> "$T/sshd.conf.$n"
+        kill -HUP "$(cat "$T/sshd.$n")"
+    done
+    sleep 1
+    run timeout 90 python3 "$T/drive.py" "$T/wrong"
     echo "$output"
     [ "$status" -ne 0 ]
-    [ "$(cat "$T"/sshd.log.* | grep -c 'Failed password')" = 1 ]
+    cat "$T"/sshd.log.*
+    grep -q 'Failed password' "$T/sshd.log.1"
+    [ "$(cat "$T"/sshd.log.* | grep -cE 'Failed (password|keyboard-interactive)')" = 1 ]
     [[ $output == *沒有嘗試* ]]
     no_leftover
 }
@@ -101,7 +109,7 @@ no_leftover() {
 @test "真的 ssh：中斷後關閉連線並刪除遠端暫存" {
     printf 'node1\nnode2\n' > "$T/hosts"
     echo 9 > "$T/need"
-    timeout 90 python3 "$T/drive.py" "$(cat "$T/password")" > "$T/out" 2>&1 3>&- &
+    timeout 90 python3 "$T/drive.py" "$T/password" > "$T/out" 2>&1 3>&- &
     job=$!
     for _ in {1..200}; do [ ! -e "$T/marks/start.hbt1" ] || break; sleep .1; done
     kill -INT "$(cat "$T/pid")"

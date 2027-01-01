@@ -50,7 +50,7 @@ while True:
     data += chunk
     if data.count("密碼：".encode()) > sent:
         sent += 1
-        os.write(fd, sys.argv[1].encode() + b"\n")
+        os.write(fd, open(sys.argv[1], "rb").read().strip() + b"\n")
     if data.count("[y/N]".encode()) > confirmed:
         confirmed += 1
         os.write(fd, b"y\n")
@@ -67,7 +67,7 @@ teardown() {
 }
 
 remote() {
-    run timeout 100 python3 "$T/drive.py" "${PASSWORD-$(cat "$LAB/password")}" "$S" remote "$@"
+    run timeout 100 python3 "$T/drive.py" "${PASSWORD:-$LAB/password}" "$S" remote "$@"
     echo "$output"
     cat "$T/events"
 }
@@ -96,7 +96,8 @@ remote() {
 }
 
 @test "rootless 多台:密碼錯誤只試一台，不執行" {
-    PASSWORD=wrong-word remote --host node1,node2
+    echo wrong-word > "$T/wrong"
+    PASSWORD="$T/wrong" remote --host node1,node2
     [ "$status" -eq 1 ]
     [[ $output == *密碼錯誤* && $output == *'未執行 1 台'* && $output != *wrong-word* ]]
     [ ! -s "$T/events" ]
@@ -114,7 +115,7 @@ remote() {
 
 @test "rootless 多台:中斷時停下遠端工作並清掉暫存" {
     touch "$T/hold"
-    timeout 100 python3 "$T/drive.py" "$(cat "$LAB/password")" "$S" remote --host node1,node2 > "$T/out" 2>&1 3>&- &
+    timeout 100 python3 "$T/drive.py" "$LAB/password" "$S" remote --host node1,node2 > "$T/out" 2>&1 3>&- &
     job=$!
     await_file "$T/dirs"
     kill -TERM "$(cat "$T/pid")"

@@ -315,6 +315,8 @@ EOF
 
 ended() { grep '^結束 ' "$S/events" | sort; }
 
+no_auto_kill() { sed -i 's/^ON_REVOKE=kill$/ON_REVOKE=block/' "$S/conf"; }
+
 terminal_deploy() {
     cp "$S/table" "$S/before"
     touch "$S/editing"
@@ -348,6 +350,8 @@ PY
 }
 
 @test "多台派送同時進行，各台只收到自己的列，全部成功後不動表" {
+    touch "$S/split"
+    no_auto_kill
     echo 2 > "$S/barrier"
     deploy_action deploy --host box1,box3
     [ "$status" -eq 0 ]
@@ -356,10 +360,12 @@ PY
     diff -u <(echo "$header") "$S/received.target-three"
     cmp "$S/before" "$S/table"
     [[ $output == *"成功 2 台，失敗 0 台，未執行 0 台"* ]]
-    [ -z "$(ls -A "$S/remote/tmp")" ]
+    [ -z "$(find "$S"/remote*/tmp -mindepth 1)" ]
 }
 
 @test "多台新增整批只換表一次，每台各加一列" {
+    touch "$S/split"
+    no_auto_kill
     ln -s "$BATS_TEST_DIRNAME/fake/transport" "$S/bin/mv"
     touch "$S/verify-lock"
     echo 2 > "$S/barrier"
@@ -372,13 +378,15 @@ PY
 }
 
 @test "多台新增有一台失敗時其他照做，表只加成功的主機，並給重跑指令" {
+    touch "$S/split"
+    no_auto_kill
     touch "$S/failure.target-one"
     deploy_action add --host box1,box3 --name mic --vendor beef --product 0002 --port 2-3
     [ "$status" -eq 1 ]
     [ "$(ended)" = $'結束 target-one\n結束 target-three' ]
     same_rows "$S/table" "$cam" "$other" "${mic/box1/box3}"
     [[ $output == *"成功 1 台，失敗 1 台，未執行 0 台"* ]]
-    [[ $output == *"重跑 deploy"* ]]
+    [[ $output != *"重跑 deploy"* ]]
     retry=$(grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1)
     [[ $retry == *" add "*"--host box1"* && $retry != *box3* ]]
     rm "$S/failure.target-one"
@@ -390,6 +398,7 @@ PY
 }
 
 @test "多台移除時每台都要剛好有一筆，缺一筆就不連線" {
+    touch "$S/split"
     printf '%s\n' "${cam/box1/box3}" >> "$S/table"
     deploy_action remove --host box1,box3 --name cam
     [ "$status" -eq 0 ]
@@ -403,6 +412,7 @@ PY
 }
 
 @test "多台時第一台密碼錯誤就停，不拿去試其他主機，也不修改" {
+    touch "$S/split"
     export WRONG_PASSWORD='target-one target-two target-three'
     deploy_action deploy --host box1,box3
     [ "$status" -eq 1 ]
@@ -412,6 +422,7 @@ PY
 }
 
 @test "免密碼的主機不能證明密碼正確，下一台仍單獨先試" {
+    touch "$S/split"
     export NO_PASSWORD=target-one WRONG_PASSWORD='target-two target-three'
     printf '%s\n' "$header" > "$S/table"
     deploy_action deploy --host box1,box2,box3
@@ -421,6 +432,7 @@ PY
 }
 
 @test "多台時連不上的主機略過，其他照做" {
+    touch "$S/split"
     export UNREACHABLE=target-one
     deploy_action deploy --host box1,box3
     [ "$status" -eq 1 ]
@@ -429,6 +441,7 @@ PY
 }
 
 @test "主機清單檔可指定多台，重複只做一次，同時數量不合規則就停" {
+    touch "$S/split"
     printf 'box1\nbox3 ignored # 說明\n' > "$S/batch"
     deploy_action deploy --hosts-file "$S/batch" --host box1 --jobs 2
     [ "$status" -eq 0 ]
@@ -445,6 +458,7 @@ PY
 }
 
 @test "多台加 --kill 逐台確認，只做答應的，先做一台" {
+    touch "$S/split"
     printf '%s\n' "${cam/box1/box3}" >> "$S/table"
     sed -i "/other-private/d" "$S/table"
     printf '%s\n' "${cam/box1/box2}" >> "$S/table"
@@ -456,6 +470,7 @@ PY
 }
 
 @test "多台加 --kill 第一台失敗就停，其他主機不動" {
+    touch "$S/split"
     touch "$S/failure.target-one"
     terminal_deploy 'y y' sync --host box1,box3 --kill
     [ "$status" -eq 1 ]
@@ -464,6 +479,7 @@ PY
 }
 
 @test "多台加 --kill 沒有終端機或全部拒絕時不連線" {
+    touch "$S/split"
     cp "$S/table" "$S/before"
     run setsid --wait bash "$S/devices/deploy.sh" sync --conf "$S/conf" --password-file "$S/pw" --host box1,box3 --kill </dev/null
     echo "$output"
@@ -474,6 +490,8 @@ PY
 }
 
 @test "多台中斷時停下進行中的派送、清掉暫存，已完成的主機寫進表" {
+    touch "$S/split"
+    no_auto_kill
     cp "$S/table" "$S/before"
     touch "$S/editing" "$S/hold.target-three"
     setsid bash "$S/devices/deploy.sh" add --conf "$S/conf" --password-file "$S/pw" --host box1,box3 \
@@ -490,13 +508,14 @@ PY
     cat "$S/out" "$S/events"
     [ "$rc" -eq 143 ]
     same_rows "$S/table" "$cam" "$mic" "$other"
-    [ -z "$(ls -A "$S/remote/tmp")" ]
+    [ -z "$(find "$S"/remote*/tmp -mindepth 1)" ]
     [ -z "$(find "$S" -maxdepth 1 -name 'table.tmp.*')" ]
     ! pgrep -f "$S/bin/ssh" || false
     ! grep -q '^拒絕 ' "$S/events" || false
 }
 
 @test "多台新增在換表失敗時說明表沒有更新，重跑指令包含已派送的主機" {
+    touch "$S/split"
     printf '#!/bin/bash\n[[ ${!#} != "$S/table" ]] || exit 1\nexec /usr/bin/mv "$@"\n' > "$S/bin/mv"
     chmod +x "$S/bin/mv"
     deploy_action add --host box1,box3 --name mic --vendor beef --product 0002 --port 2-3
@@ -504,4 +523,44 @@ PY
     cmp "$S/before" "$S/table"
     [[ $output == *對應表沒有寫入* ]]
     [[ $(grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1) == *"--host box1,box3"* ]]
+}
+
+@test "多台中斷時已安裝完、還在清暫存的主機也寫進表" {
+    touch "$S/split"
+    no_auto_kill
+    cp "$S/table" "$S/before"
+    touch "$S/editing" "$S/cleanup-hold.target-one" "$S/hold.target-three"
+    setsid bash "$S/devices/deploy.sh" add --conf "$S/conf" --password-file "$S/pw" --host box1,box3 \
+        --name mic --vendor beef --product 0002 --port 2-3 > "$S/out" 2>&1 3>&- &
+    pid=$!
+    for _ in {1..200}; do
+        if grep -q '^清理中 target-one$' "$S/events" && grep -q '^遠端 target-three install' "$S/events"; then break; fi
+        sleep .05
+    done
+    kill -TERM "$pid"
+    rc=0
+    wait "$pid" || rc=$?
+    cat "$S/out" "$S/events"
+    [ "$rc" -eq 143 ]
+    same_rows "$S/table" "$cam" "$mic" "$other"
+    grep -A1 '^只重跑這些主機$' "$S/out" | grep -q -- '--host box3$'
+}
+
+@test "設定會自動結束程式時，多台也先做一台，失敗就停" {
+    touch "$S/split"
+    touch "$S/failure.target-one"
+    for action in deploy sync; do
+        : > "$S/events"
+        deploy_action "$action" --host box1,box3
+        [ "$status" -eq 1 ]
+        [ "$(ended)" = '結束 target-one' ]
+    done
+}
+
+@test "主機與設備名稱和標題相同時仍能移除" {
+    echo 'host target-four' >> "$S/hosts"
+    echo 'host,name,dead,0001,B,' >> "$S/table"
+    deploy_action remove --host host --name name
+    [ "$status" -eq 0 ]
+    same_rows "$S/table" "$cam" "$other"
 }

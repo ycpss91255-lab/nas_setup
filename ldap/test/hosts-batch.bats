@@ -40,7 +40,7 @@ r_ssh_in() {
     local h="${T_HOST[$1]}" n
     cat > /dev/null
     case "$2" in
-        *' -v') return 0 ;;
+        *' -v') case " $NOSUDO " in *" $h "*) return 1 ;; esac; return 0 ;;
         *installed*) if [ "$h" = "$ABSENT" ]; then echo absent; else echo installed; fi; return 0 ;;
     esac
     event "開始 $h"
@@ -59,7 +59,7 @@ r_ssh_in() {
 }
 main --yes "$@"
 R
-    export HOSTS='' PWS='' WRONG='' OFFLINE='' ABSENT='' BARRIER='' FIRST='' HOLD='' FAIL=''
+    export HOSTS='' PWS='' WRONG='' OFFLINE='' ABSENT='' BARRIER='' FIRST='' HOLD='' FAIL='' NOSUDO=''
 }
 
 teardown() {
@@ -222,4 +222,23 @@ PY
             [ ! -s "$T/events" ]
         done
     done
+}
+
+@test "sudo 驗證失敗時，同一組密碼也不拿去試其他主機" {
+    for s in "${ALL[@]}"; do
+        HOSTS='a b c' PWS='p1 p1 p2' NOSUDO=a batch "$s"
+        [ "$status" -eq 1 ]
+        [ "$(events 登入)" = '登入 a 登入 c ' ]
+        [ "$(events 結束)" = '結束 c ' ]
+    done
+}
+
+@test "全部沒通過檢查時仍有總數與重跑指令，沒裝過的也算進總數" {
+    for s in "${ALL[@]}"; do
+        HOSTS='a b' OFFLINE='a b' batch "$s"
+        [ "$status" -eq 1 ]
+        [[ $output == *'失敗 2 台'* && $(retry_line) == *' --host u@a,u@b' ]]
+    done
+    HOSTS='a b c' ABSENT=b batch remove-nas-folders
+    [[ $output == *'總共 3 台'* ]]
 }
