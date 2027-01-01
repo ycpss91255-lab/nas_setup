@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-IMAGE="${TEST_IMAGE:-ubuntu:24.04}"
+IMAGE="${TEST_IMAGE:-ubuntu:26.04}"
 rc=0
 for t in tools/test/*-test.sh; do
     echo "== $t"

@@ -8,21 +8,22 @@ usage() {
 用法:
   bash ssh-guide.sh collect --hosts FILE [--password-file FILE]
   bash ssh-guide.sh hostkeys --hosts FILE --domain DOMAIN
-  bash ssh-guide.sh build --template FILE --map FILE --access FILE --known-hosts FILE --out DIR [--pdf-cmd CMD]
-  bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR --gid-host ADDR [--admin-group NAME] [--dry-run]
+  bash ssh-guide.sh build --template FILE --map FILE --access FILE --known-hosts FILE --out DIR [--pdf-cmd CMD] [--strict]
+  bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR --gid-host ADDR [--admin-group NAME] [--dry-run|--diff]
 
   collect  主機清單每行「主機名稱 ssh目的地」。輸出以 Tab 分隔的主機名稱與群組清單，有略過時回傳 3。
   hostkeys 使用相同主機清單，透過已驗證的 SSH 連線輸出 known_hosts，略過主機時回傳 3。
   build    對照檔每行「代號=群組」。每個代號產生 README.md、known_hosts 並複製 user-ssh-key.sh、user-ssh-key.ps1。轉檔指令從 stdin 讀 README.md 的 tar，從 stdout 回傳 README.pdf 的 tar。
-  publish  發布 README.md、README.pdf、known_hosts 和 user-ssh-key.sh、user-ssh-key.ps1 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。
+           --strict 要求範本與主機清單的主機名稱完全一致。
+  publish  發布 README.md、README.pdf、known_hosts 和 user-ssh-key.sh、user-ssh-key.ps1 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。--diff 連線唯讀比對內容、擁有者及 ACL。
 TXT
     exit "${1:-1}"
 }
 
 die() { echo "錯誤:$*" >&2; exit 1; }
 
-HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD=""
-NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DOMAIN="" KNOWN=""
+HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD="" STRICT=0
+NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0 DOMAIN="" KNOWN=""
 CODES=()
 declare -A GROUP_MAP=() GIDS=()
 
@@ -30,6 +31,8 @@ parse() {
     while (($#)); do
         case "$1" in
             -h|--help) usage 0 ;;
+            --strict) [[ $ACTION == build ]] || usage; STRICT=1; shift; continue ;;
+            --diff) [[ $ACTION == publish ]] || usage; DIFF=1; shift; continue ;;
             --dry-run) [[ $ACTION == publish ]] || usage; DRY=1; shift; continue ;;
         esac
         [[ -n ${2:-} ]] || die "參數不完整:$1"
@@ -161,7 +164,7 @@ render() {
         mkdir -- "$WORK/$code"
         : > "$WORK/$code/filter"
     done
-    awk -F '\t' -v dir="$WORK" '
+    awk -F '\t' -v dir="$WORK" -v strict="$STRICT" '
         FILENAME == ARGV[1] {
             split($0, pair, "=")
             group[pair[1]] = pair[2]
@@ -199,7 +202,18 @@ render() {
         }
         END {
             for (host in hosts)
-                if (!(host in seen)) print "範本沒有 " host > "/dev/stderr"
+                if (!(host in seen)) {
+                    print "範本沒有 " host > "/dev/stderr"
+                    missing = 1
+                }
+            if (strict) {
+                for (host in seen)
+                    if (!(host in hosts)) {
+                        print "主機清單沒有 " host > "/dev/stderr"
+                        missing = 1
+                    }
+                if (missing) exit 1
+            }
             for (code in group)
                 if (!count[code]) {
                     print "錯誤:代號 " code " 沒有可列出的主機" > "/dev/stderr"
@@ -282,8 +296,44 @@ lookup_gids() {
     done
 }
 
+comparison_commands() {
+    cat <<'SH'
+acl_matches() {
+    named=$(getfacl "$1" -c -p -E "$2") || return 2
+    numeric=$(getfacl "$1" -c -p -E -n "$2") || return 2
+    printf '%s\n' "$numeric" | awk -v names="$named" -v admin="$admin" -v gid="$gid" -v owner="$3" -v readperm="$4" '
+        BEGIN { split(names, name, "\n") }
+        $0 == "user::" owner { u++; next }
+        $0 == "group::---" { g++; next }
+        $0 == "mask::" readperm { m++; next }
+        $0 == "other::---" { o++; next }
+        $0 == "group:" gid ":" readperm { team++; next }
+        name[NR] == "group:" admin ":" readperm || $0 == "group:" admin ":" readperm { a++; next }
+        { bad=1 }
+        END { exit (bad || u!=1 || g!=1 || m!=1 || o!=1 || team!=1 || a!=1) }
+    '
+}
+matches() {
+    dir="./$1"
+    shift
+    [ -d "$dir" ] && [ -O "$dir" ] || return 1
+    acl_matches -a "$dir" rwx r-x || return $?
+    acl_matches -d "$dir" rwx r-x || return $?
+    while [ "$#" -gt 0 ]; do
+        file="$dir/$1"
+        [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] || return 1
+        hash=$(sha256sum < "$file") || return 2
+        [ "${hash%% *}" = "$2" ] || return 1
+        acl_matches -a "$file" rw- r-- || return $?
+        shift 2
+    done
+}
+SH
+}
+
 remote_commands() {
-    local i code
+    local i code file hash args sources targets
+    local checks=()
     cat <<SH
 set -eu
 dest=$(quote "$DEST")
@@ -297,50 +347,97 @@ SH
         printf "gid%s='%s'\n" "$i" "${GIDS[$code]}"
         echo "[ ! -L './$code' ] || { echo '錯誤:子資料夾是符號連結:$code' >&2; exit 1; }"
     done
+    if ((!DRY)); then
+        comparison_commands
+        echo "changed=0"
+        for i in "${!CODES[@]}"; do
+            code=${CODES[i]}
+            args=""
+            for file in "${GUIDE_FILES[@]}"; do
+                hash=$(sha256sum < "$OUT/$code/$file") || exit 1
+                args+=" '$file' '${hash%% *}'"
+                echo "[ ! -L './$code/$file' ] && { [ ! -e './$code/$file' ] || [ -f './$code/$file' ]; } || { echo '錯誤:不是一般檔案:$code/$file' >&2; exit 1; }"
+            done
+            checks[i]="matches '$code'$args"
+            cat <<SH
+gid=\$gid$i
+if ${checks[i]}; then
+    update$i=0
+else
+    [ \$? = 1 ] || { echo '錯誤:比對失敗:$code' >&2; exit 1; }
+    changed=1
+    update$i=1
+fi
+SH
+            if ((DIFF)); then
+                echo "if [ \"\$update$i\" = 1 ]; then action=將更新; else action=未變更; fi"
+                for file in "${GUIDE_FILES[@]}"; do echo "echo \"\$action:$code/$file\""; done
+            else
+                echo "if [ \"\$update$i\" = 0 ]; then echo '未變更:$code'; fi"
+            fi
+        done
+        if ((DIFF)); then return; fi
+        echo 'if [ "$changed" = 0 ]; then cat >/dev/null; else'
+    fi
     cat <<'SH'
 tmp=$(mktemp -d ./.guide.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 tar -C "$tmp" --no-same-owner -xf -
 SH
+    if ((!DRY)); then echo "fi"; fi
     for i in "${!CODES[@]}"; do
         code=${CODES[i]}
+        if ((!DRY)); then echo "if [ \"\$update$i\" = 1 ]; then"; fi
+        sources=""
+        targets=""
+        for file in "${GUIDE_FILES[@]}"; do
+            sources+=" \"\$tmp/$code/$file\""
+            targets+=" './$code/$file'"
+        done
         cat <<SH
 gid=\$gid$i
 mkdir -p './$code'
+[ -O './$code' ] || chown "\$(id -u)" './$code'
 setfacl -b './$code'
 chmod 700 './$code'
 setfacl -k './$code'
 setfacl -m 'u::rwx,g::---,o::---' './$code'
-mv "\$tmp/$code/README.md" "\$tmp/$code/README.pdf" "\$tmp/$code/user-ssh-key.sh" "\$tmp/$code/user-ssh-key.ps1" "\$tmp/$code/known_hosts" './$code/'
-setfacl -b './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/user-ssh-key.ps1' './$code/known_hosts'
-chmod 600 './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/user-ssh-key.ps1' './$code/known_hosts'
-setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--" './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/user-ssh-key.ps1' './$code/known_hosts'
+mv$sources './$code/'
+setfacl -b$targets
+chmod 600$targets
+setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--"$targets
 setfacl -d -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
 setfacl -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
 SH
+        if ((!DRY)); then echo "echo '已更新:$code'; fi"; fi
     done
+    if ((!DRY)); then
+        for i in "${!CODES[@]}"; do
+            echo "gid=\$gid$i"
+            echo "${checks[i]} || { echo '錯誤:核對失敗:${CODES[i]}' >&2; exit 1; }"
+        done
+    fi
 }
+
+GUIDE_FILES=(README.md README.pdf known_hosts user-ssh-key.sh user-ssh-key.ps1)
 
 publish() {
     local code file cmd
     local files=()
+    ((DRY + DIFF <= 1)) || usage
     [[ -n $NAS && -n $DEST ]] || die "要給 --nas 和 --dest"
     [[ $ADMIN != *[:,]* && $ADMIN != *$'\n'* ]] || die "管理群組格式不對"
     [[ -n $GID_HOST ]] || die "要給 --gid-host"
     for code in "${CODES[@]}"; do
         [[ ! -L $OUT/$code ]] || die "子資料夾是符號連結:$OUT/$code"
         ((DRY)) && continue
-        file=$OUT/$code/README.pdf
-        [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file，先用 --pdf-cmd 產生 PDF"
-        file=$OUT/$code/README.md
-        [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
-        file=$OUT/$code/user-ssh-key.sh
-        [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
-        file=$OUT/$code/user-ssh-key.ps1
-        [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
-        file=$OUT/$code/known_hosts
-        [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
-        files+=("$code"/README.{md,pdf} "$code/user-ssh-key.sh" "$code/user-ssh-key.ps1" "$code/known_hosts")
+        for file in "${GUIDE_FILES[@]}"; do
+            if [[ ! -f $OUT/$code/$file || -L $OUT/$code/$file ]]; then
+                [[ $file != *.pdf ]] || die "缺少一般檔案:$OUT/$code/$file，先用 --pdf-cmd 產生 PDF"
+                die "缺少一般檔案:$OUT/$code/$file"
+            fi
+            files+=("$code/$file")
+        done
     done
     lookup_gids
     cmd=$(remote_commands)
@@ -348,7 +445,11 @@ publish() {
         printf '%s\n' "$cmd"
         return
     fi
-    tar -C "$OUT" -cf - -- "${files[@]}" | ssh -- "$NAS" "$cmd"
+    if ((DIFF)); then
+        ssh -- "$NAS" "$cmd" </dev/null
+    else
+        tar -C "$OUT" -cf - -- "${files[@]}" | ssh -- "$NAS" "$cmd"
+    fi
 }
 
 ACTION=${1:-}

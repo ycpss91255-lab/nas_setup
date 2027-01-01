@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-UBUNTU="${UBUNTU:-24.04}"
-SUDO_PKG="${SUDO_PKG:-sudo}"
-IMAGE="nas-setup-onboard-test:${UBUNTU}-${SUDO_PKG}"
-docker build -q --build-arg "UBUNTU=${UBUNTU}" --build-arg "SUDO_PKG=${SUDO_PKG}" -t "$IMAGE" onboard/test >/dev/null
+UBUNTU="${UBUNTU:-26.04}"
+IMAGE="nas-setup-onboard-test:${UBUNTU}"
+docker build -q --build-arg "UBUNTU=${UBUNTU}" -t "$IMAGE" onboard/test >/dev/null
 if [ $# -eq 0 ]; then
     mapfile -t files < <(find onboard/test -name '*.bats' | sort)
 else

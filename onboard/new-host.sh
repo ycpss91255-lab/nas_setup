@@ -6,12 +6,12 @@ usage() {
 新主機上線:一個指令從「接上實驗室網路、用 DHCP 拿到 IP」做到「上線完成、驗證 0 個 NG」。
 在管理用電腦(接在實驗室網段)上執行,依序:
 
-  1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
+  1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
   2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
-  3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap desktop homes
-                folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify。
+  3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes
+                folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
@@ -23,8 +23,8 @@ usage() {
   --class CLASS            機器類別(onboard.conf 的 CLASS_<類別>_*),一次執行的主機都用同一個類別
   --login USER             第一次登入用的帳號(安裝系統時建立的);管理帳號已經建好時不用給
   --from STEP              從這一步接著做,前面的不再做。步驟:
-                           add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
-                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify
+                           add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes
+                           folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
@@ -114,7 +114,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     v="${BASH_REMATCH[2]}"; while [[ "$v" == *" " ]]; do v="${v% }"; done
     A["${BASH_REMATCH[1]}"]="$v"
 done < "$AH_CONF"
-for k in NAS_SSH DHCP_IF HOSTS_PREFIX; do [ -n "${A[$k]:-}" ] || die "add-host 設定檔缺少 $k"; done
+for k in NAS_SSH DHCP_IF HOSTS_PREFIX DNS_SERVER DOMAIN; do [ -n "${A[$k]:-}" ] || die "add-host 設定檔缺少 $k"; done
 [[ "${A[NAS_SSH]}" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "add-host 設定檔的 NAS_SSH 不正確"
 [[ "${A[DHCP_IF]}" =~ ^[A-Za-z0-9._-]+$ ]] || die "add-host 設定檔的 DHCP_IF 不正確"
 LEASES="${A[LEASES]:-/var/state/dhcp/dhcpd_${A[DHCP_IF]}.leases}"
@@ -151,7 +151,11 @@ resume() {
 stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1"; exit "${3:-1}"; }
 
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
-reserved_ip() { getent hosts "${A[HOSTS_PREFIX]}.$1" 2>/dev/null | awk '{print $1; exit}' || true; }
+reserved_ip() {
+    local ip
+    ip="$(dig +short +time=2 +tries=2 "@${A[DNS_SERVER]}" "$1.${A[DOMAIN]}" A 2>/dev/null | sort -u || true)"
+    [[ ! "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || echo "$ip"
+}
 at_ip() {
     local ip="$1" mac="$2" ok=0 seen st
     [ -n "$ip" ] && [ -n "$mac" ] || return 1
@@ -248,14 +252,14 @@ if [ "$YES" = 0 ]; then
 fi
 
 if in_range add-host; then
-    log "【add-host】DHCP 保留、DNS、hosts、ssh 設定"
+    log "【add-host】DHCP 保留、DNS、ssh 設定"
     rc=0; bash "$ROOT/network/add-host.sh" add "${pos[@]}" --config "$AH_CONF" --yes || rc=$?
     [ "$rc" -eq 0 ] || stop_at add-host "add-host 失敗(結束碼 $rc),看上面的訊息"
 fi
 
 for n in "${NAMES[@]}"; do
     RIP[$n]="$(reserved_ip "$n")"
-    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n);add-host 做完了嗎?"
+    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(NAS DNS 要剛好有一個 IP);add-host 做完了嗎?"
 done
 
 if in_range nfs; then
