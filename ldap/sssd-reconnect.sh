@@ -20,7 +20,7 @@ usage() {
   --user NAME          用來驗證的 LDAP 帳號(必要,不能是純數字)
   --hosts LIST         主機,逗號分隔(可以和後面的主機參數、--inventory 一起用)
   --inventory FILE     主機清單檔:一行一台,# 後面是註解,空行略過
-  --jobs N             多台時同時處理的上限,預設 5。先做一台,成功才同時做其他台,最多同時做一半;
+  --jobs N             多台時同時處理的上限,預設 5。要重啟的主機先做一台,成功才同時做其他台,最多同時做一半;
                        有一台重啟後沒恢復就不再開始還沒做的。--dry-run 沒有這兩個限制
   --login USER         ssh 登入的帳號(沒給就照 ssh 設定)
   --identity FILE      ssh 私鑰
@@ -59,6 +59,7 @@ unset PW
 PW=""
 WORK=""; JOBS=5; KEEP=(); USER_CHECK=""; INVENTORY=""; LOGIN=""; IDENT=""; WAIT=30; PW_STDIN=0; DRY=0; ALL=0
 SSH_OPTS=()
+CHECK=0
 HOSTS=()
 
 need() { [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || die "$1 要給值(請看 --help)"; }
@@ -174,7 +175,7 @@ remote() {
     echo "SR:before=$before"
     after="$before"
     if [ "$before" = Offline ] || { [ "$ALL" -eq 1 ] && [ "$before" = Online ]; }; then
-        if [ "$DRY" -eq 1 ]; then
+        if [ "$DRY" -eq 1 ] || [ "$CHECK" -eq 1 ]; then
             action=would
         else
             sss_cache -E >/dev/null 2>&1 || true
@@ -202,7 +203,7 @@ remote() {
 }
 
 payload() {
-    declare -p DRY ALL WAIT USER_CHECK
+    declare -p DRY CHECK ALL WAIT USER_CHECK
     declare -f remote
     echo remote
 }
@@ -257,9 +258,13 @@ reconnect_one() {
     [[ "$raw" != *SR:action=re* ]] || [[ "$raw" == *SR:after=Online*SR:user=ok* ]]
 }
 
+probe_one() {
+    local remote_cmd="$check_cmd"
+    reconnect_one "$1"
+}
+
 run_batch() {
-    local h r rc mode=(--disruptive)
-    [ "$DRY" -eq 0 ] || mode=()
+    local h r rc
     : "${MH_NAME:=sssd-reconnect}"
     source "$(dirname -- "${BASH_SOURCE[0]}")/../multi-host/multi-host.sh"
     for h in "${HOSTS[@]}"; do
@@ -276,8 +281,23 @@ run_batch() {
         READY+=("$h")
     done
     [ ${#READY[@]} -gt 0 ] || return 0
-    rc=0; mh_run "${mode[@]}" --jobs "$JOBS" -- reconnect_one "${READY[@]}" || rc=$?
-    for h in "${READY[@]}"; do STATE[$h]="${MH_STATE[$h]}"; done
+    if [ "$DRY" -eq 1 ]; then
+        rc=0; mh_run --jobs "$JOBS" -- reconnect_one "${READY[@]}" || rc=$?
+        for h in "${READY[@]}"; do STATE[$h]="${MH_STATE[$h]}"; done
+        [ "$rc" -le 1 ] || SIGNAL="$rc"
+        return 0
+    fi
+    local check_cmd need=()
+    check_cmd="sudo -S -k -p '' bash -c \"\$(printf %s $(CHECK=1; payload | base64 | tr -d '\n') | base64 -d)\""
+    rc=0; mh_run --jobs "$JOBS" -- probe_one "${READY[@]}" || rc=$?
+    [ "$rc" -le 1 ] || SIGNAL="$rc"
+    for h in "${READY[@]}"; do
+        STATE[$h]="${MH_STATE[$h]}"
+        if [ "${STATE[$h]}" = ok ] && grep -qx 'SR:action=would' "$(mh_out "$h")"; then need+=("$h"); STATE[$h]=skipped; fi
+    done
+    [ -z "$SIGNAL" ] && [[ " ${STATE[*]} " != *" auth "* ]] && [ ${#need[@]} -gt 0 ] || return 0
+    rc=0; mh_run --disruptive --jobs "$JOBS" -- reconnect_one "${need[@]}" || rc=$?
+    for h in "${need[@]}"; do STATE[$h]="${MH_STATE[$h]}"; done
     [ "$rc" -le 1 ] || SIGNAL="$rc"
 }
 

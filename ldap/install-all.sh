@@ -350,7 +350,10 @@ step_one() {
     INSTALL_ALL_SECRETS="$S23" bash "${STEP[@]}" --host "${LDAP_ADMIN}@$1" --yes && return 0
     out="$(tail -c "+$((start+1))" -- "$MH_LOG_DIR/$1.log")"
     ! grep -Eq 'Permission denied \(|無法使用 sudo\(' <<< "$out" || return 77
-    if grep -Eq 'SSH (密碼)?登入失敗' <<< "$out" && ! grep -Eq '^(ssh|kex_exchange_identification): |^Connection |^Host key ' <<< "$out"; then return 77; fi
+    if grep -Eq 'SSH (密碼)?登入失敗' <<< "$out"; then
+        grep -Eq '^(ssh|kex_exchange_identification): |^Connection |^Host key ' <<< "$out" && return 69
+        return 77
+    fi
     return 1
 }
 
@@ -379,7 +382,9 @@ multi_step() {
         if [ "$rc" -eq 0 ] && [ "$PROVEN" -eq 0 ]; then prove_login || rc=$?; fi
         if [ "$rc" -eq 0 ]; then
             STEP=("$@")
-            mh_run --jobs "$JOBS" --progress '^==> ' -- step_one "${ACTIVE[@]}" || rc=$?
+            local mode=()
+            [ "$n" -ne 3 ] || mode=(--disruptive)
+            mh_run "${mode[@]}" --jobs "$JOBS" --progress '^==> ' -- step_one "${ACTIVE[@]}" || rc=$?
             for h in "${ACTIVE[@]}"; do state[$h]="${MH_STATE[$h]}"; done
         else
             for h in "${ACTIVE[@]}"; do state[$h]=skipped; done
