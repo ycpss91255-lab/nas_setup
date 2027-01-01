@@ -125,13 +125,7 @@ if ((dry)); then
     echo "預演完成，未寫入目的地"
 else
     step="Wi-Fi 發佈"
-    ln -s "$client/kit-conf.sh" "$work/kit-conf.sh"
-    awk '
-        $1 == "rm" && $2 == "\"./$f\"" { print "        :"; removed++; next }
-        { print }
-        END { if (removed != 1) exit 1 }
-    ' "$client/publish-kit.sh" > "$work/publish-kit.sh" || die "無法停用舊檔清理"
-    bash "$work/publish-kit.sh" --config "$wifi"
+    bash "$client/publish-kit.sh" --config "$wifi"
     step="SSH 發佈"
     bash "$here/ssh-guide.sh" publish "${publish[@]}"
     echo "Wi-Fi 和 SSH 使用說明已發佈，內容及 SSH 權限核對完成"

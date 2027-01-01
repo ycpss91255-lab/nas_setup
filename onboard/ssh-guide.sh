@@ -309,11 +309,9 @@ SH
         done
         if ((DIFF)); then return; fi
         echo 'if [ "$changed" = 0 ]; then cat >/dev/null; else'
-        echo 'tmp=$(mktemp -d)'
-    else
-        echo 'tmp=$(mktemp -d ./.guide.XXXXXXXX)'
     fi
     cat <<'SH'
+tmp=$(mktemp -d ./.guide.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 tar -C "$tmp" --no-same-owner -xf -
 SH
