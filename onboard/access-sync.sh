@@ -361,8 +361,8 @@ multi_main() {
         DRY=0
     fi
     if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${CHANGE_FIRST[@]}" || rc=$?; fi
-    # shellcheck disable=SC2034
     MH_ORDER=("${ORDER[@]}")
+    : "${#MH_ORDER[@]}"
     for h in "${ORDER[@]}"; do
         [ -n "${MH_STATE[$h]:-}" ] || continue
         echo "== ${h}"

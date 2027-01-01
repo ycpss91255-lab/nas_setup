@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2034
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/../multi-host/multi-host.sh"
 declare -gA SPEC MH_TARGET
@@ -18,6 +17,7 @@ add_hosts() {
 check_sudo_password() {
     local +x mh_password=$1
     local mh_sudo=1 h r rc asked
+    : "${mh_password+x}" "$mh_sudo"
     local -a mh_ssh hosts
     local -A lost=()
     shift
@@ -42,6 +42,7 @@ check_sudo_password() {
                 fi
             done
             MH_ORDER=("${hosts[@]}")
+            : "${#MH_ORDER[@]}" "${#MH_RC[@]}"
             return "$rc"
         fi
     done
@@ -62,6 +63,7 @@ change_first() {
         esac
     done
     CHANGE_FIRST=("${change[@]}" "${other[@]}" "${same[@]}")
+    : "${#CHANGE_FIRST[@]}"
     export CHANGING=" ${change[*]} ${other[*]} "
     if [[ ! $stop ]]; then return 0; fi
     for h in "$@"; do

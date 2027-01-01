@@ -188,11 +188,11 @@ rotate() {
     fi
     if [[ -n "${CHANGING:-}" && "$CHANGING" != *" ${NAME:-} "* ]]; then die "和剛才檢查的結果不同,可能有人同時在換,沒有修改"; fi
     log "用舊 key 登入,加入新 key ${nfp}"
-    local added
+    local added undo
     if [ "$MULTI" -eq 1 ] && [[ "$before" != *"$nfp"* ]]; then
         trap '' PIPE
-        # shellcheck disable=SC2064
-        trap "undo_add '$ofp' '$nbody' '$obody'" TERM
+        printf -v undo 'undo_add %q %q %q' "$ofp" "$nbody" "$obody"
+        trap "$undo" TERM
     fi
     added="$(remote "$OLD_KEY" "$ofp" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)")"
     printf '%s\n' "$added" | sed 's/^/    /'
@@ -253,8 +253,8 @@ run_all() {
         DRY=0
     fi
     if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${CHANGE_FIRST[@]}" || rc=$?; fi
-    # shellcheck disable=SC2034
     MH_ORDER=("${MH_HOSTS[@]}")
+    : "${#MH_ORDER[@]}"
     [ "$rc" -ne 2 ] || exit 1
     show_hosts
     mh_summary

@@ -523,8 +523,8 @@ fleet() {
         [ -z "$LOGIN" ] || target="${target#*@}"
         TARGET["$h"]="${LOGIN:+$LOGIN@}$target"
         LIST+=("$h")
-        # shellcheck disable=SC2034
         SPEC["$h"]="$spec $target"
+        : "${#SPEC[@]}"
     done
     [ ${#LIST[@]} -gt 0 ] || die "要給 --hosts"
     [ -z "$NAS" ] || NAS_SET=",$NAS,$(getent ahostsv4 "$NAS" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, -),"
@@ -587,8 +587,8 @@ fleet() {
     echo
     if [ ${#DEVS[@]} -eq 0 ]; then echo "沒有偏差"; else printf '%s\n' "${DEVS[@]}"; fi
     if [ ${#LIST[@]} -gt 1 ]; then
-        # shellcheck disable=SC2034
         MH_ORDER=("${LIST[@]}")
+        : "${#MH_ORDER[@]}"
         for h in "${LIST[@]}"; do
             MH_STATE["$h"]="${STATE[$h]}" MH_RC["$h"]="${RCS[$h]}" MH_SEC["$h"]="${SECS[$h]}"
             [ "${STATE[$h]}" != fail ] || [ "${RCS[$h]}" -ne 0 ] || MH_RC["$h"]=1
