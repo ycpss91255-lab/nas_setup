@@ -13,6 +13,35 @@ setup() {
     rm -rf "$state"
     rm -f "$f"
     cp /repo/onboard/test/fixtures/99zz-lab-auto-upgrades "$T/expected"
+    echo enabled > "$T/enabled"
+    echo active > "$T/active"
+    : > "$T/hold"
+    stub systemctl '
+        case "$*" in
+            "disable --now apt-daily-upgrade.timer")
+                echo disabled > "$T/enabled"
+                echo inactive > "$T/active" ;;
+            "enable --now apt-daily-upgrade.timer")
+                echo enabled > "$T/enabled"
+                echo active > "$T/active" ;;
+            *is-enabled*apt-daily-upgrade.timer*)
+                cat "$T/enabled"
+                grep -qx enabled "$T/enabled" ;;
+            *is-active*apt-daily-upgrade.timer*)
+                cat "$T/active"
+                grep -qx active "$T/active" || exit 3 ;;
+            *) exit 1 ;;
+        esac'
+    stub snap '
+        case "$*" in
+            "refresh --time --abs-time")
+                echo "timer: 00:00~24:00/4"
+                cat "$T/hold" ;;
+            "refresh --hold") echo "hold: 2318-04-12T00:00:00Z" > "$T/hold" ;;
+            "refresh --unhold") : > "$T/hold" ;;
+            *) exit 1 ;;
+        esac'
+    stub apt-config 'echo "APT::Periodic::Unattended-Upgrade \"${EFFECTIVE:-0}\";"'
     setup_done
 }
 teardown() {
@@ -34,8 +63,16 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
 @test "apt-hold:新建設定檔權限 644,一般使用者 check 通過" {
     s here
     [ "$(stat -c %a "$f")" = 644 ]
+    chmod 755 "$T" "$T/bin" "$T/log" "$T/bin/"*
+    chmod 644 "$T/enabled" "$T/active" "$T/hold"
+    : > "$T/log/calls"
+    chown 65534 "$T/log/calls"
     run setpriv --reuid=65534 --regid=65534 --clear-groups bash /repo/onboard/apt-hold.sh check
     [ "$status" -eq 0 ]
+    calls | grep -q '^systemctl .*is-enabled'
+    calls | grep -q '^systemctl .*is-active'
+    calls | grep -qx 'snap refresh --time --abs-time'
+    calls | grep -Fxq 'apt-config dump APT::Periodic::Unattended-Upgrade'
 }
 
 @test "apt-hold:重跑時不改檔也不備份" {
@@ -55,13 +92,13 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     printf '\n' >> "$f"
     run s check
     [ "$status" -eq 1 ]
-    [ -n "$output" ]
+    [[ "$output" == *99zz-lab-auto-upgrades* ]]
 }
 
 @test "apt-hold:check 找不到設定檔時失敗" {
     run s check
     [ "$status" -eq 1 ]
-    [ -n "$output" ]
+    [[ "$output" == *99zz-lab-auto-upgrades* ]]
 }
 
 @test "apt-hold:remove 刪除新建的設定檔與標記,可重跑" {
@@ -152,4 +189,106 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     cmp "$T/before" "$f"
     s here
     cmp "$T/before" "$orig"
+}
+
+@test "apt-hold:設定檔相同仍停用升級 timer 與 snap,只記一次,remove 可重跑" {
+    cp "$T/expected" "$f"
+    s here
+    [ "$(cat "$state/timer")" = enabled ]
+    [ -f "$state/snap" ]
+    touch -d @1000000000 "$state/timer" "$state/snap"
+    s here
+    [ "$(stat -c %Y "$state/timer")" = 1000000000 ]
+    [ "$(stat -c %Y "$state/snap")" = 1000000000 ]
+    [ "$(cat "$T/enabled")" = disabled ]
+    [ "$(cat "$T/active")" = inactive ]
+    [ "$(grep -cx 'systemctl disable --now apt-daily-upgrade.timer' "$T/log/calls")" = 1 ]
+    [ "$(grep -cx 'snap refresh --hold' "$T/log/calls")" = 1 ]
+    s check
+    s remove
+    [ ! -e "$state/timer" ]
+    [ ! -e "$state/snap" ]
+    s remove
+    [ "$(grep -cx 'systemctl enable --now apt-daily-upgrade.timer' "$T/log/calls")" = 1 ]
+    [ "$(grep -cx 'snap refresh --unhold' "$T/log/calls")" = 1 ]
+    ! calls | grep -E 'mask|apt-daily\.timer' || false
+}
+
+@test "apt-hold:timer 只有 enabled 或只有 active 都要停用,不動已無限期暫停的 snap" {
+    cp "$T/expected" "$f"
+    echo 'hold: 2318-04-12T00:00:00Z' > "$T/hold"
+    for mode in enabled active; do
+        echo disabled > "$T/enabled"
+        echo inactive > "$T/active"
+        echo "$mode" > "$T/$mode"
+        run s check
+        [ "$status" -eq 1 ]
+        [[ "$output" == *apt-daily-upgrade.timer* ]]
+        s here
+        [ "$(cat "$state/timer")" = enabled ]
+        [ ! -e "$state/snap" ]
+        s check
+        s remove
+        [ "$(cat "$T/enabled")" = enabled ]
+        [ "$(cat "$T/active")" = active ]
+    done
+    ! calls | grep -E 'snap refresh --(un)?hold' || false
+}
+
+@test "apt-hold:timer 已停用時不記錄也不還原,只還原 snap" {
+    echo disabled > "$T/enabled"
+    echo inactive > "$T/active"
+    s here
+    [ ! -e "$state/timer" ]
+    [ -f "$state/snap" ]
+    s remove
+    calls | grep -qx 'snap refresh --unhold'
+    ! calls | grep -E '^systemctl (disable|enable|mask)' || false
+}
+
+@test "apt-hold:check 拒絕被其他設定蓋掉的生效值" {
+    s here
+    EFFECTIVE=1 run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *Unattended-Upgrade* ]]
+    calls | grep -Fxq 'apt-config dump APT::Periodic::Unattended-Upgrade'
+}
+
+@test "apt-hold:沒有 hold、過期或距今不到十年皆不通過,here 改為無限期" {
+    s here
+    for when in '' '2026-12-14T12:57:00Z' '+3 days' '+90 days' '+10 years -1 day'; do
+        : > "$T/hold"
+        if [ -n "$when" ]; then
+            echo "hold: $(date -u -d "$when" +%FT%TZ)" > "$T/hold"
+        fi
+        run s check
+        [ "$status" -eq 1 ]
+        [[ "${output,,}" == *snap* ]]
+        s here
+        s check
+    done
+    echo "hold: $(date -u -d '+10 years +1 day' +%FT%TZ)" > "$T/hold"
+    s check
+    calls | grep -qx 'snap refresh --time --abs-time'
+}
+
+@test "apt-hold:PATH 缺少 systemctl 或 snap 時略過該項" {
+    mkdir "$T/path"
+    ln -s /usr/bin/* "$T/path/"
+    rm -f "$T/path/systemctl" "$T/path/snap"
+    for cmd in systemctl snap; do
+        mv "$T/bin/$cmd" "$T/$cmd"
+        PATH="$T/bin:$T/path" s here
+        cmp "$T/expected" "$f"
+        if [ "$cmd" = systemctl ]; then
+            [ ! -e "$state/timer" ]
+            [ -f "$state/snap" ]
+        else
+            [ -f "$state/timer" ]
+            [ ! -e "$state/snap" ]
+        fi
+        PATH="$T/bin:$T/path" s check
+        PATH="$T/bin:$T/path" s remove
+        mv "$T/$cmd" "$T/bin/$cmd"
+    done
 }
