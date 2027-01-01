@@ -62,7 +62,7 @@ parse() {
             --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
-            --folders)     FOLDERS="${2:?}"; shift 2 ;;
+            --folders)     FOLDERS="${2:-}"; shift 2 ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --ldap-ca)     LDAP_CA=1; shift ;;
