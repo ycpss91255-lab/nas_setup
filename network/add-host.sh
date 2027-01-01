@@ -663,6 +663,12 @@ alias_absent() {
     [[ "$ALIAS_ST" == "status: NXDOMAIN" || "$ALIAS_ST" == "status: NOERROR" ]] && ! grep -q 'ANSWER: [1-9]' <<< "$out"
 }
 
+ptr_ok() {
+    [ -n "$1" ] || return 0
+    PTR_ST="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$1" 2>/dev/null | grep -o 'status: [A-Z]*' | head -n1 || true)"
+    [[ "$PTR_ST" == "status: NXDOMAIN" || "$PTR_ST" == "status: NOERROR" ]]
+}
+
 wait_dns() {
     local want="$1" ip="$2" i a a2 r st expect="$2" settle=0
     [ "$want" = present ] || expect=""
@@ -683,7 +689,7 @@ wait_dns() {
             [ "$a" = "$ip" ] && [ "$a2" = "$ip" ] && grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN、$WNAME -> $ip,$ip -> $FQDN"; return 0; }
         else
             st="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | grep -o 'status: [A-Z]*' | head -n1 || true)"
-            [ "$st" = "status: NXDOMAIN" ] && [ -z "$a2" ] && alias_absent && ! grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認查不到 $FQDN、$WNAME"; return 0; }
+            [ "$st" = "status: NXDOMAIN" ] && [ -z "$a2" ] && alias_absent && ! grep -qxF "$FQDN." <<< "$r" && ptr_ok "$ip" && { log "DNS 已確認查不到 $FQDN、$WNAME"; return 0; }
         fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
@@ -694,13 +700,14 @@ wait_dns() {
         warn "NAS DNS 查得到 $FQDN,但 $WNAME 還查不到;${C[DNS_HOSTS]} 已經有這一筆,可能是 DNS 快取(最多 5 分鐘)。超過 5 分鐘還查不到,檢查 Corefile 的 . 區塊有沒有讀 ${C[DNS_HOSTS]##*/}"
         return 0
     fi
-    if [ "$want" = absent ] && [ "$st" = "status: NXDOMAIN" ] && [ -n "$a2" ] && ! grep -qxF "$FQDN." <<< "$r" \
+    if [ "$want" = absent ] && [ "$st" = "status: NXDOMAIN" ] && [ -n "$ip" ] && [ "$a2" = "$ip" ] && ! grep -qxF "$FQDN." <<< "$r" && ptr_ok "$ip" \
         && fetch_to "${C[DNS_HOSTS]}" "$WORK/lab.hosts.dns" && pairs "$WORK/lab.hosts.dns" > "$WORK/dns.now" \
         && [ -z "$(ips_of "$WNAME" "$WORK/dns.now")" ]; then
         warn "NAS DNS 已拿掉 $FQDN,但 $WNAME 還回「$a2」;${C[DNS_HOSTS]} 已經沒有這一筆,是 DNS 快取還沒過期"
         return 0
     fi
     [ -n "$a2" ] || alias_absent || a2="$ALIAS_ST"
+    [ "$want" = present ] || [ -n "$r" ] || ptr_ok "$ip" || r="$PTR_ST"
     FAILS+=("DNS:${C[DNS_SERVER]} 查 $FQDN 得到「${a:-空}${st:+,$st}」,查 $WNAME 得到「${a2:-空}」,反查 ${ip:-無} 得到「${r:-空}」")
 }
 
@@ -713,6 +720,7 @@ wait_hosts() {
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
     if [ "$want" = present ] && [ -n "$got" ]; then FAILS+=("這台電腦查 $WNAME 得到「$got」,不是 $ip"); return 0; fi
+    if [ "$want" = absent ] && [ "$got" != "$ip" ]; then FAILS+=("這台電腦查 $WNAME 還得到「$got」"); return 0; fi
     warn "這台電腦查 $WNAME 得到「${got:-空}」;NAS DNS 已更新,可能是 DNS 快取(最多 5 分鐘)還沒更新"
 }
 
