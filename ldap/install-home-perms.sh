@@ -95,7 +95,7 @@ Session-Type: Additional
 Session-Interactive-Only: yes
 Session:
 	optional	pam_mkhomedir.so umask=0077
-	optional	pam_exec.so quiet seteuid /usr/bin/timeout 10 ${HOOK}
+	optional	pam_exec.so quiet type=open_session seteuid /usr/bin/timeout 10 ${HOOK}
 EOF
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable nas-home-perms
     grep -q "$HOOK" /etc/pam.d/common-session || die "pam-auth-update 沒有加進 /etc/pam.d/common-session"

@@ -48,6 +48,15 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     ! grep -q '^shared share ' /etc/nas-folders.conf
 }
 
+@test "install-nas-folders:pam_exec 只在 open_session 時執行" {
+    mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
+    run inst
+    [ "$status" -eq 0 ]
+    local line
+    line=$(grep -F 'pam_exec.so' /usr/share/pam-configs/nas-folders | tr -s '\t ' ' ')
+    [ "${line# }" = "optional pam_exec.so quiet type=open_session /usr/bin/timeout 20 /usr/local/sbin/nas-folders-login" ]
+}
+
 @test "install-nas-folders:掛載選項有 nosuid、nodev" {
     mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
     run inst
@@ -73,9 +82,9 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     run inst
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^shared share ' /etc/nas-folders.conf
+    ! grep -q '^shared share ' /etc/nas-folders.conf || false
     grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
-    ! block | grep -q ' /mnt/nas/share '
+    ! block | grep -q ' /mnt/nas/share ' || false
     calls | grep -q 'systemctl stop /mnt/nas/share.mount'
 }
 
@@ -88,11 +97,11 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     run inst --remove-shared share
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^shared share ' /etc/nas-folders.conf
+    ! grep -q '^shared share ' /etc/nas-folders.conf || false
     grep -qx 'retired nas-share' /etc/nas-folders.conf
     grep -qx 'personal homes nas-home' /etc/nas-folders.conf
     grep -qx 'shared lab-share nas-lab-share' /etc/nas-folders.conf
-    ! block | grep -q ' /mnt/nas/share '
+    ! block | grep -q ' /mnt/nas/share ' || false
     [ "$(block | wc -l)" -eq 3 ]
     calls | grep -q 'systemctl stop /mnt/nas/share.mount'
     ! grep -qx /mnt/nas/share "$T/mounted"
@@ -132,8 +141,8 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
-    ! grep -q '^retired nas-share' /etc/nas-folders.conf
-    ! block | grep -q ' /mnt/nas/share '
+    ! grep -q '^retired nas-share' /etc/nas-folders.conf || false
+    ! block | grep -q ' /mnt/nas/share ' || false
     [ "$(block | wc -l)" -eq 3 ]
     calls | grep -q 'systemctl stop /mnt/nas/share.mount'
 }

@@ -29,6 +29,8 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     ' "$T/hardware" > "$T/ports"
 
     count=0
+    wifi_count=0
+    mac_pattern='(^|[[:space:]])(([[:xdigit:]]{2}:){5}[[:xdigit:]]{2})($|[[:space:]])'
     while IFS=$'\t' read -r port dev address; do
         cur="$(ifconfig "$dev" 2>/dev/null | awk '$1=="ether"{print $2}')" || cur=""
         expected="${cur:-$address}"
@@ -38,16 +40,28 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
         [[ "$line " == *") MAC: $expected "* ]] || false
         case "$port" in
             Wi-Fi*|AirPort*)
+                echo "# 網卡:$port ($dev) Wi-Fi" >&3
+                wifi_count=$((wifi_count + 1))
                 [[ "$line" == *" (Wi-Fi) MAC: "* ]] || false
                 [[ "$line" == *"<== Wi-Fi" ]] || false
                 ;;
             *)
+                echo "# 網卡:$port ($dev) Wired" >&3
                 [[ "$line" == *" (Wired) MAC: "* ]] || false
                 [[ "$line" != *"<== Wi-Fi" ]] || false
                 ;;
         esac
+        result="$(networksetup -getmacaddress "$dev")"
+        [[ "$result" =~ $mac_pattern ]] || false
+        permanent="${BASH_REMATCH[2]}"
+        if [ "$permanent" != "$expected" ]; then
+            [[ "$line " == *"  Permanent MAC: $permanent "* ]] || false
+        else
+            [[ "$line" != *"Permanent MAC:"* ]] || false
+        fi
         count=$((count + 1))
     done < "$T/ports"
+    echo "# Wi-Fi: $wifi_count 張" >&3
     [ "$count" -ge 1 ]
     [ "$(wc -l < "$report")" -eq "$((count + 1))" ]
 
