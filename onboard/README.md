@@ -506,9 +506,11 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 | 不送的事件 | 判斷條件 |
 | --- | --- |
-| 套件安裝或移除時的逐檔異動 | 執行檔是 `/usr/bin/dpkg`，且規則是 `etc-change` 或 `systemd-change` |
+| 套件安裝或移除時的逐檔異動 | 執行檔是 `/usr/bin/dpkg`，AppArmor 標記是 `unconfined`，且規則是 `etc-change` |
 | rootless Docker 修改自己的網路規則 | 執行檔是 `iptables`、`nft` 或 `dockerd`，AppArmor 標記是 `rootlesskit` 或 `runc`，且執行者不是 root |
 | `sshd` 沒有規則名稱的事件 | 執行檔是 `sshd` 或 `sshd-session`，內容與登入紀錄重複 |
+
+systemd、cron、SSH 設定的異動由 `dpkg` 造成時仍照送。同一秒內若有其他應保留的事件，上列事件的附屬行（`CWD`、`PATH`、`PROCTITLE`）也會照送，寧可多送也不漏。
 
 套件異動改送摘要，等級是 `authpriv.info`，不會寄信：
 
@@ -518,8 +520,8 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 限制：
 
 - 套件安裝腳本呼叫的 `deb-systemd-helper`、`tar`、`rm` 等程式，紀錄照送。稽核紀錄只有父程序編號，無法證明它們由 `dpkg` 啟動。
-- 直接執行 `dpkg` 時沒有 apt 的執行者紀錄，請對照同一時間的 `sudo` 紀錄。`dpkg` 加上 `--log` 或 `--root` 時，摘要可能不完整。
-- `/var/log/audit` 約保留 40 MB，異動多時不到一天就輪替。需要較早的逐檔紀錄時，用 `journalctl -t audispd` 查看。
+- 直接執行 `dpkg` 時沒有 apt 的執行者紀錄，請對照同一時間的 `sudo` 紀錄。`dpkg` 加上 `--log` 或 `--root` 時可能沒有摘要，NAS 上也沒有 `/etc` 一般檔案的逐檔紀錄。
+- `/var/log/audit` 約保留 40 MB，異動多時不到一天就輪替。需要較早的逐檔紀錄時，用 `journalctl -t audispd` 查看（程式名稱依版本可能是 `audisp-syslog`）。
 
 #### 會寄信的重要異動
 
