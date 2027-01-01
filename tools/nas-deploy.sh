@@ -70,7 +70,7 @@ nas_acquire() {
         [ -d "$lock" ] && [ ! -L "$lock" ] && [ -O "$lock" ] &&
             [ ! -L "$lock/pid" ] && read -r pid < "$lock/pid" &&
             [[ "$pid" =~ ^[1-9][0-9]*$ ]] || nas_error "無法取得部署鎖 $lock"
-        [ ! -d "/proc/$pid" ] || nas_error "$PROJECT 正在部署或移除（PID $pid）"
+        [ ! -d "/proc/$pid" ] || nas_error "$PROJECT 正在部署或移除（PID $pid）。確認沒有在執行時，刪除 $lock 再重跑"
         mkdir "$lock/take" 2>/dev/null || nas_error "其他程序正在接手 $lock"
         if [ "$(cat "$lock/pid")" != "$pid" ]; then
             rmdir "$lock/take"
@@ -193,14 +193,27 @@ nas_plan_file() {
     fi
 }
 
+nas_backup() {
+    local bak
+    bak="$(mktemp "$DIR/$1.bak-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || return 1
+    nas_chmod "$bak" 600 && cat "$DIR/$1" > "$bak" || return 1
+    echo "已備份到 $bak" || true
+}
+
 nas_snapshot() {
     local name kind mode
     if [ -f "$PENDING" ]; then
         [ -O "$OLD" ] && nas_mode "$OLD" 700 && nas_mode "$OLD/service" 600 &&
             nas_mode "$OLD/files" 600 || return 1
         read -r WAS_RUNNING OLD_ID OLD_REF < "$OLD/service" || return 1
-        [ "$WAS_RUNNING" = 0 ] || { [ "$WAS_RUNNING" = 1 ] && is_sha256 "$OLD_ID" && is_ref "$OLD_REF"; }
-        return $?
+        [ "$WAS_RUNNING" = 0 ] || { [ "$WAS_RUNNING" = 1 ] && is_sha256 "$OLD_ID" && is_ref "$OLD_REF"; } || return 1
+        while read -r name kind mode; do
+            [[ "$name" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || return 1
+            if [ "$kind" = site ] && [ -f "$DIR/$name" ] && ! cmp -s "$OLD/$name" "$DIR/$name"; then
+                nas_backup "$name" || return 1
+            fi
+        done < "$OLD/files"
+        return 0
     fi
     rm -rf "$OLD" || return 1
     mkdir "$OLD" && nas_chmod "$OLD" 700 || return 1
@@ -222,16 +235,14 @@ nas_finish() {
 }
 
 nas_install() {
-    local name mode backup bak
+    local name mode backup
     [ -d "$DIR" ] || mkdir "$DIR" || return 1
     nas_chmod "$DIR" "$DIR_MODE" || return 1
     nas_snapshot || return 1
     TRANSACTION=1
     while read -r name mode backup; do
         if [ "$backup" = 1 ]; then
-            bak="$(mktemp "$DIR/$name.bak-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || return 1
-            nas_chmod "$bak" 600 && cat "$DIR/$name" > "$bak" || return 1
-            echo "已備份到 $bak"
+            nas_backup "$name" || return 1
         fi
         nas_atomic "$WORK/new/$name" "$DIR/$name" "$mode" || return 1
     done < "$WORK/changes"
