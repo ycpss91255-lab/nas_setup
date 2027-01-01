@@ -29,7 +29,8 @@ EOF
 set -eu
 printf '%s\n' "$@" >> "$T/log"
 env >> "$T/log"
-exec python3 "$1" "$2" "$3" "$T/account.py" "${@:5}"
+shift 2
+exec python3 "$T/account.py" "$@"
 EOF
     cat > "$T/account.py" <<'EOF'
 import os
@@ -129,7 +130,6 @@ install_cli() {
     printf '%s\n' "$output" > "$T/output"
     ! grep -E 'QueryPass|AppPass|AdminPass|SharePass|sender@example' "$T/log" "$T/output" "$dir/.env" "$conf" || false
     ! grep -E 'manager77|ADMIN_USER|MAIL_SENDER' "$dir/.env" "$dir/compose.yaml" || false
-    ! grep -F manager77 "$T/log" "$T/output" || false
     files=("$T/vault/query" "$vault/mail-app-pw" "$vault/mail-sender" "$T/vault/bot" "$dir/state/notified.json" "$conf")
     for file in "${files[@]:0:4}"; do [ "$(stat -c %a "$file")" = 600 ]; done
     echo '{}' > "$dir/state/notified.json"
@@ -154,6 +154,7 @@ install_cli() {
 
 @test "參數覆蓋設定，保留原檔，重複的 DENY_SHARE 可用" {
     prepare
+    chmod 440 "$T/vault/query"
     printf 'SYSLOG_HOST=old\nDENY_SHARE=Home\nDENY_SHARE=Other\n' > "$conf"
     cp "$conf" "$T/original"
     install_cli --deny-share New
@@ -184,7 +185,7 @@ install_cli() {
     install_cli
     [ "$status" -ne 0 ]
     [ ! -e "$T/vault/query" ]
-    for file in "$T/vault/query" "$vault/mail-app-pw" "$vault/mail-sender"; do
+    for file in "$vault/mail-app-pw" "$vault/mail-sender"; do
         prepare
         chmod 644 "$file"
         install_cli

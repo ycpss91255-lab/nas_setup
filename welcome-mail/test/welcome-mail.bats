@@ -102,7 +102,7 @@ EOF
     rm "$dir/own.txt" "$dir/state/"{own.txt,notified.json,notified.tmp,fault,fault-mail}
     touch "$dir/"{welcome.py,share_link.py,template.txt,Dockerfile,compose.yaml,.env}
     PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
-    [ -d "$dir/state" ]
+    [ ! -e "$root/share/Container/welcome-mail" ]
 }
 
 @test "沒有 --dry-run" {
