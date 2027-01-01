@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+
+MH_NAME="$(basename "$SELF" .sh)"
+source "$(dirname "$SELF")/../multi-host/multi-host.sh"
+
+batch_hosts() {
+    local h
+    mh_hosts_file "$1" || die "--hosts-file 不正確:$1"
+    [ ${#MH_HOSTS[@]} -gt 0 ] || die "主機清單是空的:$1"
+    for h in "${MH_HOSTS[@]}"; do ARG_HOSTS+=("${MH_TARGET[$h]}"); done
+    MH_HOSTS=(); MH_TARGET=()
+    ONE_PASSWORD=1
+    log "目標機器共用一次輸入的密碼"
+}
+
+batch_names() {
+    local i j port name
+    local -A seen=()
+    declare -gA BATCH_ID=()
+    BATCH_NAME=(); BATCH_GROUP=()
+    for i in "${!T_HOST[@]}"; do
+        name="${T_SHOW[$i]}"
+        port="$(ssh_resolve "${T_HOST[$i]}" port || true)"
+        [ -z "$port" ] || [ "$port" = 22 ] || name+=":$port"
+        mh_valid "$name" || die "位址不正確:$name"
+        [ -z "${seen[${name#*@}]:-}" ] || die "目標機器重複:$name"
+        seen[${name#*@}]=1
+        BATCH_NAME+=("$name"); BATCH_ID[$name]="$i"; BATCH_GROUP[i]="$i"
+        for ((j = 0; j < i; j++)); do
+            if cmp -s "${WORK}/pw.$j" "${WORK}/pw.$i"; then BATCH_GROUP[i]="${BATCH_GROUP[$j]}"; break; fi
+        done
+    done
+}
+
+batch_precheck() {
+    local i="${BATCH_ID[$1]}" rc=0 login=1
+    REASON=""
+    precheck "$i" 2> "${WORK}/err.$i" || rc=$?
+    cat "${WORK}/err.$i" >&2
+    if [ "$rc" -eq 1 ] && [ "$REASON" = "SSH 密碼登入失敗" ]; then
+        login=0
+        ! grep -qE 'Permission denied|Too many authentication failures' "${WORK}/err.$i" || rc=77
+    fi
+    printf '%s\n' "$rc" "$login" "${T_ROOT[$i]:-0}" "${T_INFO[$i]:-}" "$REASON" > "$MH_OUT"
+    [ "$rc" -eq 2 ] || return "$rc"
+}
+
+batch_check() {
+    local i g name rc login again
+    local -a todo=("${!T_HOST[@]}") now later run result=() reason=()
+    local -A proven=() wrong=() picked
+    batch_names
+    while [ ${#todo[@]} -gt 0 ]; do
+        now=(); later=(); run=(); picked=(); again=0; rc=0
+        for i in "${todo[@]}"; do
+            g="${BATCH_GROUP[$i]}"
+            if [ -n "${wrong[$g]:-}" ]; then
+                result[i]=1; reason[i]="和 ${wrong[$g]} 相同的密碼登入失敗,沒有嘗試"
+            elif [ -n "${proven[$g]:-}" ] || [ -z "${picked[$g]:-}" ]; then
+                picked[$g]=1; now+=("$i"); run+=("${BATCH_NAME[$i]}")
+            else
+                later+=("$i")
+            fi
+        done
+        [ ${#now[@]} -gt 0 ] || break
+        mh_run --jobs "$JOBS" -- batch_precheck "${run[@]}" || rc=$?
+        [ "$rc" -lt 128 ] || { warn "已中斷,沒有修改任何東西"; exit "$rc"; }
+        for i in "${now[@]}"; do
+            name="${BATCH_NAME[$i]}"; g="${BATCH_GROUP[$i]}"
+            if [ "${MH_STATE[$name]:-skipped}" = skipped ]; then later+=("$i"); continue; fi
+            again=1
+            { read -r rc && read -r login && read -r "T_ROOT[$i]" && IFS= read -r "T_INFO[$i]" && IFS= read -r "reason[$i]"; } \
+                < "$(mh_out "$name")" || { rc=1; login=0; reason[i]="檢查沒有完成"; }
+            result[i]="$rc"
+            [ "$login" -eq 0 ] || proven[$g]=1
+            [ "$rc" -ne 77 ] || wrong[$g]="$name"
+        done
+        [ "$again" -eq 1 ] || die "無法開始檢查,沒有修改任何東西"
+        todo=("${later[@]}")
+    done
+    for i in "${!T_HOST[@]}"; do
+        log "檢查 ${T_SHOW[$i]}"
+        name="${BATCH_NAME[$i]}"
+        [ ! -f "${MH_LOG_DIR:-}/$name.log" ] || cat "$MH_LOG_DIR/$name.log"
+        case "${result[$i]}" in
+            0) ok+=("$i") ;;
+            2) fine+=("${T_SHOW[$i]}") ;;
+            *) bad+=("${T_SHOW[$i]}:${reason[$i]}"); BATCH_BAD+=("$name") ;;
+        esac
+    done
+}
+
+batch_abort() { [ -z "${rdir:-}" ] || r_ssh "$BATCH_I" "rm -rf '$rdir'" || true; }
+
+batch_work() {
+    BATCH_I="${BATCH_ID[$1]}"
+    trap batch_abort EXIT
+    run_on "$BATCH_I" || return 1
+}
+
+batch_run() {
+    local i name rc=0 list=""
+    local -a run=() retry=()
+    for i in "${ok[@]}"; do run+=("${BATCH_NAME[$i]}"); done
+    mh_run --jobs "$JOBS" --progress '^==> ' "$@" -- batch_work "${run[@]}" || rc=$?
+    for name in "${BATCH_BAD[@]}"; do
+        MH_ORDER+=("$name"); MH_STATE[$name]=fail; MH_RC[$name]=1; MH_SEC[$name]=0
+    done
+    echo; log "結果"
+    mh_summary
+    for i in "${fine[@]}"; do echo "  不用移除  $i"; done
+    for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    [ "$rc" -lt 128 ] || warn "已中斷。遠端正在做的那一步可能會做完,重跑前請先確認"
+    while read -r name; do
+        i="${BATCH_ID[$name]}"
+        list+="${list:+,}${T_USER[$i]:+${T_USER[$i]}@}${T_HOST[$i]}"
+    done < <(mh_failed)
+    if [ -n "$list" ]; then
+        retry=(bash "$SELF")
+        [ "$ASSUME_YES" -eq 0 ] || retry+=(--yes)
+        echo "只重跑這些主機"
+        printf '%q ' "${retry[@]}" --jobs "$JOBS"
+        printf '%s--host %s\n' "$(batch_settings)" "$list"
+    fi
+    [ "$rc" -lt 128 ] || exit "$rc"
+    [ -z "$list" ]
+}
+
+BATCH_BAD=()
+fine=()

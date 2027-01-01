@@ -38,6 +38,9 @@
 #   --group 名稱          可以用 docker 的 LDAP 群組,預設 Domain Users(所有 LDAP 帳號)
 #   --host [SSH_USER@]IP  目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
 #                         沒寫 SSH_USER 時用 ssh 設定的 User(再沒有就是你的使用者名稱)
+#   --hosts-file 檔案     目標機器清單,每行「名稱 [SSH 目標]」,# 後面是註解;
+#                         清單與 --host 的機器共用一次輸入的密碼
+#   --jobs N              多台時同時設定的台數,1 到 50,預設 5
 #   --remove              移除設定
 #   --yes                 跳過最後的確認
 #   -h, --help            顯示這份說明
@@ -62,6 +65,8 @@ ARG_GROUP=""
 GROUP_SET=0
 ARG_HOSTS=()
 ASSUME_YES=0
+JOBS=5
+ONE_PASSWORD=0
 FROM_DEPLOY=0
 REMOVE=0
 
@@ -119,6 +124,8 @@ parse_opts() {
         case "$1" in
             --group)       ARG_GROUP="${2:?}"; GROUP_SET=1; shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file)  source "$(dirname "$SELF")/hosts-batch.sh"; batch_hosts "${2:?}"; shift 2 ;;
+            --jobs)        JOBS="${2:?}"; [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"; shift 2 ;;
             --remove)      REMOVE=1; shift ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
             --from-deploy) FROM_DEPLOY=1; shift ;;
@@ -367,7 +374,7 @@ add_host() {
     rh="$(ssh_resolve "$h" hostname || true)"; rh="${rh:-$h}"
     ru="${u:-$(ssh_resolve "$h" user || true)}"; ru="${ru:-$(id -un)}"
     [ "$rh" = "$h" ] || log "${h} -> ${ru}@${rh}(來自 ssh 設定)"
-    preset_secret "host-$h" pw || read_secret pw "${ru}@${rh} 的密碼:"
+    preset_secret "host-$h" pw || { [ "$ONE_PASSWORD" = 1 ] && [ -r "${WORK}/pw.0" ] && pw="$(head -n1 "${WORK}/pw.0")"; } || read_secret pw "${ru}@${rh} 的密碼:"
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     i=${#T_HOST[@]}
     T_HOST+=("$h"); T_USER+=("$u"); T_SHOW+=("${ru}@${rh}"); T_ROOT+=(0); T_INFO+=("")
@@ -417,8 +424,12 @@ precheck() {
     return 0
 }
 
+batch_settings() {
+    if [ "$REMOVE" -eq 1 ]; then printf -- '--remove '; else printf -- '--group %q ' "$GROUP"; fi
+}
+
 run_on() {
-    local i="$1" rdir cmd rc=0
+    local i="$1" cmd rc=0
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/docker-access.XXXXXX')" || return 1
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     if [ "$REMOVE" -eq 1 ]; then
@@ -432,6 +443,7 @@ run_on() {
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
     r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
+    rdir=""
     return "$rc"
 }
 
@@ -449,9 +461,10 @@ deploy_tool() {
 
     ask_hosts
 
-    local i ok=() bad=() results=() names=()
+    local i ok=() bad=() results=() names=() failed=0 checked=("${!T_HOST[@]}")
     echo
-    for i in "${!T_HOST[@]}"; do
+    if [ ${#T_HOST[@]} -gt 1 ]; then source "$(dirname "$SELF")/hosts-batch.sh"; batch_check; checked=(); fi
+    for i in "${checked[@]}"; do
         log "檢查 ${T_SHOW[$i]}"
         if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
@@ -462,6 +475,12 @@ deploy_tool() {
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
     confirm "${names[*]}"
+
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        batch_run || failed=1
+        [ "$REMOVE" -eq 1 ] || echo "用 LDAP 帳號登入目標機器後,檢查:docker ps"
+        return "$failed"
+    fi
 
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
