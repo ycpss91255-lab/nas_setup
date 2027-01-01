@@ -135,6 +135,7 @@ fi
         Mock Test-ManagedComputer { $false }
         Mock Read-LabPassword { ConvertTo-SecureString 'test-secret' -AsPlainText -Force }
         Mock Read-Host { 'y' }
+        Mock Get-LabProgram { if ($env:OS -eq 'Windows_NT') { "$bin/$Name.exe" } else { "$bin/$Name" } }
     }
 
     It '只取完整名稱欄，忽略大小寫重複與無效列' {
@@ -181,7 +182,7 @@ fi
         $calls.Contains($INSTALL.Replace("`r`n","`n")) | Should -BeTrue
         [IO.File]::ReadAllText("$root/login") | Should -Be "$login@$($entries[0]) shared`n$login@$($entries[1]) shared`n"
         [BitConverter]::ToString([IO.File]::ReadAllBytes("$root/stdin")) | Should -Be ([BitConverter]::ToString($LabUtf8.GetBytes("ssh-ed25519 AAAA 測試`n")))
-        [IO.File]::ReadAllText("$root/helper") | Should -Match 'powershell.exe -NoProfile.*LAB_SSH_PASSWORD'
+        [IO.File]::ReadAllText("$root/helper") | Should -Match ([regex]::Escape('@"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile') + '.*LAB_SSH_PASSWORD')
         [IO.Directory]::GetDirectories($dir,'lab.*').Count | Should -Be 0
         foreach ($file in [IO.Directory]::GetFiles($root,'*','AllDirectories')) {
             [IO.File]::ReadAllText($file) | Should -Not -Match 'test-secret'
@@ -224,6 +225,22 @@ fi
         "$dir/known_hosts" | Should -Not -Exist
     }
 
+    It '沒有發佈檔又沒確認指紋時算失敗，不問密碼' {
+        Remove-Item -LiteralPath "$root/known_hosts"
+        Invoke-LabSetup @params | Should -Be 3
+        Should -Invoke Read-LabPassword -Times 0 -Exactly
+        [IO.File]::ReadAllText("$root/calls") | Should -Match 'StrictHostKeyChecking=ask'
+    }
+
+    It '發佈檔含中文註解時只加入一次且位元組不變' {
+        $line = 'a.example.org ssh-ed25519 AAAA 主機'
+        Write-LabFile "$root/known_hosts" "$line`n"
+        Write-LabFile $guide ('短名稱|完整名稱' + "`n" + 'a|`a.example.org`')
+        Invoke-LabSetup @params | Should -Be 0
+        Invoke-LabSetup @params | Should -Be 0
+        [IO.File]::ReadAllText("$dir/known_hosts") | Should -BeExactly "$line`n"
+    }
+
     It '受管理電腦由 SSH 逐台詢問' {
         Mock Test-ManagedComputer { $true }
         $env:LAB_MODE = 'denied'
@@ -264,6 +281,16 @@ fi
         [IO.File]::ReadAllText($lab) | Should -Not -Match 'b.example.org'
         [IO.File]::ReadAllText("$root/calls").Contains($REMOVE.Replace("`r`n","`n")) | Should -BeTrue
         $key | Should -Exist
+    }
+
+    It '既有設定與主機紀錄含非 UTF-8 位元組時原樣保留' {
+        $old = [byte[]](0x23,0xA4,0xA4,0xA4,0xE5,0x0A)
+        [IO.File]::WriteAllBytes("$dir/config",$old)
+        [IO.File]::WriteAllBytes("$dir/known_hosts",$old)
+        Invoke-LabSetup @params | Should -Be 0
+        foreach ($name in 'config','known_hosts') {
+            [BitConverter]::ToString([IO.File]::ReadAllBytes("$dir/$name")) | Should -Match '23-A4-A4-A4-E5-0A'
+        }
     }
 
     It '引號前與結尾的反斜線正確跳脫' {
