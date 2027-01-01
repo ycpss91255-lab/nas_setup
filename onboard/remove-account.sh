@@ -5,7 +5,7 @@ usage() {
     cat <<'TXT'
 上線完成後刪掉安裝系統時建立的本機帳號(連同家目錄),之後只用 LDAP 帳號和管理帳號。
 刪之前先確認:管理帳號只用 key 從實驗室網段登入的設定正確、LDAP 帳號用 getent 查得到;
-再檢查 systemd 服務與 drop-in 的 User、Group（名稱或數字 ID）及家目錄路徑，略過 onboard-* 單元。
+再檢查 systemd 服務、計時器、socket、path、target 與 drop-in 的 User、Group（名稱或數字 ID）及家目錄路徑，以帳號為實例的範本單元，略過 onboard-* 單元。
 也檢查系統 cron 的使用者欄位及個人排程（略過註解和環境設定）。
 有依賴就列出檔案並停下，不結束程序也不刪除。全部通過才結束該帳號的程序並刪除。
 
