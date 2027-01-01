@@ -1068,10 +1068,10 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     for st in active inactive; do
         stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; exit 1"
         rm -f "$T/launched"
-        before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         run one_here --session-id t32 --bind-pw-file "$T/bind"
         echo "$output"
-        after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        after="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
         rm -rf $new; rm -f /var/log/onboard/t32.*
         [ "$status" -eq 1 ]
