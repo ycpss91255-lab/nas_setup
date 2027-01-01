@@ -56,7 +56,7 @@ refresh_audit() {
         args+=(--no-forward)
     fi
     bash "$DIR/host-audit.sh" "${args[@]}" ||
-        die "本機帳號 $USER_NAME 已刪除，稽核規則更新失敗，請重跑 sudo bash $DIR/host-audit.sh ${args[*]}"
+        die "本機帳號 $USER_NAME 已刪除，稽核規則更新失敗。排除上面的問題後，從管理端加 --from cleanup 重跑上線，或在主機的 repo 目錄執行 sudo bash onboard/host-audit.sh ${args[*]}"
 }
 
 dependencies() {
@@ -79,7 +79,7 @@ dependencies() {
                 before = substr(value, 1, pos - 1)
                 value = substr(value, pos + length(home))
                 after = substr(value, 1, 1)
-                if (before ~ /(^|[[:space:]="\047:])-?$/ && (after == "" || after ~ /[\/[:space:]"\047:]/)) return 1
+                if (before !~ /[[:alnum:]_.]$/ && after !~ /[[:alnum:]_.-]/) return 1
             }
             return 0
         }
