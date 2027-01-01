@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+限制這台主機對外開放的 port。
+
+用法:
+  lab-ports show [PORT]                       列出可用範圍,或查詢一個 port(一般帳號可用)
+  bash port-policy.sh render --config FILE    只印出規則,不套用
+  sudo bash port-policy.sh add --config FILE  套用;沒在時限內確認就自動退回
+  sudo lab-ports confirm                      從新的 SSH 連線確認,之後開機自動套用
+  sudo lab-ports check                        檢查
+  sudo lab-ports rollback                     馬上退回上一版
+  sudo lab-ports remove                       移除
+
+設定檔格式見 port-policy.conf.example。
+TXT
+    exit "${1:-1}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 1; }
+log() { echo "==> $*"; }
+root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"; }
+
+R=${PP_ROOT:-}
+CONF=$R/etc/lab-ports.conf
+RULES=$R/etc/nftables.d/lab-ports.nft
+UNIT=$R/etc/systemd/system/lab-ports.service
+BIN=$R/usr/local/bin/lab-ports
+MOTD=$R/etc/update-motd.d/60-lab-ports
+NEW=$R/run/lab-ports
+TABLE="inet lab_ports"
+
+ports_ok() {
+    local p a b
+    [[ $1 =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || return 1
+    for p in ${1//,/ }; do
+        a=${p%-*}; b=${p#*-}
+        (( 10#$a >= 1 && 10#$b <= 65535 && 10#$a <= 10#$b )) || return 1
+    done
+}
+
+in_list() {
+    local p
+    for p in ${2//,/ }; do
+        if (( $1 >= ${p%-*} && $1 <= ${p#*-} )); then return 0; fi
+    done
+    return 1
+}
+
+load_conf() {
+    local line k v
+    [ -r "$1" ] || die "讀不到設定檔 $1"
+    USER_PORTS=; SYSTEM_TCP=; SYSTEM_UDP=; INTERNAL_IFS=; CONFIRM_MIN=5
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        k=${line%%=*}; v=${line#*=}
+        case $k in
+            USER_PORTS) [[ $v =~ ^[0-9]+-[0-9]+$ ]] && ports_ok "$v" || die "設定格式不對:$line" ;;
+            SYSTEM_TCP|SYSTEM_UDP) ports_ok "$v" || die "設定格式不對:$line" ;;
+            INTERNAL_IFS) [[ $v =~ ^[A-Za-z0-9._*,-]*$ ]] || die "設定格式不對:$line" ;;
+            CONFIRM_MIN) [[ $v =~ ^[1-9][0-9]?$ ]] || die "設定格式不對:$line" ;;
+            *) die "不認得的設定:$line" ;;
+        esac
+        printf -v "$k" '%s' "$v"
+    done < "$1"
+    [[ -n $USER_PORTS && -n $SYSTEM_TCP && -n $SYSTEM_UDP ]] || die "設定檔要有 USER_PORTS、SYSTEM_TCP、SYSTEM_UDP"
+}
+
+render() {
+    local i range
+    cat <<N
+table $TABLE
+delete table $TABLE
+table $TABLE {
+	set tcp_ok { type inet_service; flags interval; auto-merge; elements = { $SYSTEM_TCP,$USER_PORTS }; }
+	set udp_ok { type inet_service; flags interval; auto-merge; elements = { $SYSTEM_UDP,$USER_PORTS }; }
+	chain pre {
+		type filter hook prerouting priority -140; policy accept;
+N
+    for i in lo ${INTERNAL_IFS//,/ }; do printf '\t\tiifname "%s" accept\n' "$i"; done
+    printf '\t\tmeta l4proto != { tcp, udp } accept\n\t\ttcp flags & (fin | syn | rst | ack) != syn accept\n'
+    printf '\t\tudp sport 67 udp dport 68 accept\n\t\tudp dport 546 accept\n'
+    printf '\t\ttcp dport @tcp_ok accept\n\t\tudp dport @udp_ok accept\n'
+    if [ "$1" = compat ]; then
+        range=$(tr -s '\t ' - < /proc/sys/net/ipv4/ip_local_port_range)
+        printf '\t\tudp dport %s accept\n\t\tcounter drop\n\t}\n}\n' "$range"
+        return
+    fi
+    cat <<'N'
+		ct state established,related accept
+		fib daddr type { broadcast, multicast } counter drop
+		fib daddr type != local accept
+		meta l4proto tcp counter reject with tcp reset
+		counter reject with icmpx type port-unreachable
+	}
+}
+N
+}
+
+pick() {
+    render full > "$1"
+    nft -c -f "$1" 2>/dev/null && return 0
+    render compat > "$1"
+    nft -c -f "$1" || die "規則沒有通過 nft 檢查"
+}
+
+compat() { ! grep -q 'ct state' "$1"; }
+compat_note() { echo "相容模式:這台的核心功能不足,UDP $(tr -s '\t ' - < /proc/sys/net/ipv4/ip_local_port_range) 無法限制,被擋的連線會逾時而不是立刻拒絕"; }
+
+sshd_ports() { sshd -T 2>/dev/null | awk '$1=="port" {print $2}'; }
+
+session() { echo "${PP_SESSION:-$(cat /proc/self/sessionid 2>/dev/null || echo 4294967295)}"; }
+
+unit() {
+    cat <<'U'
+[Unit]
+Description=限制對外開放的 port(lab_ports)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/lab-ports.nft
+ExecStop=/usr/sbin/nft delete table inet lab_ports
+
+[Install]
+WantedBy=multi-user.target
+U
+}
+
+stop_timer() {
+    systemctl stop lab-ports-rollback.timer 2>/dev/null || true
+    systemctl reset-failed lab-ports-rollback.service 2>/dev/null || true
+}
+
+add() {
+    local p ports
+    root
+    load_conf "$1"
+    ports=$(sshd_ports)
+    [ -n "$ports" ] || die "查不到 sshd 的 port"
+    for p in $ports; do in_list "$p" "$SYSTEM_TCP" || die "SYSTEM_TCP 沒有包含 SSH 的 port $p"; done
+    stop_timer
+    rm -rf "$NEW"
+    install -d -m 0755 "$NEW"
+    pick "$NEW/rules.nft"
+    install -m 0644 "$1" "$NEW/conf"
+    install -m 0755 "$(readlink -f "${BASH_SOURCE[0]}")" "$NEW/lab-ports"
+    session > "$NEW/session"
+    systemd-run --quiet --collect --unit=lab-ports-rollback --on-active="${CONFIRM_MIN}min" bash "$NEW/lab-ports" rollback ||
+        { rm -rf "$NEW"; die "排不到自動退回,沒有套用"; }
+    nft -f "$NEW/rules.nft" || { rollback; die "載入規則失敗"; }
+    if compat "$NEW/rules.nft"; then compat_note; fi
+    log "已套用,$CONFIRM_MIN 分鐘內沒有確認會自動退回"
+    log "請開新的 SSH 連線,執行 sudo bash $NEW/lab-ports confirm"
+}
+
+confirm() {
+    local s
+    root
+    [ -f "$NEW/rules.nft" ] || die "沒有等待確認的套用"
+    s=$(session)
+    if [[ $s != 4294967295 && $s = "$(cat "$NEW/session")" ]]; then die "請從新的 SSH 連線確認"; fi
+    nft list table $TABLE >/dev/null 2>&1 || die "規則已經不在,請重新套用"
+    install -d -m 0755 "${RULES%/*}" "${BIN%/*}" "${MOTD%/*}"
+    install -m 0644 "$NEW/conf" "$CONF"
+    install -m 0644 "$NEW/rules.nft" "$RULES"
+    install -m 0755 "$NEW/lab-ports" "$BIN"
+    unit > "$UNIT"
+    load_conf "$CONF"
+    printf '#!/bin/sh\necho "對外 port 只開放 %s,查詢:lab-ports show PORT"\n' "$USER_PORTS" > "$MOTD"
+    chmod 0755 "$MOTD"
+    systemctl daemon-reload
+    systemctl enable lab-ports.service
+    stop_timer
+    rm -rf "$NEW"
+    log "已確認,開機會自動套用"
+}
+
+rollback() {
+    root
+    if [ -f "$RULES" ]; then nft -f "$RULES"; else nft delete table $TABLE 2>/dev/null || true; fi
+    rm -rf "$NEW"
+    log "已退回"
+}
+
+listening() {
+    ss -H -lntu | awk '{n=split($5,a,":"); h=substr($5,1,length($5)-length(a[n])-1); if (h !~ /^127\./ && h !~ /^\[::1\]/ && h !~ /%lo$/) print $1, a[n]}' | sort -u
+}
+
+check() {
+    local rc=0 want got proto port list
+    root
+    if [ -d "$NEW" ]; then echo "NG 有套用還沒確認"; rc=1; fi
+    if [ ! -f "$CONF" ] || [ ! -f "$RULES" ]; then echo "NG 還沒安裝"; exit 1; fi
+    load_conf "$CONF"
+    want=$(unshare -n bash -c 'nft -f "$1" && nft -s list table inet lab_ports' _ "$RULES") || die "讀不到 $RULES 的規則"
+    got=$(nft -s list table $TABLE 2>/dev/null) || got=
+    if [ "$want" = "$got" ]; then echo "OK 規則已載入"; else echo "NG 載入中的規則和 $RULES 不同"; rc=1; fi
+    if systemctl is-enabled -q lab-ports.service; then echo "OK 開機自動套用"; else echo "NG 沒有開機自動套用"; rc=1; fi
+    for port in $(sshd_ports); do
+        if ! in_list "$port" "$SYSTEM_TCP"; then echo "NG SSH 的 port $port 被擋"; rc=1; fi
+    done
+    if compat "$RULES"; then compat_note; fi
+    while read -r proto port; do
+        if [ "$proto" = tcp ]; then list=$SYSTEM_TCP; else list=$SYSTEM_UDP; fi
+        if ! in_list "$port" "$list,$USER_PORTS"; then echo "  外面連不到:$proto/$port"; fi
+    done < <(listening)
+    exit "$rc"
+}
+
+remove() {
+    root
+    stop_timer
+    systemctl disable --now lab-ports.service 2>/dev/null || true
+    nft delete table $TABLE 2>/dev/null || true
+    rm -rf "$NEW"
+    rm -f "$CONF" "$RULES" "$UNIT" "$BIN" "$MOTD"
+    systemctl daemon-reload
+    log "已移除"
+}
+
+show() {
+    [ -r "$CONF" ] || { echo "這台沒有限制對外的 port"; return 0; }
+    load_conf "$CONF"
+    if [ -z "${1:-}" ]; then
+        echo "可以使用:TCP、UDP $USER_PORTS"
+        echo "系統使用:TCP $SYSTEM_TCP、UDP $SYSTEM_UDP"
+        echo "其他 port 從別台電腦連不到,這台電腦自己連不受影響"
+        return 0
+    fi
+    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 )) || die "port 要是 1 到 65535"
+    if in_list "$1" "$USER_PORTS"; then echo "$1 可以使用,別台電腦連得到"; return 0; fi
+    if in_list "$1" "$SYSTEM_TCP,$SYSTEM_UDP"; then echo "$1 保留給系統使用"; return 0; fi
+    echo "$1 從別台電腦連不到"
+    echo "請改用 $USER_PORTS,或在自己的電腦執行 ssh -L $1:127.0.0.1:$1 帳號@主機"
+    return 1
+}
+
+cmd=${1:-}
+[ $# -eq 0 ] || shift
+case $cmd in
+    render|add)
+        [[ $# = 2 && $1 = --config ]] || usage
+        if [ "$cmd" = add ]; then add "$2"; else load_conf "$2"; render full; fi ;;
+    confirm|check|rollback|remove) [ $# = 0 ] || usage; "$cmd" ;;
+    show) [ $# -le 1 ] || usage; show "$@" ;;
+    -h|--help|help) usage 0 ;;
+    *) usage ;;
+esac
