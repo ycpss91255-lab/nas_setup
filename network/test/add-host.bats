@@ -107,6 +107,7 @@ case "$args" in
     "neigh show "*)
         a="${args#neigh show }"
         mac="$(awk -v a="$a" '$1==a{print $2; exit}' "$T/neigh" 2>/dev/null)"
+        awk -v a="$a" '$1==a && $3{print a" dev lab1 lladdr "$3" STALE"}' "$T/neigh" 2>/dev/null
         if [ "$mac" != none ] && { [ -n "$mac" ] || grep -qx "$a" "$T/up"; }; then echo "$a dev lab0 lladdr ${mac:-02:aa:00:00:00:01} REACHABLE"; else echo "$a dev lab0 FAILED"; fi ;;
     *) exit 1 ;;
 esac
@@ -696,6 +697,22 @@ no 02:00:00:00:00:01 02:aa:00:00:00:47
 no none 02:00:00:00:00:01
 no 02:00:00:00:00:01 02:00:00:00:00:01
 CASES
+}
+
+@test "add-host:同一個 IP 在任一邊還有別的 MAC 時，不當成這台" {
+    echo 192.0.2.47 > "$T/up"
+    printf '192.0.2.47       0x1         0x2         02:00:00:00:00:01     *        eth0\n' > "$T/nas/arp"
+    echo '192.0.2.47 02:aa:00:00:00:47 02:00:00:00:00:01' > "$T/neigh"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
+    echo '192.0.2.47 02:00:00:00:00:01' > "$T/neigh"
+    printf '192.0.2.47       0x1         0x2         02:aa:00:00:00:47     *        eth1\n' >> "$T/nas/arp"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
 }
 
 @test "add-host:NAS 記得這台的好幾個 IP 時，只用現在有回應的" {
