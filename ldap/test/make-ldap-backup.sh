@@ -6,6 +6,9 @@ exec 3>&1 >&2
 mkdir source db
 base=dc=example,dc=com
 rootdn=cn=admin,$base
+cp /schema/samba.schema .
+echo "objectclass ( 1.3.6.1.4.1.63.1000.1.1.2.1 NAME 'apple-user' SUP top AUXILIARY )" > apple.schema
+sid=S-1-5-21-100-200-300
 cat > slapd.conf <<EOF
 modulepath /usr/lib/ldap
 moduleload back_bdb
@@ -13,6 +16,8 @@ include /etc/ldap/schema/core.schema
 include /etc/ldap/schema/cosine.schema
 include /etc/ldap/schema/nis.schema
 include /etc/ldap/schema/inetorgperson.schema
+include /work/samba.schema
+include /work/apple.schema
 database bdb
 suffix "$base"
 rootdn "$rootdn"
@@ -39,20 +44,47 @@ dn: ou=group,$base
 objectClass: organizationalUnit
 ou: group
 
+dn: sambaDomainName=EXAMPLE,$base
+objectClass: sambaDomain
+sambaDomainName: EXAMPLE
+sambaSID: $sid
+sambaNextUserRid: 1004
+
 EOF
 for i in 1 2 3; do
     name=$(cat "$i.name")
     hash=$(slappasswd -T "$i.pw")
     cat >> original.ldif <<EOF
 dn: uid=$name,ou=people,$base
-objectClass: inetOrgPerson
+objectClass: top
 objectClass: posixAccount
+objectClass: shadowAccount
+objectClass: person
+objectClass: organizationalPerson
+objectClass: inetOrgPerson
+objectClass: sambaSamAccount
+objectClass: sambaIdmapEntry
+objectClass: apple-user
 cn: $name
 sn: $name
 uid: $name
+displayName: $name
 uidNumber: 100000$i
 gidNumber: 200000$((1 + i % 2))
 homeDirectory: /home/$name
+shadowLastChange: 20000
+shadowMin: 0
+shadowMax: 99999
+shadowWarning: 7
+shadowExpire: -1
+shadowInactive: 0
+shadowFlag: 0
+sambaSID: $sid-100$i
+sambaNTPassword: $(od -An -N16 -tx1 /dev/urandom | tr -d ' ' | tr a-f A-F)
+sambaPasswordHistory: 0000000000000000000000000000000000000000000000000000000000000000
+sambaPwdLastSet: 1728000000
+sambaAcctFlags: [U          ]
+sambaKickoffTime: 0
 userPassword: $hash
 
 EOF
@@ -86,5 +118,5 @@ db_recover -c -e -h db
 db_verify -h db id2entry.bdb dn2id.bdb
 compgen -G 'db/log.*' >/dev/null
 compgen -G 'db/__db.*' >/dev/null
-(cd db && tar czf ../LDAP_Backup.exp .ldaps_conf *)
-tar cf - LDAP_Backup.exp original.ldif >&3
+(cd db && tar czf ../LDAP_Backup.exp -- .ldaps_conf *)
+tar cf - LDAP_Backup.exp original.ldif samba.schema apple.schema >&3

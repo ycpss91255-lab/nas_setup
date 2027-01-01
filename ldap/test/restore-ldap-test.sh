@@ -22,7 +22,7 @@ cleanup() {
     local rc=$?
     trap - EXIT
     set +e
-    docker rm -fv "$generator" "$probe" "$target" "$owned" "$foreign" >/dev/null 2>&1
+    docker rm -fv "$generator" "$probe" "ldap-target-$suffix" "ldap-missing-$suffix" "$owned" "$foreign" >/dev/null 2>&1
     docker volume rm "$owned" "$foreign" >/dev/null 2>&1
     docker image rm "$image" >/dev/null 2>&1
     rm -rf -- "$work"
@@ -68,7 +68,7 @@ tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" root.pw {1,2,3}.{name,p
     tar xf - --no-same-owner -C "$work"
 docker run --rm --name "$probe" --network none --tmpfs /work:mode=700 -i "$drill" \
     import-ldap.sh < "$backup" > "$work/counts"
-grep -qx 'E 8' "$work/counts"
+grep -qx 'E 9' "$work/counts"
 echo "ok $stage"
 
 stage='啟動全新的 OpenLDAP'
@@ -76,8 +76,10 @@ docker build -t "$image" - >&2 <<'EOF'
 FROM ubuntu:26.04
 RUN apt-get update && echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends slapd ldap-utils && rm -rf /var/lib/apt/lists/*
 EOF
+auth=(-x -H ldapi:/// -D "$rootdn" -y /work/root.pw)
+start_target() {
 docker run -d --name "$target" --network none --tmpfs /work:mode=700 "$image" sleep infinity >/dev/null
-tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" root.pw 1.pw 1.name wrong.pw |
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" root.pw 1.pw 1.name wrong.pw samba.schema "$@" |
     docker exec -i "$target" tar xf - -C /work
 docker exec -i "$target" bash -es <<'SETUP'
 umask 077
@@ -91,6 +93,8 @@ include /etc/ldap/schema/core.schema
 include /etc/ldap/schema/cosine.schema
 include /etc/ldap/schema/nis.schema
 include /etc/ldap/schema/inetorgperson.schema
+include /work/samba.schema
+$(if [[ -f apple.schema ]]; then echo 'include /work/apple.schema'; fi)
 database mdb
 suffix "dc=example,dc=com"
 directory /work/data
@@ -101,20 +105,21 @@ printf 'BINDDN uid=%s,ou=people,dc=example,dc=com\n' "$(cat 1.name)" > ldaprc
 mkdir -p /run/slapd
 SETUP
 docker exec -d "$target" sh -c 'exec slapd -f /work/slapd.conf -h ldapi:/// -d 256 > /work/stats 2>&1'
-auth=(-x -H ldapi:/// -D "$rootdn" -y /work/root.pw)
 for ((i=0; i<100; i++)); do
     if docker exec "$target" ldapwhoami "${auth[@]}" >/dev/null; then break; fi
     sleep 0.1
 done
 awk 'BEGIN {RS=""} NR==1 {print}' "$work/original.ldif" |
     docker exec -i "$target" ldapadd "${auth[@]}" >/dev/null
+}
+start_target apple.schema
 echo "ok $stage"
 
 stage='準備檢查輸出與參數'
 {
     cat "$work"/*.name
     for file in "$work"/*.pw; do cat "$file"; echo; done
-    awk '/^userPassword: / {print $2}' "$work/original.ldif"
+    awk '/^(userPassword|sambaNTPassword): / {print $2}' "$work/original.ldif"
     tar xOzf "$backup" .ldaps_conf | awk '/^rootpw / {print $3}'
     docker exec "$target" cat /work/root.hash
 } > "$work/patterns"
@@ -139,7 +144,7 @@ run_restore() {
     PATH="$work/bin:$PATH" bash "$script" "$@" </dev/null > "$work/output" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
-        if ps -ww -eo args= | grep -Ff "$work/patterns" >/dev/null; then
+        if grep -Ff "$work/patterns" < <(ps -ww -eo args=) >/dev/null; then
             touch "$work/leaked"
         fi
         sleep 0.05
@@ -173,6 +178,7 @@ records() {
     done | awk '
         /^dn: / {dn=$2}
         /^objectClass: posix(Account|Group)$/ || /^(cn|uid|uidNumber|gidNumber|memberUid): / {print dn, $0}
+        /^objectClass: (sambaSamAccount|sambaIdmapEntry|apple-user|sambaDomain)$/ || /^samba/ {print dn, $0}
         /^userPassword:: / {print dn, "hash", $2}
     ' | sort
 }
@@ -183,7 +189,10 @@ check 'convert 成功' test "$status" = 0
 check '輸出資料夾權限 700' test "$(stat -c %a "$work/out")" = 700
 set -- "$work/out"/*.ldif
 ldif=$1
-check '只有一份非空 LDIF' bash -c '[[ $# = 1 && -s $1 && ! -L $1 ]]' _ "$@"
+single_ldif() {
+    [[ $# = 1 && -s $1 && ! -L $1 ]]
+}
+check '只有一份非空 LDIF' single_ldif "$@"
 check 'LDIF 權限 600' test "$(stat -c %a "$ldif")" = 600
 if [[ ! -s $ldif || -L $ldif ]]; then
     check_privacy
@@ -194,6 +203,22 @@ records < "$ldif" > "$work/converted"
 check '轉出的帳號、群組、編號、成員與雜湊相同' cmp -s "$work/expected" "$work/converted"
 
 target_args=(--target "$target" --root-pw-file "$work/root.pw")
+stage='目標缺少 apple-user'
+target=ldap-missing-$suffix
+start_target
+snapshot > "$work/missing"
+docker exec "$target" cat /work/stats > "$work/before"
+run_restore here --ldif "$ldif" --target "$target" --root-pw-file "$work/root.pw"
+check '缺少 apple-user 時拒絕匯入' test "$status" = 1
+check '列出缺少的 apple-user' grep -Fxq apple-user "$work/output"
+check '缺少 apple-user 時資料與版本不變' same_as "$work/missing"
+docker exec "$target" cat /work/stats > "$work/after"
+check '缺少 apple-user 時沒有寫入請求' awk '
+    NR==FNR {before=NR; next}
+    FNR>before && / op=[0-9]+ (ADD|DEL|MOD|MODRDN) / {exit 1}
+' "$work/before" "$work/after"
+target=ldap-target-$suffix
+
 stage='建立中途失敗的匯入資料'
 snapshot > "$work/empty"
 awk 'BEGIN {RS=""; ORS="\n\n"} {print} /^dn: uid=/ && !bad++ {
@@ -202,7 +227,8 @@ awk 'BEGIN {RS=""; ORS="\n\n"} {print} /^dn: uid=/ && !bad++ {
 run_restore here --ldif "$work/bad.ldif" "${target_args[@]}"
 check '壞資料使 here 失敗' test "$status" = 1
 docker exec "$target" cat /work/stats > "$work/stats"
-check '壞資料前確實已新增帳號，之後 LDAP 拒絕壞資料' awk '
+rejected_after_add() {
+    awk '
     !match($0,/conn=[0-9]+ op=[0-9]+/) {next}
     {key=substr($0,RSTART,RLENGTH)}
     / ADD dn="uid=/ {user[key]=1}
@@ -210,9 +236,60 @@ check '壞資料前確實已新增帳號，之後 LDAP 拒絕壞資料' awk '
     / RESULT tag=105 err=0 / && user[key] {added=1}
     / RESULT tag=105 err=[1-9]/ && bad[key] && added {rejected=1}
     END {exit !rejected}
-' "$work/stats"
-check '壞資料時說明失敗步驟與已回復' bash -c 'grep -q "NG 匯入" "$1" && grep -q 已回復 "$1"' _ "$work/output"
+    ' "$work/stats"
+}
+reported_rollback() {
+    grep -q "NG 匯入" "$1" && grep -q 已回復 "$1"
+}
+check '壞資料前確實已新增帳號，之後 LDAP 拒絕壞資料' rejected_after_add
+check '壞資料時說明失敗步驟與已回復' reported_rollback "$work/output"
 check '回滾後只剩原有的搜尋基底' same_as "$work/empty"
+
+stage='輸出管線提早關閉'
+mkdir "$work/tmp"
+status=0
+TMPDIR="$work/tmp" bash "$script" here --ldif "$work/bad.ldif" "${target_args[@]}" |
+    head -c 0 > "$work/short" || status=${PIPESTATUS[0]}
+check '管線關閉時匯入仍回報失敗' test "$status" = 1
+docker exec "$target" cat /work/stats > "$work/stats"
+check '管線關閉時仍執行到壞資料' test "$(grep -c ' ADD dn="cn=broken,' "$work/stats")" = 2
+check '管線關閉時仍回復原有資料' same_as "$work/empty"
+
+stage='匯入途中送出 INT'
+awk 'BEGIN {RS=""} /^dn: ou=people,/ {print}' "$ldif" |
+    docker exec -i "$target" ldapadd "${auth[@]}" >/dev/null
+snapshot > "$work/with-ou"
+cat "$ldif" > "$work/many.ldif"
+awk 'BEGIN {
+    for (i=1; i<=300; i++)
+        printf "\ndn: ou=batch%d,dc=example,dc=com\nobjectClass: organizationalUnit\nou: batch%d\n", i, i
+}' >> "$work/many.ldif"
+TMPDIR="$work/tmp" env --default-signal=INT bash "$script" here --ldif "$work/many.ldif" "${target_args[@]}" > "$work/interrupt" 2>&1 &
+pid=$!
+sent=0
+while kill -0 "$pid" 2>/dev/null; do
+    if docker exec "$target" grep -q ' ADD dn="ou=batch1,' /work/stats; then
+        if kill -INT "$pid"; then sent=1; fi
+        break
+    fi
+    sleep 0.05
+done
+status=0
+wait "$pid" || status=$?
+cat "$work/interrupt" >> "$work/all-output"
+check '在匯入途中送出 INT' test "$sent" = 1
+check 'INT 使 here 失敗' test "$status" = 1
+check 'INT 後顯示已回復' grep -q 已回復 "$work/interrupt"
+docker exec "$target" cat /work/stats > "$work/stats"
+check 'INT 停止後續新增' test "$(grep -c ' ADD dn="ou=batch300,' "$work/stats")" = 0
+check 'INT 後保留原有組織單位，資料與版本相同' same_as "$work/with-ou"
+check '容器沒有匯入程序或暫存資料夾' docker exec -i "$target" bash -s <<'CLEAN'
+    for cwd in /proc/[0-9]*/cwd; do
+        [[ $(readlink "$cwd") != /dev/shm/restore-ldap.* ]] || exit 1
+    done
+    ! compgen -G "/dev/shm/restore-ldap.*"
+CLEAN
+check '本機沒有殘留暫存目錄' test -z "$(ls -A "$work/tmp")"
 
 stage='從備份還原'
 start=$SECONDS
@@ -222,6 +299,10 @@ check '從備份還原成功' test "$status" = 0
 docker exec "$target" ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -b "$base" > "$work/live"
 check '帳號數為 3' test "$(grep -cx 'objectClass: posixAccount' "$work/live")" = 3
 check '群組數為 2' test "$(grep -cx 'objectClass: posixGroup' "$work/live")" = 2
+for class in sambaSamAccount sambaIdmapEntry apple-user; do
+    check "有 3 個 $class 帳號" test "$(grep -Fxc "objectClass: $class" "$work/live")" = 3
+done
+check '有 1 筆 sambaDomain' test "$(grep -Fxc 'objectClass: sambaDomain' "$work/live")" = 1
 records < "$work/live" > "$work/actual"
 check '逐筆核對 uid、gid、成員和密碼雜湊' cmp -s "$work/expected" "$work/actual"
 
