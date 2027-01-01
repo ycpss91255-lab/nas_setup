@@ -159,6 +159,14 @@ docker-clean
 - **會刪**：建置快取、沒有名稱也沒有容器使用的映像。刪了之後，下次建置會比較慢。
 - **不會動**：容器、volume、有名稱的映像。這些不用時請自己刪。
 - 只清這一台、你自己的 docker，每台節點要各自執行。
+- 找不到 `docker-clean` 時，可以用 [docker-clean.sh](ldap/docker-clean.sh) 裝在自己的目錄，只有自己能用，不用 `sudo`，裝完重新登入:
+
+  ```sh
+  bash docker-clean.sh install
+  ```
+
+- 看裝了哪個版本、會用到哪一份：`docker-clean status`。自己目錄那份會優先使用。
+- 移除自己那份：`docker-clean remove`。
 
 ## GPU
 
