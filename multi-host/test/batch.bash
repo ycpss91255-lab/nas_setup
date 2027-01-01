@@ -89,6 +89,7 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
+[ "$check" = 0 ] || [ ! -e "$S/freecheck" ] || exit 0
 if [ ! -e "$S/$HOST.nopw" ]; then
     [ "$pw" = 1 ] || exit 1
     printf %s "$ask" >&2
@@ -229,6 +230,15 @@ free_sudo_proves_nothing() {
     lab_run "$@" --host a,b,c
     [ "$status" -ne 0 ]
     [ -e "$S/finished.a" ]; [ ! -e "$S/started.b" ]; [ ! -e "$S/started.c" ]
+    [ "$(grep -c '^sudo' "$S/tries")" -eq 1 ]
+}
+
+docker_sudo_rejected() {
+    lab_passwords wrong
+    touch "$S/freecheck" "$S"/{a,b,c}.sudodocker
+    lab_run "$@" --host a,b,c --jobs 1
+    [ "$status" -ne 0 ]
+    [ ! -s "$S/runs" ]
     [ "$(grep -c '^sudo' "$S/tries")" -eq 1 ]
 }
 

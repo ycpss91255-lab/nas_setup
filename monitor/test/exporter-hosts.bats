@@ -122,3 +122,5 @@ gpu_lab() {
 }
 @test "gpu 移除:免密碼 sudo 的主機不能證明密碼正確" { free_sudo_proves_nothing $GPU_RM; }
 @test "node 移除:免密碼 sudo 的主機不能證明密碼正確" { free_sudo_proves_nothing $NODE_RM; }
+@test "node 安裝:sudo 檢查免密碼、執行 docker 時拒絕密碼,也只試一台" { docker_sudo_rejected $NODE; }
+@test "node 移除:sudo 檢查免密碼、執行 docker 時拒絕密碼,也只試一台" { docker_sudo_rejected $NODE_RM; }
