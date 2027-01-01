@@ -92,6 +92,10 @@ cleanup() {
             result=已回復原有資料
         else
             rm -f -- "$work/password" "$work/test.pw" "$work/entry"
+            if [[ -n $import_dir ]]; then
+                rm -f -- "$work/done" "$work/attempted"
+                echo "匯入紀錄未取回，請以 $work/input 的預定清單核對"
+            fi
             echo "NG 回復失敗，請保護並檢查備份與匯入紀錄 $work"
             exit 1
         fi
@@ -184,7 +188,7 @@ client() {
                 }
                 [[ -n $found ]] || { failed=1; continue; }
                 printf '%s\nchangetype: delete\n\n' "$line" > entry || return 1
-                ldapmodify "${auth[@]}" -f entry >/dev/null || failed=1
+                ldapmodify "${auth[@]}" -e "!assert=(entryUUID=$uuid)" -f entry >/dev/null || failed=1
             done < input
             return "$failed" ;;
         add)
@@ -200,13 +204,13 @@ client() {
                 } > entry
                 [[ -f active ]] || return 1
                 printf '%s\n' "$dn" > attempted
-                ldapadd "${auth[@]}" -f entry >/dev/null || {
+                found=$(ldapadd "${auth[@]}" -e '!postread=entryUUID' -f entry) || {
                     rc=$?
                     if (( rc < 128 )); then : > attempted; fi
                     return 1
                 }
-                uuid=$(ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -s base -b "$dn" '(objectClass=*)' entryUUID) || return 1
-                uuid=${uuid##*entryUUID: }
+                [[ $found == *'entryUUID: '* ]] || return 1
+                uuid=${found##*entryUUID: }
                 uuid=${uuid%%$'\n'*}
                 [[ $uuid =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
                 printf '%s\t%s\t%s\n' "$uuid" "$line" "$dn" >> done
