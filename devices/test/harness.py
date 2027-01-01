@@ -1016,7 +1016,7 @@ def apply_lock():
     original = lab.load
 
     def raced():
-        node.chmod(0o666)
+        real_chmod(node, 0o666)
         (root / "acl-ttyX7").write_text("u:1300:rw-")
         return original()
 
