@@ -49,12 +49,14 @@ case "\$1 \$2" in
     "image ls") cat $T/images ;;
     "ps -aq") echo c1 ;;
     "inspect "*) echo sha256:used ;;
+    "image inspect") [ "\${@: -1}" != sha256:renamed ] || echo keep:1 ;;
+    "builder prune") [ ! -e $T/prunefail ] || exit 1 ;;
 esac
 SH
     chmod 755 /usr/bin/docker
     echo '["name=seccomp","name=rootless"]' > "$T/security"
     printf 'Images\t1GB (50%%)\nBuild Cache\t3GB\n' > "$T/df"
-    printf '<none>\tsha256:old\t1GB\t2 weeks ago\n<none>\tsha256:used\t2GB\t3 weeks ago\nalpine\tsha256:digest\t8MB\t3 weeks ago\n' > "$T/images"
+    printf '<none>\tsha256:old\t1GB\t2 weeks ago\n<none>\tsha256:renamed\t1GB\t2 weeks ago\n<none>\tsha256:used\t2GB\t3 weeks ago\nalpine\tsha256:digest\t8MB\t3 weeks ago\n' > "$T/images"
 }
 clean_as() { local who="$1" answer="$2"; shift 2; run runuser -u "$who" -- env PATH=/usr/local/bin:/usr/bin:/bin "$@" bash -c "printf '%s' '$answer' | docker-clean"; echo "$output"; cat "$T/docker-calls"; }
 
@@ -65,9 +67,9 @@ clean_as() { local who="$1" answer="$2"; shift 2; run runuser -u "$who" -- env P
     [[ "$output" == *"建置快取"*3GB*sha256:old* ]]
     [[ "$output" != *sha256:used* ]]; [[ "$output" != *sha256:digest* ]]
     grep -q ' builder prune -af$' "$T/docker-calls"
-    grep -q ' image prune -f$' "$T/docker-calls"
+    [ "$(grep -o ' image rm .*' "$T/docker-calls")" = ' image rm sha256:old' ]
     ! grep -vq '^unix:///run/user/4101/docker.sock none default ' "$T/docker-calls" || false
-    ! grep -qE ' (system prune|volume|container|rm|rmi) |image prune.*-a' "$T/docker-calls" || false
+    ! grep -qE ' (system prune|image prune|volume|container|rmi)( |$)' "$T/docker-calls" || false
 }
 
 @test "docker-clean:沒有回答 y 時什麼都不刪" {
@@ -77,7 +79,16 @@ clean_as() { local who="$1" answer="$2"; shift 2; run runuser -u "$who" -- env P
         [ "$status" -eq 0 ]
         [[ "$output" == *沒有刪除* ]]
     done
-    ! grep -q prune "$T/docker-calls" || false
+    ! grep -qE 'prune| rm ' "$T/docker-calls" || false
+}
+
+@test "docker-clean:建置快取清不掉時說明，映像照清" {
+    clean_setup
+    : > "$T/prunefail"
+    clean_as dcu1 y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*建置快取* ]]
+    grep -q ' image rm sha256:old$' "$T/docker-calls"
 }
 
 @test "docker-clean:沒有可以清的東西時直接結束，不詢問" {
@@ -122,10 +133,10 @@ clean_as() { local who="$1" answer="$2"; shift 2; run runuser -u "$who" -- env P
     rm "$CLEAN"; s here
     [ "$(readlink "$CLEAN")" = "$SELFDST" ]
     run s check
-    [[ "$output" == *"OK"*"$CLEAN"* ]]
+    grep -q "OK .*$CLEAN" <<< "$output"
     rm "$CLEAN"
     run s check
-    [[ "$output" == *NG*"$CLEAN"* ]]
+    grep -q "NG .*$CLEAN" <<< "$output"
     s here
     s remove
     [ ! -L "$CLEAN" ]
