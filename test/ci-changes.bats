@@ -96,6 +96,16 @@ run_diff() {
     grep -Fx dns=true results
 }
 
+@test "修改 in-docker 時啟用所有用它執行的測試" {
+    for path in test/in-docker.sh test/in-docker/Dockerfile; do
+        rm -f results
+        run_diff "$path"
+        [ "$status" -eq 0 ]
+        for name in dns radius radius-windows log-forwarder monitor; do grep -Fx "$name=true" results; done
+        grep -Fx jump=false results
+    done
+}
+
 @test "修改映像檔共用函式時啟用 welcome-mail" {
     run_diff tools/images-common.sh
     [ "$status" -eq 0 ]
@@ -223,7 +233,7 @@ rollup() {
     [ "$status" -eq 1 ]
 }
 
-@test "in-docker.sh:rootless docker 不加群組，一般 docker 加 socket 的群組" {
+@test "in-docker.sh:rootless 用 0:0 不加群組，一般 docker 用執行者和 socket 的群組，傳回測試的結束碼" {
     mkdir bin
     python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("docker.sock")'
     cat > bin/docker <<'STUB'
@@ -231,13 +241,18 @@ rollup() {
 case "$1" in
     context) echo "unix://$SOCKET" ;;
     info) echo "$SECURITY" ;;
-    run) printf '%s\n' "$*" > "$RUN_ARGS" ;;
+    run) printf '%s\n' "$*" > "$RUN_ARGS"; exit "${RUN_RC:-0}" ;;
 esac
 STUB
-    chmod +x bin/docker
+    printf '#!/bin/sh\necho 1001\n' > bin/id
+    chmod +x bin/docker bin/id
     export SOCKET="$PWD/docker.sock" RUN_ARGS="$PWD/run-args"
     SECURITY='[name=seccomp name=rootless]' PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
     [ "$(grep -c -- '--group-add' run-args)" -eq 0 ]
+    grep -F -- '--user 0:0 ' run-args
     SECURITY='[name=seccomp]' PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
     grep -F -- "--group-add $(stat -c %g docker.sock) " run-args
+    grep -F -- '--user 1001:1001 ' run-args
+    SECURITY='[name=seccomp]' RUN_RC=7 PATH="$PWD/bin:$PATH" run bash /repo/test/in-docker.sh test/run.sh
+    [ "$status" -eq 7 ]
 }
