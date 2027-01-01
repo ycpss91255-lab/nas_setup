@@ -194,7 +194,7 @@ simulate() {
 }
 
 here() {
-    local name pattern
+    local name pattern load
     inspect
     if [ "${#APTS[@]}" -eq 0 ] && [ "${#SNAPS[@]}" -eq 0 ] && [ "$TARGET" = multi-user.target ]; then
         log "已是伺服器模式,不用修改"
@@ -211,6 +211,11 @@ here() {
             printf 'APT::NeverAutoRemove:: "%s";\n' "$pattern"
         done > "$KEEP_CONF"
         "${APT[@]}" "${KEEP_OPTS[@]}" purge -y --autoremove "${APTS[@]}" "${BLOCK_ARGS[@]}"
+        systemctl list-units --all --state=failed --plain --no-legend |
+            while read -r name load _; do
+                [ "$load" = not-found ] || continue
+                systemctl reset-failed "$name" || true
+            done || true
     fi
     for name in "${SNAPS[@]}"; do snap remove "$name"; done
     systemctl set-default multi-user.target
