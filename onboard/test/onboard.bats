@@ -16,6 +16,7 @@ setup() {
     done
     mkdir -p "$R/tools"
     cp /repo/tools/images-common.sh "$R/tools/"
+    mkdir -p "$R/devices"; cp /repo/devices/lab-device "$R/devices/"
     image=prom/node-exporter:v0.0.1
     amd_digest=$(printf 'sha256:%064d' 1)
     arm_digest=$(printf 'sha256:%064d' 2)

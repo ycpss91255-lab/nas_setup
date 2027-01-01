@@ -7,6 +7,7 @@ setup() {
     R="$T/repo"; export ONBOARD_ROOT="$R"
     mkdir -p "$R/network" "$R/ldap" "$R/onboard" "$R/syslog" "$R/desktop" "$R/monitor/client"
     mkdir -p "$R/tools"; cp /repo/tools/images-common.sh "$R/tools/"
+    mkdir -p "$R/devices"; cp /repo/devices/lab-device "$R/devices/"
     printf '#!/bin/bash\necho "add-host $*" >> %s/log/steps\n' "$T" > "$R/network/add-host.sh"
     cat > "$R/ldap/nas-nfs-access.sh" <<'STUB'
 #!/bin/bash
