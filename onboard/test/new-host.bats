@@ -1163,7 +1163,7 @@ INPUT
     done
 }
 
-box-02test "new-host:首台做完、第二台等重開機時，首台照常進 Zabbix，只有待重開的主機要接續" {
+@test "new-host:首台做完、第二台等重開機時，首台照常進 Zabbix，只有待重開的主機要接續" {
     echo 'box-02 4' > "$T/onboard-rc"
     run two --reboot auto --reboot-wait 77
     [ "$status" -eq 4 ]
