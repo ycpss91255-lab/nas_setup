@@ -14,7 +14,6 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - [路由器的紀錄](#路由器的紀錄)
 - [時間與格式](#時間與格式)
 - [部署後確認](#部署後確認)
-- [恢復原狀](#恢復原狀)
 - [移除與還原](#移除與還原)
 - [加減要轉送的容器](#加減要轉送的容器)
 - [測試](#測試)
@@ -165,23 +164,6 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 3. 暫存補送(選做):Syslog 伺服器停用一分鐘再啟用，停用期間的紀錄啟用後會出現。
    - 每台節點都會因此記一筆「remote server closed connection」(Err)並寄信，屬正常(見 [syslog/README.md](../syslog/README.md#nas-端網頁只做一次))。
 
-## 恢復原狀
-
-在管理電腦執行，不用給 `--syslog-host`。部署時有改 `REMOTE_DIR` 就用同一路徑。
-
-```bash
-bash log-forwarder/deploy.sh remove --nas <SSH 目標> --dry-run
-bash log-forwarder/deploy.sh remove --nas <SSH 目標>
-```
-
-確認後（加 `-y` 略過詢問），`remove` 會依序執行以下步驟。部署目錄不存在時會提示沒有部署，重跑也安全。
-
-1. 有 `compose.yaml` 時，確認它是一般檔案、不是符號連結，且有 `container_name: log-forwarder` 這一行，才執行 `docker compose down`。檢查或停止失敗時保留所有檔案。
-2. 沒有 `compose.yaml` 時會提示未停止容器。目錄內至少要有 `fluent-bit.yaml`、`docker-meta.lua`、`.redeploy-pending` 或符合 `.*.new` 的檔案，否則列出內容後停止，連 `.env` 也會保留。
-3. 先刪除 `.env` 和空的 `state/`，再清除四個部署檔對應的 `.<檔名>.new` 暫存檔、`fluent-bit.yaml`、`docker-meta.lua`、`.redeploy-pending`，最後刪除 `compose.yaml`。中斷後可重跑。部署目錄空了才會刪除，否則列出留下的內容。
-
-要回到舊版，切到舊的 Git 版本，依該版的 `images.lock` 搬回映像檔，再用原本的參數重跑 `deploy.sh`。未納入 Git 的檔案（例如 `state/tail.db`）可從 NAS 快照還原。
-
 ## 移除與還原
 
 轉送容器只讀 docker 的紀錄檔，不改其他容器，也不改 NAS 的 Syslog 設定，移除不影響其他服務。在 NAS 上:
@@ -193,6 +175,7 @@ cd /share/Container/log-forwarder
 
 - 只想暫停：用 `stop` 代替 `down`,之後 `start` 會從 `state/tail.db` 記住的位置接著送。
 - 完全移除：`down` 之後刪除 `/share/Container/log-forwarder`(`state/` 是 docker 以 root 建立的，要用管理員權限刪)。之後重新部署會當成第一次部署，只送部署之後的新紀錄。
+- 換回舊版：用舊版的 repo 重跑 `deploy.sh`,檔案不同就會重建容器。
 - 映像檔不會被刪掉，不需要時用 `docker image rm cr.fluentbit.io/fluent/fluent-bit:<版本>`。
 
 ## 加減要轉送的容器

@@ -22,11 +22,7 @@ case "\$1" in
     image)
         [ "\$*" = "image inspect -f {{.Id}} $LOCK_IMAGE" ] || exit 1
         cat "$WORK/image-id" 2>/dev/null || exit 1 ;;
-    compose)
-        [ ! -e "$WORK/compose-fail" ] || exit 1
-        echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log"
-        [ -f compose.yaml ] || exit 1
-        case "\$4" in down) rm -f "$WORK/running" ;; up) echo true > "$WORK/running" ;; esac ;;
+    compose) [ ! -e "$WORK/compose-fail" ] || exit 1; echo true > "$WORK/running"; echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log" ;;
 esac
 STUB
 cat > "$WORK/bin/fake-ssh" <<STUB
@@ -482,85 +478,5 @@ deploy -y >/dev/null 2>&1 || true
 
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
-
-remove() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$dir" bash ../deploy.sh remove --nas nas "$@"; }
-dir="$WORK/nas/remove"
-mkdir -p "$dir/state"
-for f in compose.yaml fluent-bit.yaml docker-meta.lua .env; do
-    cp "$WORK/nas/fresh/$f" "$dir/$f"
-    touch "$dir/.$f.new"
-done
-touch "$dir/.redeploy-pending"
-: > "$WORK/docker.log"
-ln -s "$dir" "$WORK/nas/link"
-echo keep > "$WORK/nas/file"
-check "remove 拒絕符號連結" 1 "$(dir="$WORK/nas/link" remove -y >/dev/null 2>&1; echo $?)"
-check "remove 拒絕一般檔案" 1 "$(dir="$WORK/nas/file" remove -y >/dev/null 2>&1; echo $?)"
-check "remove 拒絕其他帳號擁有的目錄" 1 "$(SSH="$WORK/bin/dirnotmine-ssh" REMOTE_DIR="$dir" bash ../deploy.sh remove --nas nas -y >/dev/null 2>&1; echo $?)"
-check "remove 保留符號連結和一般檔案" keep "$([ -L "$WORK/nas/link" ] && cat "$WORK/nas/file")"
-rc=0; out="$(remove --dry-run 2>&1)" || rc=$?
-check "remove dry-run 列出要停止的服務" "0 yes" "$rc $(grep -Eq 'down|停止|停掉' <<<"$out" && echo yes || echo no)"
-check "remove 回答 n 時取消" 1 "$(echo n | remove >/dev/null 2>&1; echo $?)"
-check "拒絕、預覽和取消時不動容器和檔案" "0 10" "$(ups) $(ls -A "$dir" | wc -l)"
-
-touch "$WORK/compose-fail"
-check "remove 遇到 down 失敗時停止" 1 "$(remove -y >/dev/null 2>&1; echo $?)"
-check "down 失敗時保留所有檔案和 state" "compose -f compose.yaml down 10" "$(grep '^compose' "$WORK/docker.log") $(ls -A "$dir" | wc -l)"
-rm "$WORK/compose-fail"
-: > "$WORK/docker.log"
-: > "$WORK/compose-env.log"
-check "remove 不需要 --syslog-host" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
-check "remove 用部署目錄執行 down" "compose -f compose.yaml down LOG_FORWARDER_DIR=$dir" "$(grep '^compose' "$WORK/docker.log") $(cat "$WORK/compose-env.log")"
-check "remove 清掉已知檔案、暫存檔和空目錄" no "$([ -e "$dir" ] && echo yes || echo no)"
-rc=0; out="$(remove -y 2>&1)" || rc=$?
-check "重跑 remove 提示沒有部署，不再執行 down" "0 yes 1" "$rc $(grep -Eq '沒有部署|未部署|不存在|尚未部署' <<<"$out" && echo yes || echo no) $(ups)"
-
-dir="$WORK/nas/partial"
-mkdir -p "$dir/state"
-echo keep > "$dir/state/data"
-echo keep > "$dir/extra"
-echo keep > "$dir/.other.new"
-touch "$dir/.env" "$dir/.redeploy-pending" "$dir/.compose.yaml.new"
-: > "$WORK/docker.log"
-rc=0; out="$(remove -y 2>&1)" || rc=$?
-check "沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 .other.new extra state" "$rc $(ups) $(LC_ALL=C ls -A "$dir" | xargs)"
-for f in state extra .other.new; do
-    check "remove 提示保留 $f" yes "$(grep -qF "$f" <<<"$out" && echo yes || echo no)"
-done
-check "remove 保留非空的 state 和不認得的檔案" "keep keep keep" "$(cat "$dir/state/data") $(cat "$dir/extra") $(cat "$dir/.other.new")"
-
-rerun="$WORK/nas/rerun"
-mkdir -p "$rerun/state"
-echo keep > "$rerun/state/data"
-check "移除後只剩 state 時重跑成功" "0 keep" "$(dir="$rerun"; remove -y >/dev/null 2>&1; echo $?) $(cat "$rerun/state/data")"
-rm -rf "$rerun/state"
-check "移除後只剩空目錄時重跑會刪掉" "0 no" "$(dir="$rerun"; remove -y >/dev/null 2>&1; echo $?) $([ -e "$rerun" ] && echo yes || echo no)"
-check "缺少 compose 時說明未停止容器" yes "$(grep -qx '沒有 compose.yaml,未停止容器' <<<"$out" && echo yes || echo no)"
-
-dir="$WORK/nas/guard"
-mkdir "$dir"
-echo keep > "$dir/.env"
-rc=0; out="$(remove -y 2>&1)" || rc=$?
-check "只有 .env 時列出並保留" "1 keep yes" "$rc $(cat "$dir/.env") $(grep -qF .env <<<"$out" && echo yes || echo no)"
-touch "$dir/fluent-bit.yaml"
-ln -s "$WORK/nas/fresh/compose.yaml" "$dir/compose.yaml"
-check "拒絕連到合法 compose 的符號連結" 1 "$(remove -y >/dev/null 2>&1; echo $?)"
-check "保留連結和部署檔" "0 keep 3" "$(ups) $(cat "$dir/.env") $(ls -A "$dir" | wc -l)"
-rm -f "$dir/compose.yaml"
-printf '%s\n' '# container_name: log-forwarder' '    container_name: log-forwarder-old' > "$dir/compose.yaml"
-check "拒絕其他服務的 compose" 1 "$(remove -y >/dev/null 2>&1; echo $?)"
-check "不停止其他服務也不刪檔" "0 keep 3" "$(ups) $(cat "$dir/.env") $(ls -A "$dir" | wc -l)"
-rm -f "$dir/compose.yaml"
-mv "$WORK/bin/getcfg" "$WORK/bin/getcfg.off"
-rm "$dir/.env"
-mkdir "$dir/.env"
-check "刪除 .env 失敗時保留識別檔" 1 "$(remove -y >/dev/null 2>&1; echo $?)"
-rmdir "$dir/.env"
-check "排除問題後可在沒有 Docker 時重跑清完" 0 "$(remove -y >/dev/null 2>&1 && [ ! -e "$dir" ]; echo $?)"
-for f in fluent-bit.yaml docker-meta.lua .redeploy-pending ..env.new; do
-    mkdir -p "$dir"
-    touch "$dir/$f" "$dir/.env"
-    check "只剩 $f 和 .env 仍可清完" 0 "$(remove -y >/dev/null 2>&1 && [ ! -e "$dir" ]; echo $?)"
-done
 
 exit "$FAILED"
