@@ -187,10 +187,29 @@ blocked() {
 @test "remove-account:服務使用 UID、群組或家目錄時不刪" {
     for setting in "User=$(id -u installer)" Group=installer "Group=$(id -g installer)" \
         'ExecStartPre=/bin/sh /home/installer/start' WorkingDirectory=/home/installer EnvironmentFile=-/home/installer/env \
-        ExecStart=+/home/installer/job 'ExecStart=/bin/sh -c "cat </home/installer/in"' 'ExecStart=/bin/sh -c "cat x>/home/installer/out;"'; do
+        ExecStart=+/home/installer/job 'ExecStart=/bin/sh -c "cat </home/installer/in"' 'ExecStart=/bin/sh -c "cat x>/home/installer/out;"' \
+        'ExecStart=/usr/bin/tar -C/home/installer -cf /tmp/a.tar data' WorkingDirectory=/home/./installer WorkingDirectory=/home//installer/job; do
         printf '[Service]\n%s\n' "$setting" > "$unit"
         blocked installer test-dgx.service
     done
+}
+
+@test "remove-account:啟用中的範本服務以帳號名稱當實例時不刪，別的實例不影響" {
+    wants=/etc/systemd/system/test-dgx.target.wants
+    mkdir -p "$wants"
+    ln -s /etc/systemd/system/test-dgx@.service "$wants/test-dgx@installer.service"
+    blocked installer "$wants/test-dgx@installer.service"
+    mv "$wants/test-dgx@installer.service" "$wants/test-dgx@installer2.service"
+    run r --user installer --ldap-user ldapuser
+    rm -rf "$wants"
+    [ "$status" -eq 0 ]
+}
+
+@test "remove-account:上線流程自己的 onboard- 服務不算依賴" {
+    printf '[Service]\nUser=installer\n' > /etc/systemd/system/onboard-test.service
+    run r --user installer --ldap-user ldapuser
+    rm -f /etc/systemd/system/onboard-test.service
+    [ "$status" -eq 0 ]
 }
 
 @test "remove-account:cron.d 和系統 crontab 指定帳號時不刪" {
