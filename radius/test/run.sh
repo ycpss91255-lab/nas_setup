@@ -204,9 +204,10 @@ check "容器紀錄:不在名單的拒絕寫明原因" yes "$(grep -q 'device no
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=8192k.*nr_inodes=2048" && echo yes || echo no')"
 wifi member >/dev/null || true
+wifi quoted-wrong >/dev/null || true
 sleep 2
 docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
-for _ in 1 2 3 4 5 6; do wifi quoted-wrong >/dev/null || true; done
+for _ in 1 2 3 4 5; do wifi quoted-wrong >/dev/null || true; done
 check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: Wi-Fi login failures: account quoted on device 02-00-00-00-00-01 failed 6 times in 10 min (AP ')"
 proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"
