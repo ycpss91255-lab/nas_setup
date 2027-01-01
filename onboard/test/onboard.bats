@@ -2257,6 +2257,17 @@ check_cleanup_session() {
     done
 }
 
+@test "onboard here:查不到上一次服務的狀態時停下，不續跑" {
+    stub systemctl '[ "$1" != list-units ] || exit 1'
+    for s in reboot verify; do
+        ONBOARD_PREVIOUS_WAIT=0 run h --class cluster --from "$s"
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *查不到*服務* ]]
+        [ -z "$(steps)" ]
+    done
+}
+
 @test "onboard here:上一次的服務正要結束時等它結束再做" {
     stub sleep
     stub systemctl 'if [ "$1" = list-units ] && [ "$(grep -c "^systemctl list-units" "$T/log/calls")" -le 2 ]; then echo "onboard-previous.service loaded active running"; fi'
