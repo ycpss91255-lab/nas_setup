@@ -616,8 +616,21 @@ confdir() {
     run pp add --config "$T/conf"
     [ "$status" -ne 0 ]
     rm "$T/bin/nft"; hash -r
+    : > "$T/calls"
     pp add --config "$T/conf"
     ! table || false
+    calls | grep -q 'stop lab-ports-rollback.timer'
+    calls | grep -q 'stop lab-ports-rollback.service'
+}
+
+@test "on 等待確認時又 off,就算寫入磁碟失敗也不能再確認" {
+    pp add --config "$T/conf"; pp confirm; pp off; pp on
+    stub sync 'exit 1'
+    run pp off
+    [ "$status" -ne 0 ]
+    run pp confirm
+    [ "$status" -ne 0 ]
+    [ -e "$PP_ROOT/etc/lab-ports.off" ]
 }
 
 @test "on 等待確認時 show 說明已有限制,confirm 中途失敗會回到關閉" {
