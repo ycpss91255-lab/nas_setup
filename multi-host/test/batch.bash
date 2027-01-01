@@ -7,7 +7,9 @@ lab_setup() {
     cat > "$S/payload" <<'F'
 #!/bin/bash
 echo "$HOST $*" >> "$S/runs"
-case "$*" in *check*) cat "$S/check"; exit 0 ;; esac
+case "$*" in *check*)
+    if [ -e "$S/checkhang" ]; then touch "$S/started.$HOST"; exec sleep 30; fi
+    cat "$S/check"; exit 0 ;; esac
 if [ -e "$S/child" ]; then
     (trap '' TERM; exec bash -c 'sleep 3; touch "$S/child.$HOST"') &
     touch "$S/started.$HOST"
@@ -61,6 +63,7 @@ if [ -e "$S/slow" ] && [[ "$*" == *mktemp* ]]; then
 fi
 if [ -z "$ctl" ]; then echo "$HOST 單台" >> "$S/runs"; exit 0; fi
 [ -S "$ctl" ] || exit 255
+if [ -e "$S/checkhang" ] && [[ "$*" == rm* ]]; then exit 255; fi
 export PATH="$S/remote:$PATH"
 setsid bash -c "$*" <&0 &
 pid=$!
@@ -232,6 +235,7 @@ unknown_after_interrupt() {
     [ "$(grep -c '請登入確認' "$S/out")" -eq 2 ]
     [ "$(compgen -G '/tmp/nas-*' | wc -l)" -eq 2 ]
     pkill -f '^bash /tmp/nas-' || true
+    while pgrep -f '^bash /tmp/nas-' > /dev/null; do sleep .1; done
 }
 
 interrupted_before_start() {
