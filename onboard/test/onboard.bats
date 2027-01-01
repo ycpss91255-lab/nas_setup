@@ -772,7 +772,7 @@ stub_early_systemd_exit() {
             *mktemp*) echo /tmp/onboard.rd ;;
             *"sudo bash"*) [ -z "$HANGUP" ] || kill -HUP "$PPID"; exit 1 ;;
             *"tail -n"*) echo remote-log-line; exit 0 ;;
-            *"systemctl show -p ActiveState --value onboard-t592"*) [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; echo "$UNIT_EXEC"; exit 0 ;;
+            *"systemctl show -p ActiveState --value onboard-t592"*) [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; [ -z "${SLOW_SECOND_LINE:-}" ] || sleep 0.3; echo "$UNIT_EXEC" || exit 141; exit 0 ;;
             *"test -r /var/log/onboard/t592.log"*) exit 0 ;;
             *"cat /var/log/onboard/t592.rc"*) echo 0; exit 0 ;;
         esac
@@ -858,6 +858,15 @@ stub_early_systemd_exit() {
         [ "$status" -eq 129 ]
         calls | grep -qF 'rm -rf /tmp/onboard.rd'
     done
+}
+
+@test "onboard:--one-session 查服務狀態時輸出分兩次送到,仍讀得到第一行的狀態並刪掉腳本目錄" {
+    export HANGUP=1 SLOW_SECOND_LINE=1
+    stub_early_systemd_exit inactive
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -eq 129 ]
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
 }
 
 @test "onboard:非 one-session 執行中終端機被關掉時,直接刪掉腳本目錄,不查服務狀態" {
