@@ -5,16 +5,17 @@ umask 077
 usage() {
     cat <<'TXT'
 用法
-  bash user-ssh-key.sh setup --user NAME --guide FILE [--key PATH | --new PATH] [--yes]
-  bash user-ssh-key.sh remove --user NAME --guide FILE --key PATH [--yes]
+  bash user-ssh-key.sh
+  bash user-ssh-key.sh setup [--user NAME] [--guide FILE] [--key PATH | --new PATH] [--yes]
+  bash user-ssh-key.sh remove [--user NAME] [--guide FILE] --key PATH [--yes]
 
-  setup         安裝公鑰並更新本機 SSH 設定
-  remove        移除遠端公鑰與本機 lab-hosts.conf，保留本機金鑰
-  --user NAME   SSH 登入帳號
-  --guide FILE  NAS 上 lab-info/ssh/<代號>/README.md 的路徑
+  setup         安裝公鑰並更新本機 SSH 設定，不帶參數時預設執行 setup
+  remove        移除說明中各主機的遠端公鑰與本機連線設定，保留本機金鑰
+  --user NAME   SSH 登入帳號，省略時會詢問
+  --guide FILE  連線說明路徑，預設讀取腳本同目錄的 README.md
   --key PATH    既有私鑰路徑，只傳送 PATH.pub
   --new PATH    建立新的 ed25519 金鑰
-  --yes         略過確認，須指定 --key 或 --new
+  --yes         略過確認，須指定 --user 和金鑰路徑
 
 setup 未指定金鑰時可從清單選擇或建立新的金鑰。有主機失敗時結束碼為 3。
 TXT
@@ -23,7 +24,8 @@ TXT
 
 die() { echo "錯誤:$*" >&2; exit 1; }
 
-ACTION="${1:-}"
+if [ "$#" -eq 0 ]; then set -- setup; fi
+ACTION="$1"
 NAME=""; GUIDE=""; MODE=""; KEY=""; YES=0
 CONFIG="$HOME/.ssh/config"
 LAB="$HOME/.ssh/config.d/lab-hosts.conf"
@@ -46,8 +48,13 @@ parse() {
             *) die "不認得的參數:$1" ;;
         esac
     done
+    GUIDE="${GUIDE:-$(dirname "$0")/README.md}"
+    [ -f "$GUIDE" ] || die "找不到連線說明 $GUIDE，請從 NAS 下載整個資料夾"
+    if [ -z "$NAME" ]; then
+        [ "$YES" = 0 ] || die "--yes 需要 --user"
+        read -r -p "SSH 登入帳號: " NAME
+    fi
     [[ "$NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || die "請指定有效的 --user"
-    [ -f "$GUIDE" ] || die "請指定可讀取的 --guide 檔案"
     [ "$ACTION" != remove ] || [ "$MODE" = --key ] || die "remove 需要 --key"
     [ "$YES" = 0 ] || [ -n "$MODE" ] || die "--yes 需要 --key 或 --new"
 }
@@ -127,13 +134,32 @@ prepare_key() {
 
 write_config() {
     local short host tmp include='Include config.d/*.conf'
-    mkdir -p "$HOME/.ssh/config.d"
-    chmod 700 "$HOME/.ssh" "$HOME/.ssh/config.d"
-    while read -r short host; do
-        printf 'Host %s %s\n    HostName %s\n    User %s\n    IdentityFile %s\n    IdentitiesOnly yes\n\n' \
-            "$short" "$host" "$host" "$NAME" "$IDENTITY"
-    done <<< "$HOSTS" > "$LAB"
-    chmod 600 "$LAB"
+    if [ "$ACTION" = setup ]; then
+        mkdir -p "$HOME/.ssh/config.d"
+        chmod 700 "$HOME/.ssh" "$HOME/.ssh/config.d"
+    elif [ ! -f "$LAB" ]; then
+        return 0
+    fi
+    tmp="$(mktemp "$LAB.XXXXXX")"
+    if [ -f "$LAB" ]; then
+        awk '
+            NR == FNR { replace[tolower($2)] = 1; next }
+            $1 == "Host" { keep = !(tolower($3) in replace) }
+            keep
+        ' - "$LAB" <<< "$HOSTS" > "$tmp"
+    fi
+    if [ "$ACTION" = setup ]; then
+        while read -r short host; do
+            printf 'Host %s %s\n    HostName %s\n    User %s\n    IdentityFile %s\n    IdentitiesOnly yes\n\n' \
+                "$short" "$host" "$host" "$NAME" "$IDENTITY"
+        done <<< "$HOSTS" >> "$tmp"
+    elif [ ! -s "$tmp" ]; then
+        rm -f "$tmp" "$LAB"
+        return 0
+    fi
+    chmod 600 "$tmp"
+    mv "$tmp" "$LAB"
+    [ "$ACTION" = setup ] || return 0
     touch "$CONFIG"
     chmod 600 "$CONFIG"
     if [ "$(head -n 1 "$CONFIG")" != "$include" ]; then
@@ -203,9 +229,5 @@ while read -r _ host; do
         status=3
     fi
 done <<< "$HOSTS"
-if [ "$ACTION" = setup ]; then
-    write_config
-else
-    rm -f "$LAB"
-fi
+write_config
 exit "$status"

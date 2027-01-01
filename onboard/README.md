@@ -305,9 +305,15 @@ sudo visudo -c
 
 ## 使用者設定 SSH key
 
-在自己的 Linux 或 macOS 電腦上，從專案根目錄執行 `onboard/user-ssh-key.sh`。把範例中的 `user-a` 換成你的登入帳號，`--guide` 指向 NAS 上的 `lab-info/ssh/<代號>/README.md`。腳本會依表格的「完整名稱」欄逐台安裝公鑰，並讓你用第一欄的短名稱連線。
+從 NAS 下載整個 `lab-info/ssh/<代號>/` 資料夾，在自己的 Linux 或 macOS 電腦上進入該資料夾執行一行指令。
 
-已有金鑰時，`--key` 填私鑰路徑，腳本只會傳送對應的 `.pub` 公鑰。
+```bash
+bash user-ssh-key.sh
+```
+
+不帶參數時會執行 `setup`。指定其他參數時須寫明 `setup` 或 `remove`。兩者省略 `--guide` 時都會讀取腳本旁的 `README.md`，省略 `--user` 時會詢問登入帳號。腳本會依表格的「完整名稱」欄逐台安裝公鑰，並讓你用第一欄的短名稱連線。
+
+以下範例從專案根目錄執行，請把 `user-a` 換成你的登入帳號，`--guide` 指向下載的 `README.md`。已有金鑰時，`--key` 填私鑰路徑，腳本只會傳送對應的 `.pub` 公鑰。
 
 ```bash
 bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
@@ -319,9 +325,9 @@ bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/REA
 bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --new ~/.ssh/key-a
 ```
 
-省略 `--key` 和 `--new` 可用編號選擇金鑰或建立新的。加上 `--yes` 可略過操作確認，這時必須指定金鑰路徑，SSH 仍可能詢問登入密碼。
+省略 `--key` 和 `--new` 可用編號選擇金鑰或建立新的。加上 `--yes` 可略過操作確認，這時必須指定 `--user` 和金鑰路徑，SSH 仍可能詢問登入密碼。
 
-重跑 `setup` 會跳過已能用金鑰登入的主機，不會重複加入相同的公鑰。每次都會重寫 `~/.ssh/config.d/lab-hosts.conf`，並確保 `~/.ssh/config` 第一行載入 `config.d/*.conf`。若有主機失敗，腳本會繼續處理其他主機，最後以結束碼 3 結束。排除問題後可重跑原指令。
+重跑 `setup` 會跳過已能用金鑰登入的主機，不會重複加入相同的公鑰。腳本會依完整名稱（不分大小寫）更新 `~/.ssh/config.d/lab-hosts.conf` 中這份說明列出的主機，保留其他主機的設定，並確保 `~/.ssh/config` 第一行載入 `config.d/*.conf`。若有主機失敗，腳本會繼續處理其他主機，最後以結束碼 3 結束。排除問題後可重跑原指令。
 
 要移除公鑰，請使用相同的主機清單和金鑰路徑。
 
@@ -329,7 +335,7 @@ bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/REA
 bash onboard/user-ssh-key.sh remove --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
 ```
 
-`remove` 只刪除遠端 `authorized_keys` 中與公鑰完全相同的行。即使部分主機失敗，也會刪除本機的 `lab-hosts.conf`，保留 `Include` 行和本機金鑰。
+`remove` 只刪除遠端 `authorized_keys` 中與公鑰完全相同的行。即使部分主機失敗，也會從本機的 `lab-hosts.conf` 移除這份說明列出的主機，沒有主機區塊剩下時才刪除檔案。`Include` 行和本機金鑰會保留。
 
 ## 參考
 
@@ -685,13 +691,13 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet <實驗室網段
 bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > access.tsv
 ```
 
-每個代號會重建 `out/<代號>/README.md`。將 `convert-guide` 換成自己的轉檔指令。標準輸入的 tar 只包含對照檔中各代號的 `<代號>/README.md`，標準輸出須回傳含對應 `<代號>/README.pdf` 的 tar。省略 `--pdf-cmd` 時只產生 Markdown，並移除該代號舊的 `README.pdf`。其他檔案會保留。
+每個代號會重建 `out/<代號>/README.md`，並將 `ssh-guide.sh` 旁的 `user-ssh-key.sh` 複製到同一個輸出資料夾。將 `convert-guide` 換成自己的轉檔指令。標準輸入的 tar 只包含對照檔中各代號的 `<代號>/README.md`，標準輸出須回傳含對應 `<代號>/README.pdf` 的 tar。省略 `--pdf-cmd` 時只產生 Markdown 和腳本，並移除該代號舊的 `README.pdf`。其他檔案會保留。
 
 ```bash
 bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --out out --pdf-cmd convert-guide
 ```
 
-發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md` 和 `README.pdf`。更新時先關閉該代號子資料夾的群組存取權，兩份檔案的 ACL 都設定成功後才重新開放。
+發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md`、`README.pdf` 和 `user-ssh-key.sh`。更新時先關閉該代號子資料夾的群組存取權，三份檔案的 ACL 都設定成功後才重新開放。
 
 發布和預覽都須用 `--gid-host` 指定與 NAS 使用相同 GID 的 SSSD 主機。工作站會透過 SSH 一次查詢所有群組，缺少群組或 GID 非純數字時會在連線 NAS 前停止。先用 `--dry-run` 預覽查詢指令與使用 `<gid:代號>` 佔位的 NAS 指令，確認後移除 `--dry-run` 才會連線。
 
