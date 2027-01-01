@@ -27,12 +27,15 @@
   - [升級 Docker](#升級-docker-engine)
   - [升級 Ubuntu 版本](#升級-ubuntu-版本)
   - [管理帳號的維護](#管理帳號的維護)
+  - [舊的本機帳號與孤兒設定](#舊的本機帳號與孤兒設定)
   - [多台主機一致性稽核](#多台主機一致性稽核)
+  - [依 CSV 對齊登入與 sudo 權限](#依-csv-對齊登入與-sudo-權限)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
   - [一次更新兩份使用說明](#一次更新兩份使用說明)
   - [測試](#測試)
 - [主機降噪](#主機降噪)
 - [記錄被拒絕的 SSH 公鑰](#記錄被拒絕的-ssh-公鑰)
+- [Docker 空間清理](#docker-空間清理)
 
 ## 一個指令上線
 
@@ -326,6 +329,7 @@ bash monitor/zabbix/add-node.sh remove --host box-01
 - 主機名稱、管理帳號(含 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 不會擋到它;比對和 sshd 一樣分大小寫,`帳號@位址` 會比對網段內的位址)、tailscale 已移除
 - 校時來源只有 NAS(timesyncd 會檢查實際生效的來源、備用來源、DHCP 給的來源)
 - `apthold` 確認 APT 和 snap 已[停止自動更新](#停止自動更新)，可用 `--skip apthold` 跳過
+- `dockergc` 確認 [Docker 空間清理](#docker-空間清理)已啟用，可用 `--skip dockergc` 跳過
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker:rootful socket 沒有 LDAP 群組的 ACL;rootless 用 `install-rootless-docker.sh check` 檢查(有 `LDAP_CHECK_USER` 時也確認該帳號碰不到 rootful socket、自己的 daemon 有回應),`--rootless no` 的類別確認沒有 rootless 設定
@@ -356,7 +360,7 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 `dgx` 類別也一樣：用 `--login dgx` 上線時，廠商本機帳號 `dgx` 會在 `cleanup` 連同家目錄刪掉。下面是手動處理的做法（`--skip cleanup` 或要保留資料時）。
 
-先確認管理帳號能用金鑰登入和 sudo、LDAP 帳號能登入，再取得本人同意。備份帳號檔及家目錄。同名同一人走[併入 LDAP](../ldap/README.md#併入-ldap--merge-to-ldap)，不同名依 [LDAP 搬移流程](../ldap/WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)搬移並比對檔案數與雜湊。尚不能刪除的帳號先停用。
+先確認管理帳號能用金鑰登入和 sudo、LDAP 帳號能登入，再取得本人同意。備份帳號檔及家目錄。同名同一人走[併入 LDAP](../ldap/README.md#併入-ldap--merge-to-ldap)，不同名用 [migrate-local-account.sh](#舊的本機帳號與孤兒設定) 搬移、比對並鎖定舊帳號。尚不能刪除的帳號先停用。
 
 只有確認安裝帳號已無資料要保留，才在目標主機連同家目錄刪除。
 
@@ -370,10 +374,11 @@ sudo userdel -r <安裝帳號>
 sudo bash onboard/host-audit.sh here
 ```
 
-檢查 sudoers、`/etc/subuid`、`/etc/subgid` 是否殘留舊帳號，手動清理 sudoers 後檢查語法。
+檢查 sudoers、`/etc/subuid`、`/etc/subgid` 是否殘留舊帳號，有殘留再清理。
 
 ```bash
-sudo visudo -c
+sudo bash onboard/cleanup-orphans.sh check
+sudo bash onboard/cleanup-orphans.sh here
 ```
 
 回到管理端，將上線指令加上 `--from verify`，確認零 NG，再做[一致性稽核](#多台主機一致性稽核)。
@@ -438,6 +443,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
+| `dockergc` | 限制系統 Docker 的[建置快取與清理舊映像](#docker-空間清理)，不重啟 Docker | [`docker-gc.sh`](docker-gc.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `servermode` | 只有 `CLASS_<類別>_SERVER=yes` 的類別移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |
@@ -874,6 +880,44 @@ bash onboard/lab-admin-passwd.sh --user <管理帳號> --hosts-file ./hosts.txt
 
 服務用的唯讀綁定帳號(RADIUS、監控、sssd 使用)另外管理,不在這份清單裡。
 
+### 舊的本機帳號與孤兒設定
+
+機器在裝 LDAP 之前已經有人用本機帳號時,照 [LDAP 搬移流程](../ldap/WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)處理。名稱和 LDAP 帳號不同的本機帳號(1-C 第 2~4 步)用 [`migrate-local-account.sh`](migrate-local-account.sh);刪掉帳號後留下的設定用 [`cleanup-orphans.sh`](cleanup-orphans.sh)。
+
+```bash
+sudo bash onboard/migrate-local-account.sh check --local old-admin --ldap alice
+sudo bash onboard/migrate-local-account.sh here  --local old-admin --ldap alice [--dry-run]
+sudo bash onboard/migrate-local-account.sh here  --local old-admin --ldap alice --delete
+sudo bash onboard/cleanup-orphans.sh check
+sudo bash onboard/cleanup-orphans.sh here [--dry-run]
+```
+
+`migrate-local-account.sh`:
+
+- 先檢查,有下列任何一項就停下,什麼都不改:舊帳號 uid < 1000(系統帳號)、LDAP 帳號查不到、舊帳號有執行中的程序、crontab、linger、`~/.config/systemd/user` 底下有 unit、目的地 `~<LDAP 帳號>/from-<舊帳號>/` 已存在、舊家目錄不在 `/home/<帳號>` 這一層、和其他帳號共用、本身是掛載點或底下有掛載點、和目的地不在同一個檔案系統(`mv` 會變成複製再刪除,中途失敗兩邊各剩一半;這種情況請手動複製)。程序、排程、linger、使用者服務要先和本人確認處理,搬走後它們會壞掉而且沒有錯誤訊息。
+- 動手前把 `passwd`、`shadow`、`group`、`gshadow`、`subuid`、`subgid` 備份到 `/root/backup-<日期>/`(同一天第一次的版本叫原檔名,每次另外留 `*.before-<舊帳號>`)。
+- LDAP 帳號在這台還沒有家目錄就先建立(0750,內容來自 `/etc/skel`)。
+- 整個家目錄(含點檔)用 `mv` 搬過去,搬前搬後各做一份清單:每個檔案的 sha256、每個 symlink 的目標、檔案數、目錄數、symlink 數、位元組。清單放在備份目錄。
+- 兩份清單不一致就停下,**不刪帳號**,資料留在目的地,用清單比對哪裡不同後手動處理。
+- 一致才 `chown -R -h` 成 LDAP 帳號,並鎖定本機帳號(鎖密碼、帳號設為到期、shell 改 `/usr/sbin/nologin`;到期讓 PAM 拒絕 key 登入與連接埠轉送),在 LDAP 帳號家目錄留 `HANDOVER-from-<舊帳號>.md`。**預設不刪帳號**:刪除舊帳號要 owner 明確同意。
+- 刪除要另外加 `--delete`:腳本先顯示帳號(`/etc/passwd` 那行、群組)和搬移結果(資料位置、搬移前後的清單摘要),要在終端機上親自輸入舊帳號名稱(不接受管線或檔案輸入)才 `userdel`(不加 `-r`)、刪同名群組、刪 `subuid`/`subgid` 的行(以 uid 數字寫的行,只在這個數字沒有其他帳號用時才刪)。輸入不對或沒有輸入就只鎖定,結束碼非零。可以先只鎖定,取得同意後再用 `--delete` 重跑;這時 LDAP 帳號如果已經改過 `from-<舊帳號>/`,會先列出和搬移時清單的差異(這時不再 `chown`,保留後來新增檔案的擁有者),再問確認。
+- 家目錄以外屬於舊帳號的檔案、容器不處理,照 1-C 第 2 步先查。
+- `--ldap` 只用 sss 查(`getent -s sss`),`/etc/passwd` 有同名帳號或 uid 小於 1000 時停下。舊家目錄的擁有者不是舊帳號、LDAP 帳號的家目錄不在 `/home/<帳號>` 或是 symlink 時也停下。
+- 交接說明的位置已經有檔案或 symlink 時,只有內容開頭和備份目錄裡這支腳本寫的版本相同才附加刪除紀錄,其他情況不寫也不附加,內容留在備份目錄。
+- 確認只檢查 stdin 是終端機,擋得住管線和檔案輸入,擋不住刻意用偽終端機自動輸入。
+- 中途失敗時重跑會接著做:家目錄已經搬走、帳號還在(或只鎖定)時,先確認目的地和上次的清單一致才繼續;帳號已經刪了時,加 `--delete` 才補做剩下的群組、subuid/subgid、交接說明(沒有加只提示)。
+- 做完再跑一次會顯示已經處理過。
+
+`cleanup-orphans.sh`:
+
+- `/etc/sudoers` 和 `/etc/sudoers.d/*` 裡第一個欄位是不存在的帳號或 `%群組` 的規則行(例如 `admin` 群組不存在時,Ubuntu 預設的 `%admin`)。名稱照 sudoers 的規則解析反斜線跳脫和雙引號(例如含空白的群組名)。多個名稱的清單只拿掉不存在的名稱,全部不存在才刪整行。無法解析的行、含 `!` 的清單、`Defaults`、別名、`#include` 不動;註解不算續行。
+- 改完跑 `visudo -c`,失敗就印出它的訊息並全部還原。sudoers.d 檔只剩註解時整檔移到備份目錄(`#include`、`#includedir` 不算註解)。檔案先寫到同一個目錄的暫存檔再換上,寫入失敗時原檔不變。symlink 的檔案不檢查也不動,另外列出。
+- `/etc/subuid`、`/etc/subgid` 裡不存在帳號的行。
+- 檔名含 `.` 或結尾是 `~` 的 sudoers.d 檔 sudo 不會載入,分開列出,不動、不影響結束碼。
+- 原檔備份在 `/root/backup-<日期>/`(同一天已經有的話加上時間)。這兩支腳本的備份都不是 `*.bak-<日期>`:sudoers.d 裡的備份檔會被當成「不會載入的檔案」。
+- 這台用 sss 查帳號時,要 sssd 在跑而且 `sssctl domain-status -o` 每個網域都是 Online 才刪;不能確認(sssd 沒在跑、網域離線、沒有 `sssctl`)就只列出、不刪,結束碼非零。LDAP 離線時帳號、群組查不到,會被誤判成孤兒。
+- `check` 有發現時結束碼非零。
+
 ### 多台主機一致性稽核
 
 [`fleet.sh`](fleet.sh) 從管理用電腦一次檢查多台已上線的機器，比對它們是不是設定一致。只讀，不修改目標，也不在目標留下檔案(不會像 `verify.sh` 送 syslog 測試訊息)。
@@ -908,6 +952,100 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet <實驗室網段
 - 目前的限制:
   - 不讀類別的 `CLASS_<類別>_SKIP`、`SHARED=none`、`GPU`:跳過 monitor 的類別也會列出 9100 沒有在聽;GPU exporter 的埠只列在總表，不判斷
   - systemd-timesyncd 用 `timedatectl show-timesync` 的 `ServerName`,還沒連上伺服器時是空的(列為沒有校時來源),也看不到備用來源;要細查用 `verify.sh` 或 `time-sync.sh check`
+
+### 依 CSV 對齊登入與 sudo 權限
+
+`access-sync.sh` 以一份主機權限表(Notion 資料庫匯出的 CSV)為準，比對每台「誰可以登入、誰可以 sudo」,有偏差時改成和表一樣。表裡寫的是角色，角色對應到哪些 LDAP 群組寫在另一個對照檔。實際的表和對照檔含主機名稱與群組名稱，放私有 repo,不放這裡。
+
+```bash
+bash onboard/access-sync.sh desired --csv hosts.csv --roles roles.conf
+bash onboard/access-sync.sh check   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw
+bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a --dry-run
+bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a
+bash onboard/access-sync.sh import  --csv ~/Downloads/匯出.csv --roles roles.conf --into hosts.csv
+```
+
+- `desired`:不連線，印出表換算後每台的登入群組、sudo 群組、保留的本機帳號
+- `check`:逐台用 ssh 登入，以 sudo 執行唯讀的收集腳本，印出偏差。結束碼 `0` 沒有偏差、`2` 有偏差、`3` 有主機連不上或收集失敗
+  - 腳本從 stdin 送過去，不在主機留檔;sudo 紀錄只有一行短命令
+  - 有密碼檔時 stdin 第一行是密碼(`sudo -S -k`,不用快取的認證),接著一行分隔記號，再來才是腳本;sudo 沒有讀走密碼(例如 NOPASSWD)時分隔記號對不上，目標不執行任何東西
+  - ssh 用 `StrictHostKeyChecking=yes`,不接受沒見過的主機金鑰
+- `apply`:一定要用 `--hosts` 指定主機。只改兩個地方，作法和 onboard 的 ldap 步驟相同:
+  - sssd.conf 的 `simple_allow_groups`(只改這一行;沒有這一行時補在 `access_provider` 後面;檔案原本的擁有者、群組、權限不變),之後重新啟動 sssd
+  - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`,同目錄暫存檔再 `mv` 換上);表裡沒有 sudo 角色時移除這個檔
+- `apply` 的安全措施:
+  - 每次修改都備份到 `/var/lib/onboard-access/<時間>-<pid>/`,同時產生 `restore.sh`;同一台主機同時只能有一個 apply(`flock`)
+  - 修改前用 `systemd-run` 排定逾時自動還原(預設 300 秒,`--rollback-after` 調整,0 = 不排定);驗證通過才取消。管理用電腦斷線或 sudo 被改壞時，主機自己會還原
+  - `sssctl config-check`:修改前後都跑，只擋修改後新增的問題(onboard 寫的 `config_file_version` 在新版 sssd 本來就有警告);沒有產生驗證結果時不修改
+  - 修改途中任何一步失敗，目標上的腳本立刻執行 `restore.sh`,回報「已還原」「沒有被修改」「還原也失敗」或「狀態不明」
+  - 重新啟動 sssd 後確認 sssd 在執行、表裡每個群組都查得到(`getent group`)
+  - 用一條保留的連線修改，改完另開新連線確認登入帳號仍可登入與 sudo,再收集一次確認和表一致;失敗就用保留的連線還原，保留的連線也不能用時由逾時自動還原處理
+  - 每次修改與還原用 `logger`(tag `onboard-access`)記錄，經 syslog 送到 NAS
+  - 重跑時沒有偏差就不修改、不備份、不重新啟動
+  - 結束碼 `0` 完成、`2` 還有要手動處理的偏差、`3` 有主機連不上、`1` 修改失敗(看訊息是已還原或狀態不明)
+- 連線選項:`--login`、`--identity`、`--ssh-opt`(不能改 Control*、RequestTTY、BatchMode)、`--sudo-pw-file`(600 或 400 的檔案;沒給就用 `sudo -n`)
+- 管理用電腦需要 Linux、bash 4 以上、GNU coreutils、python3
+
+#### 只列出、不自動修正的偏差
+
+以下由 onboard 其他步驟或人工決定，`apply` 不動，只列為「要手動處理」:
+
+- 沒有 sssd 設定、sssd 有不只一個 `[domain/...]`、`/etc/sssd/conf.d/*.conf` 有登入相關設定或另外的 `[domain/...]`
+- sssd 的 `access_provider` 不是 `simple`、有 `simple_allow_users` / `simple_deny_*`、同一個 domain 寫了不只一次 `access_provider` 或 `simple_*`(sssd 以最後一行為準，工具也照這個讀);有重複或 conf.d 覆寫時，登入群組和表不同也不自動修改
+- `90-ldap-groups` 以外的 sudoers 規則(`/etc/sudoers` 內建的 `root`、`%sudo`、`%admin` 除外;檔名有 `.` 或結尾 `~` 的檔案 sudo 不會讀，不算;`#1001`、`%#1001` 這類數字 UID/GID 規則、跨行規則都算;註解行尾的 `\` 不會接到下一行)、`/etc/sudoers.d` 以外的 include、任何 `NOPASSWD` 或 `Defaults ... !authenticate`(在 `90-ldap-groups` 裡的由 `apply` 重寫清掉);`/etc/sudoers` 沒有 `@includedir /etc/sudoers.d`
+- 本機 `sudo`/`admin`/`wheel`/`docker`/`lxd` 群組的成員(含主要群組是這些群組的帳號)不是管理帳號也沒標保留;LDAP 有和這些群組同名的群組
+- 可登入的本機帳號(uid ≥ 1000,shell 不是 nologin/false)不是管理帳號也沒標保留;`apply` 不刪帳號
+- 表裡標了保留，主機上卻沒有這個帳號或不能登入
+- sshd 對一般帳號、從管理用電腦的位址實際生效(`sshd -T -C`,每個項目各一行也會合併)的 `AllowGroups`、`AllowUsers`、`DenyGroups`、`DenyUsers`(`root` 除外)擋掉或多放了表裡的群組;讀不到 sshd 有效設定也列出
+- sshd 設定裡只套用在部分帳號或群組的 `Match` 區塊(關鍵字不分大小寫;只有 `Match User <管理帳號>` 本身除外，沒在角色對照檔宣告的都算):工具用一個不存在的探測帳號評估，看不到這些區塊的效果;`AllowGroups`/`DenyGroups` 有 `*`、`?` 萬用字元
+
+#### 限制
+
+- 不檢查 PAM:account 堆疊裡 `pam_sss` 前面的 `sufficient` / `pam_permit`、`pam_access` 都可能改變誰能登入，要另外確認
+- sshd 的有效設定只代表「從管理用電腦的位址」連線時的結果，其他位址才會套用的 `Match Address` 看不到
+- `apply` 的驗證用登入帳號(本機管理帳號)另開連線，只保證管理帳號沒被鎖在外面;它不經過 sssd 與 `90-ldap-groups`。「允許的角色能登入、其他角色被拒」要另外用實際帳號測
+- 逾時自動還原只在修改真的開始前才排定;`restore.sh` 和 apply 共用同一把鎖，先比對檔案是不是這次 apply 寫的，之後又被改過、或這次刪掉的檔案又被建立，就不還原;還有沒結束的逾時自動還原時，不開始新的 apply;確認(commit)也拿同一把鎖並留下標記，確認後才觸發的逾時還原不會改回，逾時還原已經執行過就不會回報確認
+- `sssd.conf` 是符號連結時不修改(`check` 就列為手動)
+- 目標沒有 `sssctl` 時無法驗證 sssd 設定，要改登入群組的 `apply` 會失敗並還原
+- 只掃 `sshd_config` 與 `sshd_config.d/*.conf` 的 `Match`,另外 `Include` 的路徑看不到
+- `SSHD_MATCH` 宣告要和主機上的寫法一致：只有開頭的 `Match`、空白多寡與行尾空白不影響，條件關鍵字(`User`、`Group`、`Address`)大小寫不同會被列為未宣告
+- sudoers 行尾註解(規則後面的 `#`)裡的 `\` 仍會被當成接續下一行
+- apply 寫入後、還沒確認前，若有別的程式重建被刪除或改過的檔案，逾時自動還原可能覆蓋它
+
+#### CSV 欄位(Notion 資料庫屬性)
+
+| 欄位 | Notion 屬性類型 | 必要 | 說明 |
+|---|---|---|---|
+| `主機` | 標題(Title) | 是 | 主機名稱(可以是 FQDN),也是 ssh 連線名稱。沒有 `主機` 欄時用 `名稱`(Notion 資料庫的標題欄);兩個都有時用 `主機` |
+| `允許登入` | 多選(Multi-select) | 是 | 可登入的角色，不能空白 |
+| `sudo` | 多選(Multi-select) | 是(可空白) | 可 sudo 的角色，必須也在 `允許登入` 裡 |
+| `保留本機帳號` | 文字或多選 | 否 | 要保留的本機帳號(例如廠商帳號),逗號分隔 |
+| `納管` | 核取方塊(Checkbox) | 否 | `No` 的主機略過(例如還沒上線);有這欄時每列都要是 Yes 或 No |
+| `備註` 等其他欄位 | 任意 | 否 | 不讀;但欄位名稱像密碼(`Password`、`密碼`、`passwd`、`secret`、`token` 等)時整份拒絕 |
+
+解析方式(以 Python `csv` 讀，不依賴欄位順序):
+
+- 檔頭可以有 UTF-8 BOM,換行可以是 CRLF;儲存格前後的空白(含不換行空白、全形空白)會去掉，中間連續空白當成一個
+- 多選的值是同一格內以逗號分隔(`管理者, 一般使用者`),所以角色名稱不能含逗號
+- 核取方塊接受 `Yes`/`No`(也接受 `true`/`false`、`1`/`0`)
+- 欄位名稱比對不分大小寫;引號內的逗號與換行(例如備註)照 CSV 規則處理
+- 整列空白的列略過;Notion 匯出的格式細節沒有對照官方文件確認，以上是寬鬆處理
+
+以下情況直接報錯，不連任何主機:有密碼類欄位(整個資料庫匯出會帶到帳密，只能匯出權限用的檢視)、缺少必要欄位、檔頭欄位重複、資料列欄位數和檔頭不同、引號沒有成對、主機重複、`允許登入` 空白(sssd simple 規則清單空白等於所有人都能登入)、不認得的角色、sudo 角色不在 `允許登入`、角色對應到 Wi-Fi 群組或所有帳號都有的群組。
+
+#### 從 Notion 匯出後更新表(import)
+
+`import` 先檢查匯出檔，通過才覆蓋 `--into` 的表(不連任何主機):
+
+- 和 `desired` 相同的檢查都要通過，包含拒絕密碼類欄位
+- `--into` 原本納管的主機，新檔裡要有而且仍是納管;少了就報錯、不覆蓋。確定要拿掉(例如退役)就用 `--allow-removed 主機[,主機]`。Notion 檢視若只列納管的主機，取消勾選 `納管` 的主機也會從匯出檔消失，同樣要用 `--allow-removed`
+- 覆蓋是整份換掉(內容和匯出檔相同),之後用 `git diff` 看過再 commit
+
+#### 角色對照檔
+
+格式見 [`access-roles.conf.example`](access-roles.conf.example):每行 `角色=LDAP 群組[,LDAP 群組]`,一個角色可以對應多個群組(例如群組改名的過渡期新舊並列)。角色名稱不能有逗號，同一個角色或設定不能寫兩次。`ADMIN_USER`(必要)、`WIFI_GROUP`、`EVERYONE_GROUP`(可以逗號分隔多個)是保留名稱，分別是每台共用的本機管理帳號(不算偏差)、Wi-Fi 專用群組與所有帳號都有的群組(不能放進登入或 sudo)。
+
+刻意的 sshd `Match` 區塊(例如跳板主機讓某些群組只能轉送、不能開 shell)用 `SSHD_MATCH:<主機>=<Match 那一行>` 宣告，一台可以寫多行。`check` 把宣告過的區塊列為「已知」,不算偏差;宣告了但主機上找不到，算偏差。比對的是 `Match` 那一行本身(連續空白當成一個),區塊內容不比對。主機要在 CSV 裡。
 
 ### 分組製作 SSH 連線說明
 
@@ -1005,3 +1143,43 @@ sudo bash onboard/sshd-log.sh remove
 ```
 
 每次 SSH 連線會在 journal 多出數行連線、驗證與工作階段紀錄，增加量取決於連線次數、嘗試的金鑰數和開啟的工作階段數。若有 rsyslog，腳本會先安裝過濾規則並在規則變更時重啟 rsyslog。例行的 info 和 debug 訊息經過濾後不寫入本機日誌檔，也不送往 NAS。登入成功、失敗與斷線紀錄仍保留，每次被拒絕的公鑰嘗試也會增加紀錄。沒有 rsyslog 時只調整 sshd。
+
+## Docker 空間清理
+
+`docker-gc.sh` 每 6 小時清理一次系統 Docker。使用者的 rootless Docker 不清，由使用者自己管理。
+
+- **會刪**
+  - 超過上限的建置快取，先刪最久沒用的。
+  - 沒有名稱、沒有容器使用、建立超過 7 天的映像。
+- **不刪**：有名稱的映像、volume、容器（含停止的）。
+- **上限依磁碟大小計算**
+
+| 項目 | 算法 |
+| --- | --- |
+| 建置快取上限 | 磁碟的 10%，最少 5 GB、最多 50 GB |
+| 磁碟最低可用空間 | 磁碟的 20%，最多 100 GB |
+| 空間不足時仍保留的快取 | 約 2 GB |
+
+```bash
+sudo bash onboard/docker-gc.sh here
+sudo bash onboard/docker-gc.sh check
+sudo bash onboard/docker-gc.sh run
+sudo bash onboard/docker-gc.sh remove
+```
+
+多台一起執行，用管理用電腦上的多台執行模組。`here` 不重啟 Docker，不用加 `--disruptive`。
+
+```bash
+bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/docker-gc.sh here
+bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/docker-gc.sh check
+```
+
+`here` 也把上限寫進系統 Docker 的 `/etc/docker/daemon.json`，只改 `builder.gc`，保留其他內容。寫入前先驗證，最後再檢查一次，不通過就還原這個檔，修好後重跑 `here`，或執行 `remove` 清掉已裝的計時器；成功後不留備份檔。`remove` 只移除和本腳本寫入值相同的上限，別人寫的、改過的或無法確認時保留。腳本不重啟 Docker，因為重啟會停掉執行中的容器，所以這份設定要等下次 Docker 啟動才生效。定期清理不用等重啟。
+
+**限制**
+
+- 「建立超過 7 天」看映像裡記錄的建立時間。重建時全部用到快取，或建置時固定了時間，今天做出來的也可能算舊的。要留的映像請加名稱。
+- 刪除前會再確認一次沒有名稱。若剛好在刪除的同一瞬間才加上名稱，仍可能被刪。
+- 用 `docker-container` 這類 builder 建置時，快取放在 volume 裡，不會清。
+
+清理紀錄用 `journalctl -u lab-docker-gc` 看。
