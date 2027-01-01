@@ -2287,6 +2287,16 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     [ "$status" -eq 0 ]
 }
 
+@test "onboard here:續跑時跳過 reboot,還沒確認也不往下做" {
+    ports_conf; mkdir -p /run/lab-ports
+    run h --class cluster --from reboot --skip reboot
+    rm -rf /run/lab-ports
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"lab-ports confirm"* ]]
+    [ ! -s "$T/log/steps" ]
+}
+
 @test "onboard here:從 reboot 續跑時還沒確認就不重開機" {
     ports_conf; mkdir -p /run/lab-ports
     run h --class cluster --from reboot
@@ -2330,6 +2340,26 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
         [ "$(sort "$T/portlist" | tr '\n' ' ')" = "default.conf node-01.conf " ]
         rm "$R/$d/"*.conf
     done
+}
+
+@test "onboard:設了 PORT_POLICY 但跳過時,也不會把設定傳出去" {
+    ports_conf; ports_ssh
+    mkdir -p "$R/onboard/real[1]" "$R/onboard/real1"
+    cp "$T/ports/"*.conf "$R/onboard/real[1]/"
+    touch "$R/onboard/real1/other.conf" "$R/onboard/apt-wait.conf"
+    ln -s 'real[1]' "$R/onboard/ports"
+    sed -i "s|^PORT_POLICY=.*|PORT_POLICY=$R/onboard/ports|" "$T/onboard.conf"
+    run ports_remote --class cluster --skip portpolicy
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep '[.]conf$' "$T/tarlist" | sort | tr '\n' ' ')" = "onboard/apt-wait.conf onboard/real1/other.conf " ]
+    cp "$T/ports/"*.conf "$R/onboard/"
+    sed -i "s|^PORT_POLICY=.*|PORT_POLICY=$R/onboard|" "$T/onboard.conf"
+    run ports_remote --class cluster
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'onboard/apt-wait.conf' "$T/tarlist"
+    ! grep -q 'onboard/[^/]*other.conf' "$T/tarlist" || false
 }
 
 @test "onboard:--one-session 也在服務外面用新的連線確認" {
