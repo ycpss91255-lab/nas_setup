@@ -199,7 +199,9 @@ install_here() {
     if [ "$kind" = jetson ]; then
         if [ "$(docker inspect -f '{{.State.Running}}' nas-jetson-stats 2>/dev/null)" = true ]; then
             log "GPU 資料由 nas-jetson-stats 容器提供"
-            grep -Eq '^jetson_gpu_usage_percent(\{|[[:space:]])' <<< "$(scrape "$JETSON_PORT")" || die "$JETSON_PORT 沒有 GPU 資料"
+            out="$(scrape "$JETSON_PORT")"
+            grep -Eq '^jetson_gpu_usage_percent(\{|[[:space:]])' <<< "$out" &&
+                grep -q '^jetson_cpu_freq_hertz{' <<< "$out" || die "$JETSON_PORT 沒有 GPU 或 CPU 頻率資料"
             return
         fi
         systemctl is-active --quiet jtop.service || die "$(hostname) 的 jtop 服務沒有在跑(先裝 jetson-stats)"

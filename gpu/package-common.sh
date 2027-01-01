@@ -26,13 +26,12 @@ remove_packages() {
     [ -s "$state/packages" ] || die "沒有這支腳本的安裝紀錄，停止移除"
     mapfile -t packages < "$state/packages"
     plan="$(LC_ALL=C apt-get -s remove "${packages[@]}")"
-    extra="$(awk '/^Remv / {print $2}' <<< "$plan" | grep -Fvx -f "$state/packages" || true)"
+    extra="$(awk '/^(Remv|Purg) / {print $2}' <<< "$plan" | grep -Fvx -f "$state/packages" || true)"
     [ -z "$extra" ] || die "還會移除其他套件，停止移除：$extra"
     if [ -s "$state/holds" ]; then
         mapfile -t holds < "$state/holds"
         apt-mark unhold "${holds[@]}"
-        rm -f "$state/holds"
     fi
     DEBIAN_FRONTEND=noninteractive apt-get -y remove "${packages[@]}" </dev/null
-    rm -f "$state/packages" "$state/installing"
+    rm -f "$state/packages" "$state/installing" "$state/holds"
 }

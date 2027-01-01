@@ -157,6 +157,7 @@ load_config() {
     for k in NAS LDAP_DOMAIN SUBNET ADMIN_USER ADMIN_PUBKEY; do [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"; done
     SESSION_USER="$(cfg SESSION_USER)"
     if [ -n "$SESSION_USER" ]; then
+        [ "$LOGIN" != "$SESSION_USER" ] || die "--login 和 SESSION_USER 同名，安裝帳號請另外取名"
         [[ "$SESSION_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "SESSION_USER 不合規則：$SESSION_USER"
         [ "$SESSION_USER" != "$(cfg ADMIN_USER)" ] || die "SESSION_USER 不能和 ADMIN_USER 相同"
         [ -n "$(cfg SSH_IDENTITY)" ] || die "設定 SESSION_USER 時要給 SSH_IDENTITY，指向個人管理帳號的私鑰"
@@ -471,6 +472,7 @@ renew_now() {
 share_log() {
     local g f
     if [ -n "$SESSION_USER" ]; then
+        awk -F: -v u="$SESSION_USER" '$1==u{exit 1}' /etc/passwd || return 0
         getent passwd "$SESSION_USER" >/dev/null || return 0
         if ! runuser -u "$SESSION_USER" -- test -x /var/log/onboard; then
             setfacl -m "u:$SESSION_USER:x" /var/log/onboard 2>/dev/null || chmod o+x /var/log/onboard
@@ -896,7 +898,7 @@ hostkey_check() {
 }
 
 follow_session() {
-    local admin o f t=0 lim n=0 r via st
+    local admin o f t=0 lim n=0 r via st hint=""
     admin="${SESSION_USER:-$(cfg ADMIN_USER)}"; f="/var/log/onboard/${SESSION_ID}"
     o=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
@@ -905,6 +907,11 @@ follow_session() {
     [ -z "$CONNECT_IP" ] || vias+=("$CONNECT_IP")
     lim=$((RENEW_WAIT + 180))
     log "和 ${HOST} 的連線中斷了(換 IP 或安裝帳號被登出時是預期的),步驟在主機上繼續跑;改用 ${admin} 的 key 重新連線看進度"
+    if [ -n "$SESSION_USER" ]; then
+        lim=$((RENEW_WAIT + 900))
+        log "sessionkey 完成前連不上是預期的"
+        [ -z "$LOGIN" ] || hint="。可用安裝帳號登入查看：ssh -t ${LOGIN}@${HOST} sudo tail ${f}.log"
+    fi
     : > "$WORK/follow"
     while :; do
         local -a vo=()
@@ -915,7 +922,7 @@ follow_session() {
         done
         if [[ "$via" != ok:* ]]; then
             t=$((t + 5))
-            [ "$t" -lt "$lim" ] || die "${lim} 秒內沒辦法用 ${admin} 連回 ${HOST}${CONNECT_IP:+ 或 ${CONNECT_IP}} 讀進度;在主機主控台看 ${f}.log 與 ${f}.rc,修好後照上面的訊息用 --from 接著做"
+            [ "$t" -lt "$lim" ] || die "${lim} 秒內沒辦法用 ${admin} 連回 ${HOST}${CONNECT_IP:+ 或 ${CONNECT_IP}} 讀進度;在主機主控台看 ${f}.log 與 ${f}.rc,修好後照上面的訊息用 --from 接著做${hint}"
             sleep 5; continue
         fi
         [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
@@ -997,7 +1004,9 @@ remote_main() {
     login="${LOGIN:-$admin}"
     if [ -n "$SESSION_USER" ]; then
         SESSION_PUBKEY="$(home_path "$IDENT").pub"
-        [ -f "$SESSION_PUBKEY" ] && [ -r "$SESSION_PUBKEY" ] || die "讀不到 SESSION_USER 的公鑰：$SESSION_PUBKEY"
+        [ -f "$SESSION_PUBKEY" ] && [ -r "$SESSION_PUBKEY" ] || die "讀不到 SSH_IDENTITY 的公鑰：$SESSION_PUBKEY"
+        awk '!/^(ssh-|ecdsa-|sk-)/ || /PRIVATE KEY/{bad=1} END{exit (bad || NR != 1)}' "$SESSION_PUBKEY" &&
+            ssh-keygen -lf - < "$SESSION_PUBKEY" >/dev/null 2>&1 || die "需要單行 SSH 公鑰：$SESSION_PUBKEY"
         if [ -n "$LOGIN" ] && [ "$ONE" -eq 0 ] && [[ " ${todo[*]} " == *" admin "* ]]; then
             die "設定 SESSION_USER 且用 --login 做 admin 時，請用 new-host.sh 或加 --one-session"
         fi

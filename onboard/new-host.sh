@@ -172,6 +172,7 @@ INFO="$(bash "$ROOT/onboard/onboard.sh" "${info_args[@]}")" || die "onboard.sh �
 field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
 read -ra OB <<< "$(field steps)"
 SHARES="$(field shares)"; ADMIN="$(field admin)"; SESSION_USER="$(field session)"; SKIPS=",$(field skip),"
+[ -z "$SESSION_USER" ] || [ "$LOGIN" != "$SESSION_USER" ] || die "--login 和 SESSION_USER 同名，安裝帳號請另外取名"
 ROOTLESS="$(field rootless)"
 [ ${#OB[@]} -gt 0 ] && [ -n "$ADMIN" ] || die "onboard.sh info 的輸出不對"
 

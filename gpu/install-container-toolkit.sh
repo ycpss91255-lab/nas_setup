@@ -40,7 +40,7 @@ here() {
     install -d -m0755 "$(dirname "$LIST")"
     printf 'deb [signed-by=%s] %s/stable/deb/$(ARCH) /\n' "$KEY_PATH" "$URL" > "$LIST"
     apt-get update </dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get -y install nvidia-container-toolkit </dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install nvidia-container-toolkit </dev/null
     mkdir -p "$STATE"
     echo nvidia-container-toolkit > "$STATE/packages"
 }
