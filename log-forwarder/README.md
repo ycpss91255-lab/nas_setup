@@ -95,12 +95,11 @@ bash log-forwarder/deploy.sh check --nas nas.example.com --syslog-host 192.0.2.1
 - 暫存目錄 `state/` 由 docker 以 root 建立(容器不保留 capability,SSH 帳號建立的目錄它寫不進去)。
 - 先在部署目錄內的私有暫存資料夾驗證 Compose 和 Fluent Bit 設定，再替換檔案。啟動後等 15 秒，確認容器仍在執行、重啟次數沒增加、映像檔正確，再[確認 Syslog 收件](#部署後確認)。結束時列出耗時秒數。
 - 檔案、權限與映像檔都符合，容器已在執行且上次部署完成時，重跑不重建、不再送測試紀錄。檔案有改或上次部署未完成時強制重建。
-- 權限：每次部署都把 NAS 上的目錄設成 `755`(拿掉 setgid、sticky)、`compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 設成 `644`、`.env` 設成 `600`,並拿掉額外的 ACL(含目錄的預設 ACL)。QNAP 共用資料夾的預設 ACL 會讓新上傳的檔案變成所有人可寫;能改這些檔的人，下次重建時就能以 root 執行容器。
+- 權限：每次部署都把 NAS 上的目錄設成 `755`(拿掉 setgid、sticky)、`compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 設成 `644`、`.env` 設成 `600`,並拿掉額外的 ACL(含目錄的預設 ACL)。
   - 上傳前先拿掉目錄的預設 ACL，在權限 `700` 的新暫存目錄以 `600` 建立上傳檔。替換後重新檢查權限、`state` 和每個檔案的 SHA-256，全部符合才啟動容器。
-  - 第一次部署時，`mkdir` 和拿掉預設 ACL 在同一條指令裡，中間有極短的時間目錄可被其他帳號寫入;上面的重新檢查會抓到這段時間被改的設定檔與 `state`。
-  - 腳本會確認 `Container` 共用資料夾存在且與 `/share` 分屬不同檔案系統。請另外確認只有管理員可寫入上層目錄，避免別人將整個部署目錄換掉。
-  - 權限或 ACL 和預期不同時(放寬、收緊或少了檔案都算，內容沒變也一樣)，別人可能還開著舊檔、改權限擋不住，所以全部重新上傳成新檔並重建容器;`--dry-run` 會列出全部檔案、「容器：重新建立」和「權限：要修正」，不改 NAS。
-  - NAS 上沒有 `getfacl` 或 `setfacl` 時直接失敗，不上傳、不動容器(沒辦法拿掉預設 ACL,上傳的暫存檔可能被其他帳號寫入)。
+  - 腳本會確認 `Container` 共用資料夾存在且與 `/share` 分屬不同檔案系統。部署前先確認這個共用資料夾只有管理員可寫。
+  - 權限或 ACL 和預期不同時(放寬、收緊或少了檔案都算，內容沒變也一樣)，全部重新上傳成新檔並重建容器;`--dry-run` 會列出全部檔案、「容器：重新建立」和「權限：要修正」，不改 NAS。
+  - NAS 上沒有 `getfacl` 或 `setfacl` 時直接失敗，不上傳、不動容器。
   - 正式檔是符號連結或 FIFO 時，先移除連結或 FIFO，再放入一般檔案並重建容器。連結指向的檔案或資料夾不受影響。正式檔位置本身是資料夾時停止。擁有者不符時換成 SSH 帳號擁有的新檔。
   - 替換前建立 `.redeploy-pending`，也會辨認 `.deploy-pending`。中斷後重跑會補做重建與驗證，成功才清除標記。首次啟動或收件驗證失敗時停止容器並保留檔案。
   - 更新執行中的服務時，若原檔權限與擁有者正常，新版啟動失敗、重啟次數增加或容器映像檔不符時會還原原檔與權限，用 `docker compose -f compose.yaml up -d --force-recreate` 重新啟動原版，並以 1 結束。下次執行 `here` 會再部署新版。若新版已穩定執行，只有 Syslog 收件無法確認，則保留執行中的新版與部署標記，以 1 結束。
@@ -182,14 +181,18 @@ bash log-forwarder/deploy.sh remove --nas nas.example.com
 
 ## 測試
 
+`run.sh` 可以同時跑多份，每次用不同的專案名稱、容器名稱和網段。
+
 在測試主機執行，不需要連 NAS。
 
 ```sh
 bash log-forwarder/test/run.sh
+bash log-forwarder/test/parallel-test.sh
 bash log-forwarder/test/deploy-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、時間是本機時間、沒有 BOM、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
+- `parallel-test.sh`:在同一台 docker 同時跑兩份 `run.sh`,兩份從同一個網段開始試，確認兩份都通過，跑完沒留下容器、網路或 volume。
 - `deploy-test.sh` 使用 SSH、Docker、NAS 設定與 Syslog 的替身，涵蓋預覽、映像檔準備、部署與重跑、權限、收件與輪替、唯讀檢查、容器歸屬和移除。
 
 ## 限制

@@ -68,7 +68,8 @@ fake_id() {
     mk --dns nas.example.org
     openssl x509 -in "$OUT/ca.pem" -noout -ext basicConstraints | grep -q 'CA:TRUE'
     openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3649*86400))
-    ! openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3651*86400))
+    run openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3651*86400))
+    [ "$status" -ne 0 ]
     openssl x509 -in "$OUT/server.pem" -noout -ext basicConstraints | grep -q 'CA:FALSE'
     openssl x509 -in "$OUT/server.pem" -noout -ext extendedKeyUsage | grep -q 'TLS Web Server Authentication'
     [ "$(openssl x509 -in "$OUT/server.pem" -noout -subject -nameopt RFC2253)" = "subject=CN=nas.example.org" ]
@@ -160,4 +161,49 @@ fake_id() {
     [[ "$output" == *docker* ]]
     [ ! -e "$DOCKER_USER_LOG" ]
     [ ! -e "$OUT/server.pem" ]
+}
+
+short_ca() {
+    mkdir "$OUT"
+    openssl req -x509 -newkey rsa:2048 -nodes -days "$1" -subj /CN=Test \
+        -keyout "$OUT/ca.key" -out "$OUT/ca.pem" -addext basicConstraints=critical,CA:TRUE
+}
+
+expiry() {
+    date -u -d "$(openssl x509 -in "$OUT/$1.pem" -noout -enddate | cut -d= -f2)" +%s
+}
+
+@test "make-ldap-ca:換發最多用到 CA 剩下的完整天數" {
+    short_ca 120
+    mk --renew --dns nas.example.test
+    [ "$(expiry server)" -le "$(expiry ca)" ]
+    openssl x509 -in "$OUT/server.pem" -noout -checkend $((118*86400))
+}
+
+@test "make-ldap-ca:換發時剛好滿整數天，下一秒才簽發也不超過 CA 期限" {
+    short_ca 120
+    local now
+    now=$(($(expiry ca) - 120*86400))
+    printf '#!/bin/bash\n[ "$*" != +%%s ] || { echo %s; exit; }\nexec /usr/bin/date "$@"\n' "$now" > "$T/bin/date"
+    chmod +x "$T/bin/date"
+    sleep 1
+    mk --renew --dns nas.example.test
+    [ "$(expiry server)" -le "$(expiry ca)" ]
+}
+
+@test "make-ldap-ca:CA 剩不到 90 天時要求重建，保留原本的憑證" {
+    short_ca 89
+    cp "$OUT/ca.pem" "$OUT/server.pem"
+    run mk --renew --dns nas.example.test
+    [ "$status" -ne 0 ]
+    [[ "$output" == *90*新*CA* ]]
+    cmp "$OUT/ca.pem" "$OUT/server.pem"
+}
+
+@test "make-ldap-ca:CA 剩 91 天仍能換發，伺服器憑證不超過 CA 期限" {
+    short_ca 91
+    sleep 1
+    mk --renew --dns nas.example.test
+    [ "$(expiry server)" -le "$(expiry ca)" ]
+    openssl verify -CAfile "$OUT/ca.pem" "$OUT/server.pem"
 }

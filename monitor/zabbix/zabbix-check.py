@@ -37,7 +37,7 @@ def check():
         }, auth) if nodes else []
         results.append(report("最近 5 分鐘有主機資料",
                               any(int(i["lastclock"]) >= time.time() - 300 for i in items)))
-        for method, name in (("mediatype.get", "Lab syslog"), ("action.get", "Lab syslog: DNS, agent, uplink")):
+        for method, name in (("mediatype.get", "Lab syslog"), ("action.get", "Lab syslog: DNS, agent, uplink, certificates")):
             results.append(report(name, call(method, {"output": ["name"], "filter": {"name": name}}, auth)))
         directories = call("userdirectory.get", {"output": ["name", "host", "port"]}, auth)
         results.append(report("LDAP 主機與連接埠", any(

@@ -75,7 +75,7 @@ docker run -d --name "$FAKE_NAS-router" --network "$FAKE_NET" --ip 192.0.2.4 \
 cat > "$work/site" <<'CONF'
 LDAP_HOST=192.0.2.3
 LDAP_BASE_DN=dc=example,dc=com
-LDAP_BIND_USER=ldap-reader
+LDAP_BIND_USER=reader
 WIFI_GROUP=lab-wifi
 CLIENT_IP=192.0.2.4
 SYSLOG_HOST=192.0.2.4
