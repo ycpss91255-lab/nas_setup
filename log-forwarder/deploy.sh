@@ -452,6 +452,7 @@ force=""
 if [ "$PENDING" = yes ]; then force="--force-recreate"; fi
 owner || exit 1
 RESTORE_FILES=0
+remote "umask 077 && rm -f '$REMOTE_DIR/.redeploy-pending' && set -C && : > '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }
 remote "cd '$REMOTE_DIR' && $COMPOSE up -d $force" || fail "log-forwarder 啟動失敗"
 stable || fail "log-forwarder 未穩定執行，請檢查設定"
 [ "$(remote "'$DOCKER' inspect -f '{{.Image}}' log-forwarder")" = "$IMAGE_ID" ] || fail "容器 Image ID 不符"
