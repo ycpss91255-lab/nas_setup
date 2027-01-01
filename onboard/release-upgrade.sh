@@ -309,23 +309,24 @@ restore_settings() {
 }
 
 restore_sources() {
-    local file restored=0
+    local file files=()
     [[ -f $STATE/upgrade.boot-id && -s $STATE/version.before && $(cat "$STATE/version.before") == "$(version)" ]] || return 0
-    while IFS= read -r file; do
-        mv -f "$file" "${file%.distUpgrade}"
-        restored=1
-    done < <(find "$R/etc/apt" -type f -name '*.distUpgrade' -newercm "$STATE/upgrade.boot-id")
-    if (( restored )); then
-        log "已還原套件來源"
-        apt-get update </dev/null || die "套件來源已還原，但 apt-get update 失敗，請排除後再執行一次"
-    fi
+    for file in "$R/etc/apt/sources.list" "$R"/etc/apt/sources.list.d/*.{list,sources}; do
+        if [[ $file.distUpgrade -nt $STATE/upgrade.boot-id ]]; then files+=("$file"); fi
+    done
+    (( ${#files[@]} )) || return 0
+    for file in "${files[@]}"; do cp -f "$file.distUpgrade" "$file"; done
+    log "已還原套件來源"
+    wait_apt
+    apt-get update </dev/null || die "套件來源已還原，但 apt-get update 失敗，請排除後再放棄一次"
+    rm -f "${files[@]/%/.distUpgrade}"
 }
 
 abort_main() {
     local state
     state=$(systemctl is-active "$UNIT") || :
     case $state in
-        inactive|failed|unknown) restore_settings; restore_sources ;;
+        inactive|failed|unknown) restore_sources; restore_settings ;;
         *) die "升級仍在執行或無法確認狀態" ;;
     esac
 }

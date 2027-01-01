@@ -312,7 +312,7 @@ abort_main() {
     ru abort
     remove_unit
     put result aborted
-    systemctl reset-failed "$UNIT" onboard-release-upgrade.service 2>/dev/null || :
+    systemctl reset-failed "$UNIT" onboard-release-upgrade.service || :
 }
 
 record_time() {
@@ -496,6 +496,14 @@ require_complete() {
     fi
 }
 
+sources_changed() {
+    local file
+    for file in "$R/etc/apt/sources.list" "$R"/etc/apt/sources.list.d/*.{list,sources}; do
+        if [[ $file.distUpgrade -nt $BASE/upgrade.boot-id ]] && ! cmp -s "$file" "$file.distUpgrade"; then return 0; fi
+    done
+    return 1
+}
+
 upgrade_stage() {
     local retry=0 cut=0 path before times marked=0
     if [[ -e $A/started ]]; then marked=1; fi
@@ -517,6 +525,10 @@ upgrade_stage() {
         retry=1
     elif [[ -e $A/started && -f $BASE/upgrade.boot-id ]]; then
         cut=1
+    fi
+    if (( retry || cut )) && audit_clean && sources_changed; then
+        reason="升級中斷，套件來源已改成新版，請先放棄升級再從頭執行"
+        exit 1
     fi
     if ! checks upgrade; then
         if (( retry || cut )); then interrupted; fi
