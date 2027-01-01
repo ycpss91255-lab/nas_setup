@@ -77,40 +77,33 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 部署
 
-在**你自己的電腦**上執行(要能用 SSH 登入 NAS,且是能使用 Container Station docker 的 NAS 管理員帳號)。
+在管理電腦上執行。SSH 必須能以金鑰免互動登入 NAS，帳號要能使用 Docker 並讀取 Syslog 紀錄檔。先在 NAS 網頁建立 `Container` 共用資料夾，開啟 Syslog 伺服器、TCP 514 和寄信通知，寄信等級設為 Err 以上。
 
-1. 把映像檔搬到 NAS(NAS 沒有外網，不會自己拉;見 [tools/README.md「離線部署映像檔」](../tools/README.md#離線部署映像檔)):
+```sh
+bash log-forwarder/deploy.sh --nas nas.example.com --syslog-host 192.0.2.10 --dry-run
+bash log-forwarder/deploy.sh here --nas nas.example.com --syslog-host 192.0.2.10
+bash log-forwarder/deploy.sh check --nas nas.example.com --syslog-host 192.0.2.10
+```
 
-   ```sh
-   bash tools/stage-image.sh --nas <NAS 的 SSH 目標> log-forwarder/images.lock
-   ```
-
-2. 部署:
-
-   ```sh
-   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --syslog-host <NAS 的區網 IP> --dry-run
-   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --syslog-host <NAS 的區網 IP>
-   ```
-
-   `--syslog-host` 一定要給(也可用環境變數 `SYSLOG_HOST`),見下一節。要一起轉送路由器的紀錄時加 `--router-ip <路由器 IP>`,見[路由器的紀錄](#路由器的紀錄)。
-
-- 映像檔版本固定在 `images.lock`(`name:tag`、registry digest、Image ID)。`compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`:`docker load` 搬過去的映像檔沒有 RepoDigests,寫 `@sha256:` 時 compose 會認為沒有而去拉，離線就失敗。
-- `deploy.sh` 一開始(`--dry-run` 也是)用 `tools/check-images.sh` 確認 NAS 上 `name:tag` 的 Image ID 和 `images.lock` 相同。缺少或不同就列出來並失敗，不上傳、不動容器;照訊息用 `stage-image.sh` 搬過去再重跑。`images.lock` 不上傳。
+- 省略動作等同 `here`，`plan` 等同 `here --dry-run`。預覽只列出差異與要準備的映像檔。若同名容器由 Container Station 網頁或其他專案管理，仍可預覽及檢查，部署與移除會停止。
+- `--syslog-host` 填 NAS 的區網 IP，也可用環境變數 `SYSLOG_HOST`。要一起轉送路由器的紀錄時，部署和檢查都加上 `--router-ip 192.0.2.20`，見[路由器的紀錄](#路由器的紀錄)。
+- `tools/check-images.sh` 比對 NAS 上的 Image ID 與 `images.lock`。缺少或不符時，確認部署後自動呼叫 `tools/stage-image.sh -y`，由管理電腦依 digest 拉取並搬到 NAS，再核對一次。搬運需要管理電腦可用 Docker 並能連到映像檔來源，見[離線部署映像檔](../tools/README.md#離線部署映像檔)。NAS 上的 Compose 使用 `pull_policy: never`，不會自行拉取。
 
 - SSH 要帶選項時用 `SSH` 環境變數，例如 `SSH="ssh -o <選項>" bash log-forwarder/deploy.sh --nas <目標> --syslog-host <NAS 的區網 IP>`。
 - 先列出要上傳的檔案和要不要重建容器，確認後才執行;`-y` 不詢問。
 - 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`(`REMOTE_DIR` 可改，compose 會跟著用同一個目錄),並在同一個目錄寫 `.env`(`SYSLOG_HOST=<--syslog-host 的值>`,有給 `--router-ip` 時再加 `ROUTER_IP=<值>`),再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
 - 暫存目錄 `state/` 由 docker 以 root 建立(容器不保留 capability,SSH 帳號建立的目錄它寫不進去)。
-- 啟動後等 15 秒，再確認容器仍在執行、沒有重啟過;設定有錯會印出最後的紀錄並失敗。
-- 重跑是安全的：檔案都一樣、權限正確、容器在執行就不做任何事;設定檔、`--syslog-host` 或 `--router-ip` 有改、權限或 ACL 和預期不同、檔案擁有者不對或是符號連結，或上次部署沒做完，才重建容器。
+- 先在部署目錄內的私有暫存資料夾驗證 Compose 和 Fluent Bit 設定，再替換檔案。啟動後等 15 秒，確認容器仍在執行、重啟次數沒增加、映像檔正確，再[確認 Syslog 收件](#部署後確認)。結束時列出耗時秒數。
+- 檔案、權限與映像檔都符合，容器已在執行且上次部署完成時，重跑不重建、不再送測試紀錄。檔案有改或上次部署未完成時強制重建。
 - 權限：每次部署都把 NAS 上的目錄設成 `755`(拿掉 setgid、sticky)、`compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 設成 `644`、`.env` 設成 `600`,並拿掉額外的 ACL(含目錄的預設 ACL)。QNAP 共用資料夾的預設 ACL 會讓新上傳的檔案變成所有人可寫;能改這些檔的人，下次重建時就能以 root 執行容器。
-  - 上傳前先拿掉目錄的預設 ACL,暫存檔先刪掉再以 `600` 新建(不跟隨事先放好的符號連結),所以上傳的檔案不會有所有人可寫的時間。改好權限後重新檢查權限、`state`,並比對每個檔的 sha256 和要部署的相同，才啟動容器;任何一項不對就失敗，不動容器。
+  - 上傳前先拿掉目錄的預設 ACL，在權限 `700` 的新暫存目錄以 `600` 建立上傳檔。替換後重新檢查權限、`state` 和每個檔案的 SHA-256，全部符合才啟動容器。
   - 第一次部署時，`mkdir` 和拿掉預設 ACL 在同一條指令裡，中間有極短的時間目錄可被其他帳號寫入;上面的重新檢查會抓到這段時間被改的設定檔與 `state`。
-  - 上層的 `Container` 共用資料夾本身要只有管理員可寫，否則別人可以把整個資料夾改名換掉。這支腳本不檢查上層。
+  - 腳本會確認 `Container` 共用資料夾存在且與 `/share` 分屬不同檔案系統。請另外確認只有管理員可寫入上層目錄，避免別人將整個部署目錄換掉。
   - 權限或 ACL 和預期不同時(放寬、收緊或少了檔案都算，內容沒變也一樣)，別人可能還開著舊檔、改權限擋不住，所以全部重新上傳成新檔並重建容器;`--dry-run` 會列出全部檔案、「容器：重新建立」和「權限：要修正」，不改 NAS。
   - NAS 上沒有 `getfacl` 或 `setfacl` 時直接失敗，不上傳、不動容器(沒辦法拿掉預設 ACL,上傳的暫存檔可能被其他帳號寫入)。
-  - 設定檔或 `.env` 的擁有者不是 SSH 帳號(例如曾被其他帳號換掉)或是符號連結時，內容相同也重新上傳並重建容器，換成 SSH 帳號擁有的一般檔案，不會去改連結指向的檔或資料夾。不是一般檔案時不讀它的內容(例如 FIFO 不會卡住)。正式檔的位置是資料夾時失敗。
-  - 要上傳時先在目錄建 `.redeploy-pending`,容器重建並確認穩定後才刪掉。中途失敗時標記留著，下次重跑即使檔案都一樣也會重建容器。
+  - 正式檔是符號連結或 FIFO 時，先移除連結或 FIFO，再放入一般檔案並重建容器。連結指向的檔案或資料夾不受影響。正式檔位置本身是資料夾時停止。擁有者不符時換成 SSH 帳號擁有的新檔。
+  - 替換前建立 `.redeploy-pending`，也會辨認 `.deploy-pending`。中斷後重跑會補做重建與驗證，成功才清除標記。首次啟動或收件驗證失敗時停止容器並保留檔案。
+  - 更新執行中的服務時，若原檔權限與擁有者正常，新版啟動失敗、重啟次數增加或容器映像檔不符時會還原原檔與權限，用 `docker compose -f compose.yaml up -d --force-recreate` 重新啟動原版，並以 1 結束。下次執行 `here` 會再部署新版。若新版已穩定執行，只有 Syslog 收件無法確認，則保留執行中的新版與部署標記，以 1 結束。
   - 第一次部署(目錄還不存在)不會印「權限：要修正」。
   - `state` 是符號連結、不是資料夾、擁有者不是 root、root 自己不能進入或寫入(要有 `7` 的擁有者權限)，或群組、其他帳號可寫時直接失敗(容器會把它當成可寫的目錄掛進去)，確認後手動刪掉再重跑。部署目錄本身是符號連結、不是資料夾或不是 SSH 帳號擁有時，連 `--dry-run` 也直接失敗。查不到檔案擁有者或部署標記時停止，不當成正常。目錄裡有其他不認得的檔案時只印「注意」，不處理。
   - `REMOTE_DIR` 要是絕對路徑，只能有英數字、`.`、`_`、`/`、`-`,結尾不能有 `/`。
@@ -121,7 +114,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - NAS 的 Syslog 伺服器(`/etc/rsyslog.conf`)有 `if (($fromhost-ip == '127.0.0.1')) then ~`:從 `127.0.0.1` 送進來的紀錄**全部丟掉**,不寫進 Syslog 檢視器，也不寄信。轉送容器雖然用 host 網路，送 `127.0.0.1:514` 也收不到;要送 NAS 自己的區網 IP(在 `wifi-radius` 部署時實測，見 #222、#250)。
 - 實際的 IP 部署時才給，不寫進 repo:`compose.yaml` 的 `SYSLOG_HOST` 是空的佔位值(`${SYSLOG_HOST:-}`),值來自 NAS 上的 `.env`(`deploy.sh` 寫入)。
 - 忘了給或給錯時會停下:
-  - `deploy.sh`:沒給 `--syslog-host` 時結束碼 2;本機位址或有英數字、點、冒號、減號以外的字元時結束碼 1。都在連 NAS 之前檢查，不上傳、不動容器。
+  - 部署或檢查缺少必要參數時，`deploy.sh` 會先在終端機詢問。沒有終端機時列出缺少的參數並以 2 結束。本機位址或含有英數字、點、冒號、減號以外的字元時以 1 結束。這些檢查都在連 NAS 之前進行。
   - 轉送容器:`SYSLOG_HOST` 是空的或本機位址時，`docker-meta.lua` 載入時就停下(Fluent Bit 結束碼 255),紀錄印出原因。直接在 NAS 上跑 `docker compose up` 而沒有 `.env` 時，容器會一直重啟、不送任何紀錄，不會靜默送到別的地方(`deploy.sh` 會因此判定失敗)。
 - 擋下的本機位址:`127.*`、`localhost`(含 `localhost.*`、`localhost6`、`ip6-localhost`、`ip6-loopback`)、`0.0.0.0`、`::1` 與其他寫法(`0::1`、`0:0:0:0:0:0:0:1`)、`::`、`::ffff:127.*`、`::ffff:7f..:..`、整數寫法(`0`、`2130706433`、`0x7f000001`、`0177.0.0.1` 等)。大小寫不拘。
 - 沒擋:解析成本機位址的其他主機名稱(例如 `/etc/hosts` 自訂的名稱)。Fluent Bit 映像檔沒有 shell,無法在啟動時解析檢查;請直接填 IP。
@@ -157,6 +150,12 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 部署後確認
 
+`here` 啟動成功後由 NAS 本機的 Bash 經 `/dev/tcp` 送一筆 RFC 3164 訊息到指定的區網 IP、TCP 514。程式名稱為 `log-forwarder-check`，內容只有隨機編號，等級 Info，低於 Err 寄信門檻。腳本從 `/etc/config/syslog_server.conf` 的 `Global` 讀取紀錄檔位置，也可加 `--syslog-log /var/rsyslog/messages` 指定。最多等 30 秒，只在目前檔案和最近輪替的一份檔案中查找編號，不印出紀錄內容。讀不到或找不到時會顯示「無法確認」並以 1 結束。
+
+`check` 唯讀且不送紀錄，逐項列出容器、映像檔、檔案內容、權限、TCP 514 監聽及 NAS 網頁的 Syslog 和寄信設定。全部 `ok` 回傳 0，出現 `NG` 回傳 1。
+
+測試紀錄直接由 NAS 送出。要確認 Fluent Bit 實際轉送容器紀錄，可依下列步驟檢查。
+
 1. Container Station → 容器:`log-forwarder` 在執行。
 2. NAS 網頁:Syslog 伺服器 → Syslog 檢視器，等 DNS 或 Zabbix 有新紀錄(Zabbix 幾分鐘內一定會有)。
    - 主機名稱和程式名稱欄位都是容器名稱(`dns`、`zabbix-server`、`zabbix-db` 等)。
@@ -167,15 +166,13 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 移除與還原
 
-轉送容器只讀 docker 的紀錄檔，不改其他容器，也不改 NAS 的 Syslog 設定，移除不影響其他服務。在 NAS 上:
+在管理電腦執行下列指令，確認後移除本專案的容器、三個程式檔及部署標記。加 `-y` 可略過確認。
 
 ```sh
-cd /share/Container/log-forwarder
-"$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)/bin/docker" compose -f compose.yaml down
+bash log-forwarder/deploy.sh remove --nas nas.example.com
 ```
 
-- 只想暫停：用 `stop` 代替 `down`,之後 `start` 會從 `state/tail.db` 記住的位置接著送。
-- 完全移除：`down` 之後刪除 `/share/Container/log-forwarder`(`state/` 是 docker 以 root 建立的，要用管理員權限刪)。之後重新部署會當成第一次部署，只送部署之後的新紀錄。
+- 保留 `/share/Container/log-forwarder/state/` 與 `.env`，可重複移除。重新部署後會從 `state/tail.db` 記住的位置接著送。
 - 換回舊版：用舊版的 repo 重跑 `deploy.sh`,檔案不同就會重建容器。
 - 映像檔不會被刪掉，不需要時用 `docker image rm cr.fluentbit.io/fluent/fluent-bit:<版本>`。
 
@@ -185,7 +182,7 @@ cd /share/Container/log-forwarder
 
 ## 測試
 
-在 docker 裡跑，不動 NAS:
+在測試主機執行，不需要連 NAS。
 
 ```sh
 bash log-forwarder/test/run.sh
@@ -193,7 +190,7 @@ bash log-forwarder/test/deploy-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、時間是本機時間、沒有 BOM、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
-- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;部署後的權限、dry-run 不改權限、容器沒在跑或檔案也有變時的組合、額外 ACL 與上層預設 ACL(有 setfacl 時)、`state` 是符號連結時失敗、不認得的檔案只警告、`REMOTE_DIR` 字元限制、暫存檔名事先被放符號連結、收緊後內容被改時失敗、修完權限仍不對時失敗、沒有 ACL 工具時不部署、擁有者不對或正式檔是符號連結時重傳、上傳時目錄已沒有預設 ACL、權限放寬時換新檔重建、失敗後重跑補重建、正式檔或標記檔是符號連結(含指向資料夾)、擁有者與標記檔查詢失敗時停止、部署目錄是符號連結或擁有者不對、`state` 擁有者不是 root、自己不能寫或群組/其他帳號可寫時失敗、目錄有 setgid 時修掉、正式檔是 FIFO 或資料夾、換新檔時 inode 改變、暫存檔建立時就是 600、`state` 擁有者沒有進入權限、`REMOTE_DIR` 結尾斜線;`--syslog-host` 沒給、是本機位址或有不允許的字元時不連 NAS 就失敗，給了就寫進 `.env`,只換位址時也重建;`compose.yaml` 沒有寫死位址;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
+- `deploy-test.sh` 使用 SSH、Docker、NAS 設定與 Syslog 的替身，涵蓋預覽、映像檔準備、部署與重跑、權限、收件與輪替、唯讀檢查、容器歸屬和移除。
 
 ## 限制
 
