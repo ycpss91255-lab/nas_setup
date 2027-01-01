@@ -88,6 +88,10 @@ class CertificateConfig(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         alert["cert_config"]({"CERT_HOST": "nas.example.test", key: value})
                     self.assertIn(key, errors.getvalue())
+        with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            alert["cert_config"]({"CERT_HOST": "nas.example.test", "CERT_PORTS": "636,443",
+                                  "CERT_SITES": "nas.example.test"})
+        self.assertIn("CERT_SITES", errors.getvalue())
 
 
 class SyslogConfig(unittest.TestCase):
