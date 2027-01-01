@@ -175,7 +175,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 主機語言
 
-所有類別都在 `apthold` 後執行 `language`，把系統語言設成 `en_US.UTF-8`。已登入的人下次登入才生效，不重開機、不重啟服務。
+所有類別都在 `homes` 後執行 `language`，把系統語言設成 `en_US.UTF-8`。已登入的人下次登入才生效，不重開機、不重啟服務。
 
 - 缺英文語言檔時先產生，產生失敗就不改設定。
 - 系統設定只留 `LANG`，清掉會蓋過它的 `LANGUAGE` 和 `LC_*`。`/etc/environment` 裡的語言設定改成註解，還原時恢復。
@@ -196,7 +196,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 sudo bash onboard/language.sh check
 ```
 
-會查的舊路徑：家目錄裡的書籤、捷徑、自動啟動、服務、shell 設定、符號連結（三層內）與 compose 檔（三層內），系統的排程、服務、`/etc/fstab`，以及 Docker 容器的掛載設定。其他位置要自己確認。
+會查的舊路徑：家目錄裡的書籤、捷徑、自動啟動、服務、shell 設定、符號連結（三層內）與 compose 檔（三層內），系統與該使用者的排程、服務、`/etc/fstab`，以及 Docker 容器的掛載設定。其他位置要自己確認。
 
 還原語言設定與目錄名稱。目錄在改名後被換掉或又被使用時不會還原，會列出來並回傳失敗。產生的英文語言檔會保留。
 
@@ -419,12 +419,12 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `apthold` | [停止自動更新](#停止自動更新)，保留 APT 套件清單更新 | [`apt-hold.sh`](apt-hold.sh) |
-| `language` | [主機語言](#主機語言)設成英文，中文系統目錄改成英文名稱 | [`language.sh`](language.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
 | `desktop` | 在目標機器執行 `check`，回傳 0 才套用桌面修正，回傳 2 會列出原因並跳過 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
 | `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
+| `language` | [主機語言](#主機語言)設成英文，中文系統目錄改成英文名稱 | [`language.sh`](language.sh) |
 | `folders` | 掛載類別指定的 NAS 資料夾 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
