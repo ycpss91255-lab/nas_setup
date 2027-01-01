@@ -1231,3 +1231,121 @@ done_state() {
     [ "$status" -eq 1 ]
     cmp "$T/home/.ssh/known_hosts" "$T/original"
 }
+
+@test "ADMIN_USER 可用 ssh-agent 並保留指定金鑰" {
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+    probe=$(grep ' bash -s$' "$T/log/calls")
+    [[ $probe == *"-o IdentitiesOnly=yes"* && $probe == *"-i $HOME/identity "* ]]
+    sed -i "s/^ADMIN_USER=.*/ADMIN_USER=${cmd[4]}/" "$T/onboard.conf"
+    for identity in yes no; do
+        : > "$T/log/calls"
+        run "${cmd[@]}"
+        [ "$status" -eq 0 ]
+        probe=$(grep ' bash -s$' "$T/log/calls")
+        [[ $probe == *"-o IdentitiesOnly=no"* && $probe != *IdentitiesOnly=yes* ]]
+        if [[ $identity == yes ]]; then
+            [[ $probe == *"-i $HOME/identity "* ]]
+            sed -i '/^SSH_IDENTITY=/d' "$T/onboard.conf"
+        else
+            [[ $probe != *" -i "* ]]
+        fi
+    done
+}
+
+protected_accounts() {
+    admin=${here[-1]}
+    protect=$(sed -n 's/^ADMIN_USER=//p' "$T/onboard.conf")
+    here[1]="$R/onboard/remove-host.sh"
+    here+=(--protect "$protect")
+    stub getent '[[ $* == "-s files passwd "* ]]'
+    stub id 'if [[ ${!#} == "${member:-}" ]]; then echo "${!#} nas-gpu-exporter"; else echo "${!#}"; fi'
+    sed -i "s|/etc/rootless-docker|$T/rootless-docker|g" "${here[1]}"
+    mkdir "$T/rootless-docker"
+}
+
+@test "here 與 --check-only 攔下受保護的 GPU 群組成員" {
+    protected_accounts
+    for member in "$admin" "$protect"; do
+        export member
+        for mode in --check-only ''; do
+            run "${here[@]}" ${mode:+"$mode"}
+            [ "$status" -eq 3 ]
+            [ ! -s "$T/log/modules" ]
+            [[ $output == *nas-gpu-exporter* ]]
+            if [[ $member == "$admin" ]]; then
+                [[ $output =~ 登入|管理|--admin ]]
+            else
+                [[ $output =~ 保護|備援|ADMIN_USER|--protect ]]
+            fi
+        done
+    done
+}
+
+@test "here 與 --check-only 攔下受保護的自動 linger 帳號" {
+    protected_accounts
+    for account in "$admin" "$protect"; do
+        echo "$account" > "$T/rootless-docker/auto-linger"
+        for mode in --check-only ''; do
+            run "${here[@]}" ${mode:+"$mode"}
+            [ "$status" -eq 3 ]
+            [ ! -s "$T/log/modules" ]
+            [ "$(cat "$T/rootless-docker/auto-linger")" = "$account" ]
+            [[ $output == *linger* && $output =~ 先.*(移|刪|拿掉|處理|停用|關閉) ]]
+        done
+    done
+}
+
+@test "主機端擋下時只有管理端印一次續跑提示" {
+    touch "$T/ldap-only" "$T/run-here"
+    hint='修好後再跑一次同一個指令會接著做'
+    run apply_remove
+    [ "$status" -eq 3 ]
+    [[ $(steps) == *"here sudo"* ]]
+    [ "$(grep -Fo "$hint" <<< "$output" | wc -l)" -eq 1 ]
+    run "${here[@]}"
+    [ "$status" -eq 3 ]
+    [[ $output != *"$hint"* ]]
+}
+
+@test "查不到 IP 顯示已移除時說明未核對 NFS 允許名單與 Zabbix" {
+    touch "$T/no-network"
+    : > "$T/getent"
+    : > "$T/dns"
+    guide_conf
+    for mode in '' --apply; do
+        run "${cmd[@]}" --guide-config "$T/guide.conf" ${mode:+"$mode"}
+        [ "$status" -eq 0 ]
+        [[ $output == *已移除* ]]
+        warning=$(grep 'NFS.*Zabbix' <<< "$output")
+        [[ $warning =~ (未|沒有|無法|沒能).*核對 && $warning == *允許名單* ]]
+    done
+}
+
+@test "保留 known_hosts 時提示同名重裝後先移除別名金鑰" {
+    alias_name=$(awk '{print $3}' "$T/getent")
+    mkdir -p "$T/home/.ssh"
+    known="$T/home/.ssh/known_hosts"
+    ssh-keygen -q -t ed25519 -N '' -f "$T/hk"
+    printf '%s %s\n' "$alias_name" "$(cat "$T/hk.pub")" > "$known"
+    cp "$known" "$T/original"
+    HOME="$T/home" run apply_remove
+    [ "$status" -eq 2 ]
+    cmp "$known" "$T/original"
+    [[ $output == *重裝* && $output == *同名* && $output == *"ssh-keygen -R $alias_name"* ]]
+}
+
+@test "非本機帳號預覽成功並提示 --apply 會停下及改用本機管理帳號" {
+    touch "$T/ldap-only"
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+    [[ $(calls) == *"getent -s files passwd ${cmd[4]}"* ]]
+    grep -E -- '--apply.*停.*本機管理帳號' <<< "$output"
+}
+
+@test "README 說明離線移除後換 IP 須先重新上線再移除" {
+    section=$(sed -n '/^### 移除主機$/,/^### /p' "$BATS_TEST_DIRNAME/../README.md")
+    warning=$(grep -E -- '--offline.*開機.*IP' <<< "$section")
+    [[ $warning =~ (別的|不同|其他|新|另).*IP && $warning =~ 原.*保留.*IP ]]
+    [[ $warning =~ (不能|無法|不可).*主機端.*先.*重新上線.*再.*移除 ]]
+}

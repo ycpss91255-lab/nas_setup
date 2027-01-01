@@ -38,6 +38,7 @@ teardown() {
     if [ -f "$T/passwd" ]; then restore "$T/passwd" /etc/passwd; fi
     if [ -f "$T/root-ssh-created" ]; then rmdir /root/.ssh; fi
     rm -f "$nas"
+    if [[ -n ${other_dropin:-} ]]; then rm -f "$other_dropin"; fi
     restore "$T/bashrc" /etc/bash.bashrc
     rm -f "$dropin" "$filter" "$rules" "$plugin" /etc/audit/syslog.conf.bak-nas "$history_file"
     common_teardown
@@ -591,4 +592,17 @@ audit_events() {
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
     audit_events
     exercise_filter unrelated "$raw" "$interpreted"
+}
+
+@test "移除稽核設定時只刪除空的 auditd.service.d" {
+    s here
+    other_dropin=$(mktemp "${dropin%/*}/other_dropin.XXXXXX")
+    echo keep > "$other_dropin"
+    s remove
+    [ ! -e "$dropin" ]
+    [ "$(cat "$other_dropin")" = keep ]
+    rm "$other_dropin"
+    s here
+    s remove
+    [ ! -e "${dropin%/*}" ]
 }
