@@ -2048,7 +2048,7 @@ personal() {
     stub chgrp
     run one_here --session-id personal --from homes --login installer --session-pubkey "$T/personal.pub"
     [ "$status" -eq 0 ]
-    [[ "$(steps | tr '\n' ' ')" == *"install-home-perms.sh onboard/session-key.sh renew ldap/install-nas-folders.sh"* ]]
+    [[ "$(steps | tr '\n' ' ')" == *"install-home-perms.sh onboard/session-key.sh onboard/language.sh renew ldap/install-nas-folders.sh"* ]]
     grep -Fq "session-key.sh here --user ldapuser --pubkey $T/personal.pub" "$T/log/steps"
     grep -q -- '--allow-users .*ldapuser' "$T/log/steps"
     grep -Fq -- "--admin-pubkey $T/key.pub" "$T/log/steps"
