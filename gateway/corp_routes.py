@@ -287,7 +287,9 @@ def read_state():
     alerted = state.get("alerted", False)
     if type(alerted) is not bool or (alerted and state["failures"] == 0):
         raise ValueError
-    if not all(nonnegative(state.get(key, 0)) for key in ("count", "success")):
+    if not all(nonnegative(state.get(key, 0)) for key in ("count", "success", "since")):
+        raise ValueError
+    if state.get("since", 0) > 4294967295:
         raise ValueError
     seen = state.get("seen", {})
     if not isinstance(seen, dict):
@@ -301,6 +303,10 @@ def read_state():
     return state
 
 
+def alert_time(timestamp):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
+
+
 def track(cfg, full=False):
     try:
         state = read_state()
@@ -311,23 +317,34 @@ def track(cfg, full=False):
         log("狀態檔損毀已重建", "warning")
     failures = state.get("failures", 0)
     state.setdefault("alerted", False)
+    now = int(time.time())
+    if failures:
+        state.setdefault("since", now)
+    notice = None
     try:
-        sync(cfg, state, int(time.time()), full)
+        sync(cfg, state, now, full)
     except Exception:
         failures += 1
         state["failures"] = failures
-        level = "info"
+        if failures == 1:
+            state["since"] = now
         if failures >= int(cfg["FAIL_ALERT"]) and not state["alerted"]:
-            level = "err"
+            notice = f"Corp routes sync failing: {failures} failures in a row since {alert_time(state['since'])}.", "err"
             state["alerted"] = True
-        log(f"路由同步連續失敗 {failures} 次", level)
+        else:
+            notice = f"路由同步連續失敗 {failures} 次", "info"
         raise SyncFailure from None
     else:
+        if state["alerted"]:
+            notice = f"Corp routes sync recovered at {alert_time(now)} (failing since {alert_time(state['since'])}).", "err"
+        elif failures:
+            notice = "路由同步已恢復", "info"
         state.update(failures=0, alerted=False)
-        if failures:
-            log("路由同步已恢復")
+        state.pop("since", None)
     finally:
         write(STATE, json.dumps(state), 0o600)
+        if notice:
+            log(*notice)
         write(METRIC, f"""corp_routes_sync_ok {int(not state['failures'])}
 corp_routes_consecutive_failures {state['failures']}
 corp_routes_count {state.get('count', 0)}
