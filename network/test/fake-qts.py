@@ -172,6 +172,9 @@ def main():
             print(os.environ["FAKE_QTS_COMBO"])
             return
         combo(data)
+        if os.environ.get("FAKE_QTS_COMBO_LOST"):
+            print("ssh: connection lost", file=sys.stderr)
+            sys.exit(255)
         return
     if path.startswith("/netmgr/api.fcgi/api/asd"):
         assert method == "GET" and path.endswith("?sid=sid0001&issue_no=4242")

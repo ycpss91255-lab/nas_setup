@@ -1049,6 +1049,30 @@ withlist() {
     ! grep -Eq -- '--cacert|--pinnedpubkey' "$T/log/calls" || false
 }
 
+@test "add-host:api 的每次 SSH 都有整體時限" {
+    cat > "$T/bin/timeout" <<'EOF'
+#!/bin/bash
+echo "timeout $*" >> "$T/log/timeout"
+exec /usr/bin/timeout "$@"
+EOF
+    chmod 755 "$T/bin/timeout"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -Ec '^timeout [0-9]+ ssh -T ' "$T/log/timeout")" -eq 3 ]
+    ! grep -Eq 'secret|c2VjcmV0|sid0001|pwd=' "$T/log/timeout" || false
+}
+
+@test "add-host:寫入後 SSH 斷線時不重送，讀回確認並顯示原因" {
+    export FAKE_QTS_COMBO_LOST=1
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"改用讀回"* ]]
+    [[ "$output" == *"connection lost"* ]]
+    [ "$(grep -c '^combo ' "$T/log/qts")" -eq 1 ]
+}
+
 @test "add-host:curl 不讀 ~/.curlrc、不走 proxy" {
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -eq 0 ]

@@ -206,6 +206,21 @@ full_config() {
     printf '192.0.2.1 jump gw\n192.0.2.4 sim\n' > hosts
 }
 
+@test "輪詢時 SSH 斷一次會繼續等結果，不重送寫入" {
+    echo asd > drop
+    invoke prepare
+    [ "$status" = 0 ]
+    [ "$(xargs < calls)" = 'authLogin.cgi combo asd asd' ]
+}
+
+@test "寫入後 SSH 斷線時失敗並顯示原因，不重送寫入" {
+    echo combo > drop
+    invoke prepare
+    [ "$status" != 0 ]
+    [[ "$output" == *"ssh: 連線中斷"* ]]
+    [ "$(xargs < calls)" = 'authLogin.cgi combo' ]
+}
+
 @test "切換遇到兩步驟驗證時只登入一次，不切換也不寫入" {
     full_config
     echo need_2sv > mode
