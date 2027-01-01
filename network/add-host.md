@@ -53,7 +53,7 @@ bash network/add-host.sh rename node-1 node-2 --yes
 
 可加 `--config FILE`。新名被其他主機使用就停止。連線到 NAS 時嚴格驗證 SSH 主機金鑰，禁止自動更新。helper 和 api 都先嘗試沿用 MAC、IP 加入新名。只有在明確回報 MAC 重複且原設定未變時，才刪舊、加新，這段時間保留可能短暫中斷。若小幫手已取走刪除請求且兩輪 HELPER_WAIT 都逾時，或第一輪逾時後查詢狀態時斷線或收到空回覆，會繼續輪詢，直到收到結果或確認舊保留消失。若一直沒有回報且無法確認舊保留消失，等待沒有固定上限。刪除後讀回失敗、比對不符或舊保留已消失卻未收到結果時，會嘗試用原 MAC、IP 加回舊名、驗證並報錯停止。若新名可能已加入（例如再次新增後未收到結果），只在讀回確認僅少了舊名時才加回，避免重複保留。完成後讀回 DHCP，驗證 DNS 新名正反解與舊名消失。
 
-修改 DHCP 前會向 DNS_SERVER 查詢新 FQDN 和新別名的 A 記錄。任一答案指向其他 IP 或查詢失敗就停止。寫入後，新 FQDN 的 A 記錄必須只有原 IP。NAS DNS 原本只有 FQDN 就只改 FQDN，同列有別名才一起改。本機 hosts 的別名獨立更新。HOSTS_LIST 只改既有項目，原本沒有這台就不新增。
+修改 DHCP 前會向 DNS_SERVER 查詢新 FQDN 和新別名的 A 記錄。任一答案指向其他 IP 或查詢失敗就停止。改名會在 NAS 的 `lab.hosts` 同一行寫入原 IP、新 FQDN 和 `<HOSTS_PREFIX>.<新名>`。原本只有 FQDN 時會補上別名，分成兩行時會合併。寫入後會確認舊 FQDN 和舊別名已消失，新 FQDN 和新別名都只解析到原 IP。別名快取尚未更新時沿用下方 NAS DNS 的警告規則。HOSTS_LIST 只改既有項目，原本沒有這台就不新增。
 
 保留 SSH 萬用字元。修改 DHCP 前先用 `ssh -G` 檢查新名是否已指向其他目的地，以及帳號、IdentityFile 或 HostKeyAlias 是否因萬用字元匹配範圍改變而不同。遇到明列的舊名時，會在暫存目錄依序重建使用者設定 `~/.ssh/config`、系統設定 `/etc/ssh/ssh_config` 和各自的多層 Include（測試時可用 `SSH_SYSTEM_CONFIG` 指定系統設定檔），代入站點檔的 Host 和 Match originalhost 改名結果。續跑時也會預檢並核對原設定摘要。對短名和前綴名逐一比對預設帳號與 Match 明列的帳號，包含引號內以逗號分隔的清單。改名後 HostName、帳號、金鑰路徑或 HostKeyAlias 與預期不符時，還原本次 SSH 修改並停止。
 

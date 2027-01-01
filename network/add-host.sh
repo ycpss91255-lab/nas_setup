@@ -238,7 +238,6 @@ fi
 LOCAL_FILES=("${C[SSH_CONF]}")
 [ -z "${C[HOSTS_LIST]}" ] || LOCAL_FILES+=("${C[HOSTS_LIST]}")
 for f in "${LOCAL_FILES[@]}"; do
-    if [ "$ACTION" = rename ] && [ "$f" = "${C[HOSTS_FILE]}" ] && [ ! -e "$f" ]; then continue; fi
     [ -r "$f" ] || die "讀不到 $f"
     [ "$DRY" = 1 ] || [ -w "$f" ] || die "沒辦法寫入 $f"
 done
@@ -931,14 +930,17 @@ rename_host() {
     helper_ip_ok "$IP" || die "$WHY"
     python3 "$HERE/rename_state.py" dns-preflight "${C[DNS_SERVER]}" "$NEW" "${C[DOMAIN]}" "${C[HOSTS_PREFIX]}" "$IP" || die "NAS DNS 預檢失敗"
     [ "$DRY" = 1 ] || lock
-    for kind in dns hosts ssh list; do
+    for kind in dns ssh list; do
         case "$kind" in
             dns) base=lab.hosts ;;
-            hosts) base=ws.orig ;;
             ssh) base=ssh.orig ;;
             list) base=hl.orig ;;
         esac
         "${PY[@]}" rename "$kind" "$WORK/$base" "$NAME" "$NEW" "$IP" "${C[DOMAIN]}" "${C[HOSTS_PREFIX]}" "${C[SSH_PREFIX]}" > "$WORK/$kind.new" || die "無法改名 $kind"
+        if [ "$kind" = dns ]; then
+            "${PY[@]}" dns-insert "$WORK/dns.new" "$IP" "$NEW.${C[DOMAIN]}" "${C[HOSTS_PREFIX]}.$NEW" > "$WORK/dns.merged"
+            mv "$WORK/dns.merged" "$WORK/dns.new"
+        fi
         cmp -s "$WORK/$base" "$WORK/$kind.new" || NEED+=("$kind")
     done
     if [ "$saved" = done ] && [ "${#NEED[@]}" -gt 0 ]; then die "已完成的改名與現況不符"; fi
@@ -968,15 +970,11 @@ rename_host() {
     fi
     rename_state dhcp
     if has dns; then put_dns "$WORK/dns.new"; fi
-    if has hosts; then write_local "$WORK/hosts.new" "${C[HOSTS_FILE]}" "$WORK/ws.orig"; fi
     if has list; then write_local "$WORK/list.new" "${C[HOSTS_LIST]}" "$WORK/hl.orig"; fi
     wait_dns absent "$IP"
     FQDN="$NEW.${C[DOMAIN]}"
+    WNAME="${C[HOSTS_PREFIX]}.$NEW"
     wait_dns present "$IP"
-    if [ -e "${C[HOSTS_FILE]}" ] && grep -Fq "${C[HOSTS_PREFIX]}.$NEW" "$WORK/hosts.new"; then
-        WNAME="${C[HOSTS_PREFIX]}.$NEW"
-        wait_hosts present "$IP"
-    fi
     if awk -v n="$NEW" '$1==n{found=1} END{exit !found}' "$WORK/list.new"; then check_list present; fi
     report_fails "$old -> $NEW 驗證失敗"
     rename_state dns

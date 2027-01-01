@@ -667,12 +667,12 @@ def check_dns(address):
     if not address or [r[0] for r in records if fqdn in r[1:]] != [address]:
         return True
     alias = c["HOSTS_PREFIX"] + "." + new
-    addresses = [r[0] for r in records if alias in r[1:]]
-    if addresses != ([address] if (state or {}).get("dns_alias", bool(addresses)) else []):
+    if [r[0] for r in records if alias in r[1:]] != [address]:
         return True
+
     def stale():
         ptr = {name.rstrip(".").lower() for name in query("-x", address)}
-        return (query(fqdn, "A") != [address] or query(alias, "A") != addresses
+        return (query(fqdn, "A") != [address] or query(alias, "A") != [address]
                 or fqdn.lower() not in ptr or (old + "." + c["DOMAIN"]).lower() in ptr
                 or (c["HOSTS_PREFIX"] + "." + old).lower() in ptr
                 or bool(query(old + "." + c["DOMAIN"], "A") or query(c["HOSTS_PREFIX"] + "." + old, "A")))
@@ -687,7 +687,7 @@ def check_dns(address):
     return False
 
 
-def check_local(key, path, address):
+def check_local(key, path):
     text = path.read_text()
     if token.search(text):
         return True
@@ -696,9 +696,6 @@ def check_local(key, path, address):
         found = [row for row in rows if row and row[0] == new]
         expected = (state or {}).get("listed", bool(found))
         return found != ([[new, c["SSH_PREFIX"] + "." + new]] if expected else [])
-    if key == "HOSTS_FILE":
-        alias = c["HOSTS_PREFIX"] + "." + new
-        return not address or [r[0] for r in rows if alias in r[1:]] != [address]
     if key == "SSH_CONF":
         profile = rename_state.profile(path, c["SSH_PREFIX"], c["DOMAIN"], new, new)
         if state and profile != state["profile"]:
@@ -766,16 +763,13 @@ def check():
         errors.append("DHCP")
         print("無法檢查:DHCP", exc)
     inspect_item("NAS DNS", lambda: check_dns(address))
-    for key in ("HOSTS_FILE", "SSH_CONF", "HOSTS_LIST"):
+    for key in ("SSH_CONF", "HOSTS_LIST"):
         if not net.get(key) and (key != "HOSTS_LIST" or (state or {}).get("listed")):
             print(f"無法檢查:未設定 {key}")
             errors.append(key)
         elif net.get(key):
             path = Path(net[key])
-            if key == "HOSTS_FILE" and not path.exists():
-                print("略過不存在的 hosts", path)
-                continue
-            inspect_item(path, lambda: check_local(key, path, address))
+            inspect_item(path, lambda: check_local(key, path))
     inspect_item("Zabbix", check_zabbix)
     inspect_item(c["NODES_FILE"], lambda: check_nodes(address))
     inspect_item(c["ACCESS_FILE"], lambda: check_access(address))
@@ -790,7 +784,7 @@ def check():
 def apply():
     if Path(c["ADD_HOST"]).read_bytes() != (here.parent / "network/add-host.sh").read_bytes():
         raise ValueError("ADD_HOST 與同一 repo 的 network/add-host.sh 版本不同")
-    print(f"{old} -> {new} 依序更新 DHCP、DNS、hosts、SSH、主機清單、主機、監控、known_hosts 和文件")
+    print(f"{old} -> {new} 依序更新 DHCP、NAS DNS、SSH、主機清單、主機、監控、known_hosts 和文件")
     host, hostid = zabbix()
     if state and state["hostid"] and hostid != state["hostid"]:
         raise ValueError("Zabbix hostid 與狀態檔不符")
@@ -878,8 +872,6 @@ def apply():
     else:
         initial = None
     if initial:
-        dns = records_in(read_nas(net["DNS_HOSTS"]))
-        initial["dns_alias"] = any(c["HOSTS_PREFIX"] + "." + name in row[1:] for row in dns for name in (old, new))
         if net.get("HOSTS_LIST"):
             rows = records_in(Path(net["HOSTS_LIST"]).read_text())
             initial["listed"] = any(row and row[0] in (old, new) for row in rows)
