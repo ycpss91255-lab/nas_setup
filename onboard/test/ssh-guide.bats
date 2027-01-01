@@ -158,6 +158,15 @@ build() {
     [ "$(cat "$T/out/old/file")" = keep ]
 }
 
+@test "build --strict 列出雙向缺漏的主機且不輸出檔案" {
+    template
+    run build --strict
+    [ "$status" -ne 0 ]
+    grep -Fq '範本沒有 host-e' "$T/err"
+    grep -Fq '主機清單沒有 host-d' "$T/err"
+    [ ! -e "$T/out" ]
+}
+
 @test "build 從腳本旁複製 user-ssh-key.sh，和 README.md 一樣從工作目錄移入每個代號" {
     template
     cp "$script" "$T/ssh-guide.sh"
@@ -330,6 +339,21 @@ nas() {
 set -euo pipefail
 echo "$PWD $*" >> "$T/acl"
 [[ -z ${FAIL_FILE_ACL:-} || "$*" != *"u::rw-,"* ]] || exit 1
+SH
+    cat > "$T/remote/getfacl" <<'SH'
+#!/bin/bash
+set -eu
+path=${!#}
+if [[ -d $path ]]; then owner=rwx; perm=r-x; else owner=rw-; perm=r--; fi
+line=$(grep -F " $path" "$T/acl" | tail -1)
+[[ $line == *g:*":$perm,g:"* ]] || exit 0
+admin=${line#*,g:}
+admin=${admin#*,g:}
+admin=${admin%%:*}
+gid=${line##*,g:}
+gid=${gid%%:*}
+[[ $* != *-n* ]] || admin=5300
+printf 'user::%s\ngroup::---\ngroup:%s:%s\ngroup:%s:%s\nmask::%s\nother::---\n' "$owner" "$gid" "$perm" "$admin" "$perm" "$perm"
 SH
     chmod +x "$T/remote/"*
 }
