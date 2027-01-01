@@ -623,6 +623,15 @@ confdir() {
     calls | grep -q 'stop lab-ports-rollback.service'
 }
 
+@test "on 等待確認時重跑 add,不卸載也不停掉自動退回" {
+    pp add --config "$T/conf"; pp confirm; pp off; pp on
+    : > "$T/calls"
+    pp add --config "$T/conf"
+    table
+    [ -e "$PP_ROOT/run/lab-ports/on" ]
+    ! calls | grep -q 'stop lab-ports-rollback' || false
+}
+
 @test "on 等待確認時又 off,就算寫入磁碟失敗也不能再確認" {
     pp add --config "$T/conf"; pp confirm; pp off; pp on
     stub sync 'exit 1'

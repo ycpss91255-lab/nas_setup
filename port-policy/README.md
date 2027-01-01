@@ -71,6 +71,8 @@ sudo bash port-policy/port-policy.sh add --config ../conf/port-policy
 scp -r port-policy/port-policy.sh ../conf/port-policy <管理帳號>@<主機>:
 ```
 
+`scp` 不會刪掉遠端的舊檔。在工作站刪過設定檔時，先刪掉遠端家目錄的 `port-policy` 資料夾再複製，不然舊設定會繼續套用。
+
 再登入那台，在家目錄套用：
 
 ```bash
