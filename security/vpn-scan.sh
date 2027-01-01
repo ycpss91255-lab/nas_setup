@@ -29,6 +29,7 @@ grab() {
     local label=$1 path=$2 state
     shift 2
     REPLY=$("$@" 2>/dev/null) && return 0
+    [[ $(field "${path%%/fd/*}" State) == [ZX] ]] && return 1
     sleep 0.1
     REPLY=$("$@" 2>/dev/null) && return 0
     state=$(field "${path%%/fd/*}" State)
@@ -133,20 +134,22 @@ scan_ports() {
 }
 
 scan_network() {
-    local ns
-    local -a retry=()
+    local ns round
+    local -a left=() retry=()
     collect_namespaces
     (( ${#handles[@]} )) || { gap 網路 '讀不到任何網路命名空間'; return; }
-    for ns in "${!handles[@]}"; do
-        read_namespace "$ns" "${handles[$ns]}" || retry+=("$ns")
-    done
-    if (( ${#retry[@]} )); then
-        collect_namespaces
-        for ns in "${retry[@]}"; do
+    left=("${!handles[@]}")
+    for round in 1 2 3; do
+        retry=()
+        for ns in "${left[@]}"; do
             [[ ${handles[$ns]:-} ]] || continue
-            read_namespace "$ns" "${handles[$ns]}" || gap 網路 "$ns 讀不到"
+            read_namespace "$ns" "${handles[$ns]}" || retry+=("$ns")
         done
-    fi
+        left=("${retry[@]}")
+        (( ${#left[@]} && round < 3 )) || break
+        collect_namespaces
+    done
+    for ns in "${left[@]}"; do gap 網路 "$ns 讀不到"; done
     report_lost 網路
 }
 
