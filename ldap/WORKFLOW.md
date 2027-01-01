@@ -240,24 +240,20 @@ bash cleanup-ldap-user.sh --user <帳號> --nas <NAS_IP> --domain <LDAP_DOMAIN> 
 
 ## 4. remove:移除節點(或重裝)
 
-全部在你的電腦執行，用節點的**本機管理員**登入(移除 LDAP 後 LDAP 帳號就登不進去)。沒裝過的略過:
+在管理用電腦的 `ldap/` 目錄執行 [remove-host.sh](../onboard/remove-host.sh)。先預覽並核對名稱、IP、登入者和要移除的項目，確認後再加 `--apply`。主機端用 `--user` 指定的本機管理帳號登入，所有本機帳號都保留。
 
 ```sh
-bash install-docker-access.sh --remove --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../monitor/client/remove-gpu-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../monitor/client/remove-node-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../syslog/remove-syslog.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash ../desktop/remove-desktop-fixes.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>
-bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
+bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號>
+bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 ```
 
-不再使用這台的話，再到其他地方拿掉它:
+腳本先移除節點設定，再處理 Zabbix 和 `nodes.yml`（需要 `monitor/zabbix/add-node.sh`）、NAS 的 NFS 允許名單、DHCP 保留、DNS、SSH 設定和主機清單。主機已關機或拆走時可加 `--offline`，主機端會列為「沒有清到」。請核對結尾的未涵蓋項目，特別是監控與 SSH 連線說明的重建和發佈。密碼、續跑與結束碼見[移除主機](../onboard/README.md#移除主機)。
 
-- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 一定要拿掉這台的 IP。
-- **監控**:從 `nodes.yml` 刪掉這台，再到 Zabbix 網頁刪除主機(見 [monitor/README.md「加減機器」](../monitor/README.md#加減機器))。
-- **DHCP 保留**:刪掉這台的保留 IP(見 [dhcp/README.md](../dhcp/README.md))。
-- **DNS 紀錄**:有替這台建名稱的話一併刪掉。
+需要個別處理時可直接使用各模組。
+
+- 監控與紀錄可用 [GPU exporter](../monitor/client/remove-gpu-exporter.sh)、[node exporter](../monitor/client/remove-node-exporter.sh)、[主機稽核](../onboard/host-audit.sh)、[syslog](../syslog/remove-syslog.sh)。
+- 節點設定可用 [Docker 存取權](install-docker-access.sh)、[rootless Docker](install-rootless-docker.sh)、[NAS 掛載](remove-nas-folders.sh)、[家目錄權限](install-home-perms.sh)、[桌面修正](../desktop/remove-desktop-fixes.sh)、[SSSD](remove-sssd-ldap.sh)、[LDAP CA](install-ldap-ca.sh)、[APT 自動更新](../onboard/apt-hold.sh)。
+- NAS 與網路可用 [NFS 允許名單](nas-nfs-access.sh)、[DHCP、DNS 與主機清單](../network/add-host.sh)。監控另見[加減機器](../monitor/README.md#加減機器)。
 
 腳本不會還原的:
 

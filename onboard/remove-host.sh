@@ -1,0 +1,433 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+用法
+  bash onboard/remove-host.sh <名稱> [選項]
+
+預設唯讀預覽。執行時必須在終端機重新輸入名稱。
+  --apply                  確認後依序移除主機設定、監控、NFS、網路與連線說明清單
+  --user NAME              必填，登入主機與 sudo 用的自己的管理帳號（不讀設定檔的 ADMIN_USER）
+  --offline                主機已關機或拆走，略過主機端
+  --ip IP                  名稱和狀態檔都查不到時指定保留 IP
+  --config FILE            預設為 repo 上一層的 conf/onboard.conf
+  --add-host-config FILE   預設用 ADD_HOST_CONF 或 repo 上一層的 conf/add-host.conf
+  --nas-user NAME          NAS 管理員帳號，預設用 NAS_USER
+  --nas-pw-file FILE       NAS 密碼檔（repo 外，600 或 400）
+  --sudo-pw-file FILE      主機管理帳號的 sudo 密碼檔（同上）
+  --guide-dir DIR          移除 hosts.list 和 access.tsv 中的紀錄
+  -h, --help               顯示說明
+
+結束碼 0 可執行或全部完成，1 失敗，2 有未涵蓋或沒有清到的項目，3 主機檢查擋下。
+TXT
+}
+
+die() { echo "錯誤：$*" >&2; exit 1; }
+
+REPO="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
+ROOT="${ONBOARD_ROOT:-$REPO}"
+CONFDIR="$(dirname "$REPO")/conf"
+CONFIG="$CONFDIR/onboard.conf"
+AH_CONF="${ADD_HOST_CONF:-$CONFDIR/add-host.conf}"
+NAME="" ADMIN="" IP_ARG="" NAS_USER="" NAS_PW="" SUDO_PW="" GUIDE=""
+APPLY=0 OFFLINE=0 DONE_HOST=0
+WORK="" REMOTE="" TEMP=""
+HOST_SSH=()
+
+cleanup() {
+    local rc=$1
+    trap - EXIT
+    if [[ ${2:-} == unexpected && $rc != 0 && $rc != 3 ]]; then rc=1; fi
+    if [[ -n $REMOTE ]]; then
+        "${HOST_SSH[@]}" "rm -rf -- $REMOTE" </dev/null || { echo "無法刪除遠端暫存目錄 $REMOTE" >&2; rc=1; }
+    fi
+    if [[ -n $TEMP ]]; then rm -f -- "$TEMP" || rc=1; fi
+    if [[ -n $WORK ]]; then rm -rf -- "$WORK" || rc=1; fi
+    if ((rc == 1 || rc == 3)); then echo "修好後再跑一次同一個指令會接著做" >&2; fi
+    exit "$rc"
+}
+trap 'cleanup "$?" unexpected' EXIT
+trap 'exit 1' INT TERM HUP
+
+check_name() {
+    [[ $NAME =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "名稱不合規則（小寫英數字與 -）"
+    [[ -n $ADMIN ]] || die "要用 --user 指定自己的管理帳號"
+    [[ $ADMIN =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]] || die "管理帳號不正確"
+    case "$ADMIN" in nas-gpu-exporter|malcontent-webd|malcontent-timer-ext-agent|malcontent-timerd) die "管理帳號與服務帳號同名" ;; esac
+}
+
+homes() {
+    if [[ -d /home ]]; then find /home -mindepth 1 -maxdepth 1 -type d -printf '%p（擁有者 %u）\n'; fi
+}
+
+check_host() {
+    local actual users shims containers blocked=0
+    actual="$(hostname)"
+    if [[ $actual != "$NAME" ]]; then
+        echo "hostname 不符，預期 $NAME，實際 $actual" >&2
+        if [[ $1 == here ]]; then exit 3; fi
+        exit 1
+    fi
+    users="$(who | awk -v a="$ADMIN" 'NF && $1!=a {print}')"
+    shims="$(ps -eo user=,args= | awk '$1!="root" && $2 ~ /(^|\/)containerd-shim(-[^ ]*)?$/ {print}')"
+    if [[ -n $users ]]; then echo "其他登入者：$users"; blocked=1; fi
+    if [[ -n $shims ]]; then echo "rootless 容器：$shims"; blocked=1; fi
+    if [[ $1 == here ]]; then
+        export DOCKER_HOST=unix:///var/run/docker.sock
+        unset DOCKER_CONTEXT
+        if command -v docker >/dev/null; then
+            containers="$(docker ps --format '{{.Names}}' | awk 'NF && $0!="nas-node-exporter" && $0!="nas-gpu-exporter"')" ||
+                die "無法檢查系統 Docker 容器"
+            if [[ -n $containers ]]; then echo "執行中的容器：$containers"; blocked=1; fi
+        elif [[ -S /run/docker.sock ]]; then
+            die "缺少 docker，無法檢查執行中的容器"
+        fi
+    else
+        homes
+    fi
+    if ((blocked)); then exit 3; fi
+}
+
+module() {
+    echo "執行 $*"
+    bash "$ROOT/$1" "${@:2}" </dev/null || die "$1 失敗"
+}
+
+here() {
+    ((EUID == 0)) || die "here 需要 root"
+    while (($#)); do
+        case "$1" in
+            --name) NAME="${2:?}" ;;
+            --admin) ADMIN="${2:?}" ;;
+            *) die "here 不接受 $1" ;;
+        esac
+        shift 2
+    done
+    check_name
+    check_host here
+    module monitor/client/remove-gpu-exporter.sh here
+    module monitor/client/remove-node-exporter.sh here
+    if [[ -e /etc/audit/rules.d/50-nas-audit.rules || -e /etc/profile.d/nas-history.sh ||
+          -e /etc/systemd/system/auditd.service.d/nas-killmode.conf || -e /etc/rsyslog.d/40-nas-audit-filter.conf ]]; then
+        module onboard/host-audit.sh remove
+    else
+        echo "已經沒有主機稽核設定"
+    fi
+    module syslog/remove-syslog.sh here
+    module ldap/install-docker-access.sh remove --yes
+    module ldap/install-rootless-docker.sh remove
+    module ldap/remove-nas-folders.sh here
+    module ldap/install-home-perms.sh remove
+    module desktop/remove-desktop-fixes.sh here
+    module ldap/remove-sssd-ldap.sh here
+    if [[ -e /etc/ssl/nas-ldap-ca.pem ]]; then
+        module ldap/install-ldap-ca.sh remove
+    else
+        echo "已經沒有 LDAP CA"
+    fi
+    module onboard/apt-hold.sh remove
+    echo "保留，沒有刪"
+    homes
+    if [[ -d /var/lib/rootless-docker ]]; then echo "/var/lib/rootless-docker 存在"; else echo "/var/lib/rootless-docker 不存在"; fi
+}
+
+if [[ ${1:-} == here && ( ${2:-} == --name || ${2:-} == --admin ) ]]; then
+    shift
+    here "$@"
+    exit 0
+fi
+
+while (($#)); do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --apply) APPLY=1 ;;
+        --offline) OFFLINE=1 ;;
+        --user|--ip|--config|--add-host-config|--nas-user|--nas-pw-file|--sudo-pw-file|--guide-dir)
+            [[ -n ${2:-} && $2 != --* ]] || die "$1 要給值"
+            case "$1" in
+                --user) ADMIN=$2 ;;
+                --ip) IP_ARG=$2 ;;
+                --config) CONFIG=$2 ;;
+                --add-host-config) AH_CONF=$2 ;;
+                --nas-user) NAS_USER=$2 ;;
+                --nas-pw-file) NAS_PW=$2 ;;
+                --sudo-pw-file) SUDO_PW=$2 ;;
+                --guide-dir) GUIDE=$2 ;;
+            esac
+            shift ;;
+        -*) die "不認得的參數 $1" ;;
+        *) [[ -z $NAME ]] || die "一次只能移除一台主機"; NAME=$1 ;;
+    esac
+    shift
+done
+[[ -n $NAME ]] || die "需要主機名稱，請看 --help"
+
+declare -A A=() C=()
+read_config() {
+    local line value
+    [[ -f $2 && -r $2 ]] || die "讀不到設定檔 $2"
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
+        value=${BASH_REMATCH[2]}
+        value=${value%"${value##*[! ]}"}
+        if [[ $1 == A ]]; then A[${BASH_REMATCH[1]}]=$value; else C[${BASH_REMATCH[1]}]=$value; fi
+    done < "$2"
+}
+
+read_config A "$AH_CONF"
+[[ ${A[DHCP_MODE]:-helper} == helper ]] || die "需要 DHCP_MODE=helper，api 模式會再問密碼與驗證碼"
+read_config C "$CONFIG"
+check_name
+NAS_USER=${NAS_USER:-${A[NAS_USER]:-}}
+[[ ${A[NAS_SSH]:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "NAS_SSH 不正確"
+[[ ${A[HOSTS_PREFIX]:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "HOSTS_PREFIX 不正確"
+ALIAS="${A[HOSTS_PREFIX]}.$NAME"
+
+outside_repo() {
+    local d path
+    path="$(readlink -f -- "$1")" || die "無法確認路徑 $1"
+    for d in "$REPO" "$ROOT"; do
+        [[ $path/ != "$(readlink -f -- "$d")"/* ]] || die "密碼檔不能放在 repo 裡"
+    done
+}
+for f in "$NAS_PW" "$SUDO_PW"; do
+    [[ -n $f ]] || continue
+    [[ -f $f && -r $f && -s $f ]] || die "密碼檔為空或讀不到 $f"
+    outside_repo "$f"
+    case "$(stat -c %a -- "$f")" in 600|400) ;; *) die "密碼檔權限要是 600 或 400" ;; esac
+    [[ -n $(head -n1 -- "$f") ]] || die "密碼檔第一行不能是空的"
+done
+
+rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@" </dev/null; }
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/remove-host"
+STATE="$STATE_DIR/$NAME"
+saved="" completed=""
+if [[ -e $STATE || -L $STATE ]]; then
+    [[ -f $STATE && ! -L $STATE && -O $STATE && $(stat -c %a "$STATE") == 600 ]] || die "狀態檔必須屬於目前帳號且權限為 600"
+    read -r saved completed < "$STATE" || die "無法讀取狀態檔"
+fi
+IP="$(getent hosts "$ALIAS" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+IP=${IP:-${saved:-$IP_ARG}}
+[[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
+[[ $IP =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || die "IPv4 格式不正確 $IP"
+for octet in ${IP//./ }; do ((10#$octet <= 255)) || die "IPv4 格式不正確 $IP"; done
+[[ -z $IP_ARG || $IP_ARG == "$IP" ]] || die "--ip 與查到的 $IP 不同"
+if [[ $saved == "$IP" && $completed == "done" ]]; then DONE_HOST=1; fi
+if [[ -n $IP_ARG || -n $saved && -n ${A[DNS_HOSTS]:-} ]]; then
+    [[ ${A[DNS_HOSTS]:-} =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DNS_HOSTS 不正確"
+    dns="$(rssh "cat ${A[DNS_HOSTS]}")" || die "讀不到 NAS DNS"
+    awk -v ip="$IP" -v alias="$ALIAS" -v fqdn="$NAME.${A[DOMAIN]:-}" '
+        {sub(/#.*/, "")}
+        $1==ip {for(i=2;i<=NF;i++) if($i!=alias && $i!=fqdn) exit 1}
+    ' <<< "$dns" || die "$IP 在 NAS DNS 屬於別的名稱"
+fi
+
+echo "移除預覽 $NAME（$IP）"
+network=(bash "$ROOT/network/add-host.sh" remove "$NAME" --config "$AH_CONF")
+plan="$("${network[@]}" --dry-run </dev/null)" || { echo "$plan"; die "add-host 預檢失敗"; }
+echo "$plan"
+network_status=要做
+if [[ $plan == *"沒有 $NAME 的設定，沒有變更"* ]]; then network_status=已經沒有; fi
+plan_ip="$(awk '/^IP:/{sub(/^IP:/,"",$1); print $1}' <<< "$plan")"
+[[ -z $plan_ip || $plan_ip == 無 || $plan_ip == "$IP" ]] || die "add-host 的 IP $plan_ip 與 $IP 不同"
+
+exports="$(rssh 'cat /etc/exports')" || die "讀不到 NAS 的 /etc/exports"
+shares="$(awk -v ip="$IP" '
+    {sub(/#.*/, ""); p=$1; gsub(/"/,"",p); n=split(p,a,"/"); s=a[n]
+     for(i=2;i<=NF;i++){
+        split($i,b,"(")
+        if(b[1]!=ip) continue
+        if(s !~ /^[A-Za-z0-9._-]+$/) exit 1
+        if(!seen[s]++) {printf "%s%s",sep,s; sep=","}
+     }}
+' <<< "$exports")" || die "NFS 資料夾名稱無法交給 nas-nfs-access.sh"
+zabbix="$ROOT/monitor/zabbix/add-node.sh"
+z_status=未涵蓋
+if [[ -f $zabbix ]]; then z_status=要做; fi
+nfs_status=已經沒有
+if [[ -n $shares ]]; then nfs_status=要做; fi
+
+port_open() {
+    if command -v nc >/dev/null; then
+        nc -z -w 8 "$IP" 22 </dev/null 2>/dev/null
+    else
+        timeout 8 bash -c "exec 3<>/dev/tcp/$IP/22" 2>/dev/null
+    fi
+}
+
+probe_host() {
+    local target=$IP g identity=${C[SSH_IDENTITY]:-} rc=0
+    HOST_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o UpdateHostKeys=no)
+    g="$(ssh -G "$NAME" 2>/dev/null)" || die "無法讀取 SSH 設定"
+    if awk -v alias="$ALIAS" -v name="$NAME" '
+        $1=="hostkeyalias" && $2==alias {found=1}
+        $1=="hostname" && $2!=name {found=1}
+        END{exit !found}' <<< "$g"; then
+        target=$NAME
+    else
+        HOST_SSH+=(-o "HostKeyAlias=$ALIAS")
+    fi
+    if [[ -n $identity ]]; then
+        if [[ $identity == \~/* ]]; then identity="$HOME/${identity:2}"; fi
+        HOST_SSH+=(-i "$identity" -o IdentitiesOnly=yes)
+    fi
+    HOST_SSH+=("$ADMIN@$target")
+    {
+        echo 'set -euo pipefail'
+        declare -f homes check_host
+        printf 'NAME=%q ADMIN=%q\ncheck_host preview\n' "$NAME" "$ADMIN"
+    } | "${HOST_SSH[@]}" 'bash -s' || rc=$?
+    case $rc in
+        0|3) blocked=$rc ;;
+        255)
+            if port_open; then die "22 埠可連線，但 SSH 登入失敗，請檢查帳號與金鑰"; fi
+            die "22 埠連不上，確認主機已關機或拆走後加 --offline 重跑" ;;
+        *) die "主機端唯讀檢查失敗" ;;
+    esac
+}
+
+guide_files=()
+guide_status=未涵蓋
+if [[ -n $GUIDE ]]; then
+    guide_status=已經沒有
+    for f in "$GUIDE/hosts.list" "$GUIDE/access.tsv"; do
+        [[ -f $f && ! -L $f && -r $f ]] || die "無法讀取一般檔案 $f"
+        match="$(awk -v name="$NAME" '("x" $1)==("x" name) {found=1} END{print found+0}' "$f")" || die "讀取 $f 失敗"
+        if [[ $match == 1 ]]; then
+            guide_files+=("$f")
+            guide_status=要做
+        fi
+    done
+fi
+
+report() {
+    echo "$host_status　主機端"
+    echo "$z_status　Zabbix 與 nodes.yml"
+    echo "$nfs_status　NFS 允許名單 ${shares:-}"
+    echo "$network_status　DHCP、DNS、SSH 設定與主機清單"
+    echo "$guide_status　SSH 連線說明清單 ${guide_files[*]}"
+    echo "未涵蓋　SSH 連線說明重建與發佈"
+    echo "未涵蓋　mdns、noise、time-sync 等沒有還原功能的設定（保留不刪）"
+}
+
+blocked=0
+host_status=要做
+if ((OFFLINE)); then
+    if port_open; then die "22 埠可連線，不能使用 --offline"; fi
+    host_status="沒有清到（離線）"
+elif ((DONE_HOST)); then
+    host_status="完成（上次已處理）"
+else
+    echo "保留不刪的家目錄"
+    probe_host
+fi
+report
+echo "保留不刪：/home 下的家目錄、/var/lib/rootless-docker、NAS 上的使用者資料、所有本機帳號（含管理與備援帳號）"
+((blocked == 0)) || exit 3
+((APPLY)) || exit 0
+
+ask_secret() {
+    local secret
+    IFS= read -rs -p "$1 密碼：" secret <&4 || die "讀不到密碼"
+    echo >&4
+    [[ -n $secret ]] || die "密碼不能是空的"
+    if [[ -z $WORK ]]; then
+        WORK="$(mktemp -d /tmp/remove-host.XXXXXX)"
+        outside_repo "$WORK"
+    fi
+    (umask 077; printf '%s\n' "$secret" > "$WORK/$2")
+}
+
+{ exec 4<>/dev/tty; } 2>/dev/null || die "沒有終端機，必須在終端機重新輸入主機名稱"
+IFS= read -r -p "請重新輸入主機名稱：" answer <&4 || die "讀不到名稱"
+[[ $answer == "$NAME" ]] || die "名稱不符，沒有修改"
+if [[ -n $shares || $z_status == 要做 ]]; then
+    if [[ -z $NAS_PW ]]; then
+        IFS= read -r -p "NAS 帳號 [$NAS_USER]：" answer <&4 || die "讀不到 NAS 帳號"
+        NAS_USER=${answer:-$NAS_USER}
+        ask_secret NAS nas
+        NAS_PW="$WORK/nas"
+    fi
+    [[ $NAS_USER =~ ^[A-Za-z0-9._-]+$ ]] || die "請用 --nas-user 指定有效的 NAS 帳號"
+    command -v setsid >/dev/null || die "找不到 setsid"
+fi
+if [[ $host_status == 要做 && -z $SUDO_PW ]]; then
+    ask_secret "$ADMIN 的 sudo" sudo
+    SUDO_PW="$WORK/sudo"
+fi
+exec 4>&-
+
+save_state() {
+    (umask 077; mkdir -p -- "$STATE_DIR")
+    TEMP="$(mktemp "$STATE_DIR/.$NAME.XXXXXX")"
+    printf '%s %s\n' "$IP" "$1" > "$TEMP"
+    mv -fT -- "$TEMP" "$STATE"
+    TEMP=""
+}
+
+remove_remote() {
+    local dir rc=0
+    dir="$("${HOST_SSH[@]}" 'mktemp -d /tmp/remove-host.XXXXXX' </dev/null)" || die "主機端建立暫存目錄失敗"
+    [[ $dir =~ ^/tmp/remove-host\.[a-zA-Z0-9]{6}$ ]] || die "主機端暫存目錄不正確"
+    REMOTE=$dir
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' \
+        -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh |
+        "${HOST_SSH[@]}" "tar -xf - -C $dir" || die "複製主機端腳本失敗"
+    head -n1 -- "$SUDO_PW" | "${HOST_SSH[@]}" "sudo -S -p '' bash $dir/onboard/remove-host.sh here --name $NAME --admin $ADMIN" || rc=$?
+    if ((rc == 3)); then exit 3; fi
+    ((rc == 0)) || die "主機端移除或 sudo 失敗，NAS 尚未修改"
+    save_state "done"
+    "${HOST_SSH[@]}" "rm -rf -- $dir" </dev/null || die "主機端刪除暫存目錄失敗"
+    REMOTE=""
+}
+
+if [[ $host_status == 要做 ]]; then
+    remove_remote
+    host_status=完成
+elif ((!DONE_HOST)); then
+    save_state pending
+fi
+
+auth=(--user "$NAS_USER" --password-file "$NAS_PW" --yes)
+if [[ $z_status == 要做 ]]; then
+    setsid -w bash "$zabbix" remove --host "$NAME" --config "$AH_CONF" "${auth[@]}" </dev/null || die "add-node.sh 失敗"
+    z_status=完成
+fi
+if [[ -n $shares ]]; then
+    setsid -w bash "$ROOT/ldap/nas-nfs-access.sh" remove --config "$AH_CONF" --ip "$IP" --share "$shares" "${auth[@]}" </dev/null ||
+        die "nas-nfs-access.sh 失敗"
+    nfs_status=完成
+fi
+"${network[@]}" --yes </dev/null || die "add-host.sh 失敗"
+if [[ $network_status == 要做 ]]; then network_status=完成; fi
+
+for f in "${guide_files[@]}"; do
+    backup="$f.bak-remove-host-$(date +%Y%m%d-%H%M%S-%N)"
+    (umask 077; set -C; cat -- "$f" > "$backup") || die "備份 $f 失敗"
+    TEMP="$(mktemp "$f.XXXXXX")"
+    python3 - "$NAME" "$backup" "$TEMP" <<'PY' || die "更新 $f 失敗"
+import sys
+
+name, source, dest = sys.argv[1:]
+with open(source, 'rb') as src, open(dest, 'wb') as dst:
+    for line in src:
+        if line.split(None, 1)[:1] != [name.encode()]:
+            dst.write(line)
+PY
+    chmod --reference="$f" "$TEMP"
+    mv -fT -- "$TEMP" "$f" || die "寫入 $f 失敗"
+    TEMP=""
+    echo "已備份 $backup"
+    guide_status=完成
+done
+
+echo "移除結果 $NAME（$IP）"
+report
+cat <<'TXT'
+請替換尖括號內的參數後手動重建與發佈
+  bash onboard/ssh-guide.sh build --template <範本> --map <對照檔> --access <目錄>/access.tsv --out <輸出目錄> --pdf-cmd '<轉檔指令>'
+  bash onboard/ssh-guide.sh publish --out <輸出目錄> --map <對照檔> --nas <NAS> --dest <目的地> --gid-host <查詢主機> --admin-group <管理群組>
+TXT
+cleanup 2
