@@ -16,7 +16,7 @@ state = {"hostgroup": {}, "usergroup": {"Disabled": "9"}, "dashboard": {}}
 existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
 state["dashboard"].update(existing)
 roles = json.loads(os.environ.get("FAKE_ROLES", "{}"))
-modules = [{"moduleid": str(i + 1), "id": m, "status": "0" if m == "hostnavigator" else "1"} for i, m in enumerate(
+modules = [{"moduleid": str(i + 1), "id": m} for i, m in enumerate(
     ("problems", "problemsbysv", "problemhosts", "trigover", "tophosts", "svggraph",
      "toptriggers", "hostcard", "hostnavigator", "itemnavigator", "topitems", "itemcard",
      "geomap", "navtree", "map", "gauge", "item", "piechart"))]
@@ -54,8 +54,7 @@ def fake_call(method, params, auth=None):
         name = (params.get("filter") or {}).get("name")
         return [{"roleid": roles[name], "type": "1"}] if name in roles else []
     if method == "module.get":
-        status = (params.get("filter") or {}).get("status")
-        return [m for m in modules if status is None or m["status"] == status]
+        return modules
     if verb == "get" and obj in ("hostgroup", "usergroup", "dashboard"):
         names = (params.get("filter") or {}).get("name")
         names = names if isinstance(names, list) else [names]
