@@ -709,6 +709,7 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
    - 每個目的地都會更新 `管理員用/SHA256SUMS` 列的檔案和 `管理員用/SHA256SUMS` 本身。
      - 內容相同的檔案不動。
      - 內容不同的檔案直接換新，不另做備份。
+     - 若目的地的 `.ps1` 已簽章而新成品未簽章，去掉簽章後內容相同就保留目的地原檔，並用已簽章檔案的雜湊更新核對清單。若內容有更新，會在更動該目的地前列出所有需要重新簽章的檔案並停止發佈。
      - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
      - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。`PUBLISH_NO_SUMS` 目的地核對通過後會刪除 `管理員用/SHA256SUMS`。每個目的地都看到「核對完成」才拔隨身碟。
