@@ -9,6 +9,11 @@ setup() {
     export RU_ROOT="$T/root" SUDO_USER=admin
     R=$RU_ROOT
     D=$R/var/lib/onboard/release-upgrade
+    cfg=$R/etc/update-manager/release-upgrades.d/99-onboard.cfg
+    apt=$R/etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
+    boot_id=$R/proc/sys/kernel/random/boot_id
+    mkdir -p "${boot_id%/*}"
+    echo current > "$boot_id"
     N=$R/sys/class/net
     mkdir -p "$R"/{etc/update-manager,etc/apt/sources.list.d,boot/efi,boot/grub,run/user/1001,lib/modules/6.8,var/lib/NetworkManager} "$N/eth0/device"
     echo aa > "$N/eth0/address"
@@ -20,7 +25,7 @@ setup() {
     touch "$R/boot/vmlinuz-6.8" "$R/lib/modules/6.8/modules.dep" "$R/run/user/1001/docker.sock"
     ln -s vmlinuz-6.8 "$R/boot/vmlinuz"
     truncate -s 11M "$R/boot/initrd.img-6.8"
-    echo vmlinuz-6.8 > "$R/boot/grub/grub.cfg"
+    echo 'linux /boot/vmlinuz-6.8 root=UUID=x ro' > "$R/boot/grub/grub.cfg"
     for tool in reboot shutdown systemd-run apt-get apt-mark dkms dpkg-query loginctl sshd visudo ufw netplan journalctl systemd-analyze grub-script-check; do
         stub "$tool"
     done
@@ -39,7 +44,13 @@ setup() {
     stub uname 'echo 6.8'
     stub udevadm 'echo ID_NET_NAME_PATH=eth0'
     stub ip 'echo default via 1.2.3.4 dev eth0'
-    stub nmcli 'echo "100 (已連線)"'
+    stub nmcli $'case "$2" in
+        GENERAL.STATE) echo 100 ;;
+        GENERAL.CONNECTION) echo LAN ;;
+        NAME,FILENAME) echo LAN:/etc/lan ;;
+    esac'
+    touch "$R/etc/lan"
+    stub modinfo
     stub efibootmgr 'echo BootOrder: 0001,0002'
     stub findmnt 'echo /dev/nvme0n1p1'
     stub lsblk 'echo nvme0n1 disk'
@@ -63,8 +74,15 @@ reject() {
     [[ $output == *"NG   $1"* ]]
 }
 
+precheck_ng() {
+    invoke precheck
+    [ "$status" -eq 1 ]
+    [[ $output == *"NG   $1"* ]]
+}
+
 baseline() {
     mkdir -p "$D"
+    echo previous > "$D/upgrade.boot-id"
     echo 22.04 > "$D/version.before"
     echo 0 > "$D/upgrade.rc"
     echo 'eth0 aa device -' > "$D/nics.before"
@@ -149,9 +167,9 @@ baseline() {
         echo 原本 > "$f"
     done
     bash "$S" backup
-    for f in "$D"/*.before; do [ "$(cat "$f")" = 原本 ]; done
+    for f in "$D"/{nics,target,boot,uart,conffiles,version}.before; do [ "$(cat "$f")" = 原本 ]; done
     bash "$S" backup --force
-    for f in "$D"/*.before; do [ "$(cat "$f")" != 原本 ]; done
+    for f in "$D"/{nics,target,boot,uart,conffiles,version}.before; do [ "$(cat "$f")" != 原本 ]; done
 }
 
 @test "start 缺少備份、檢查失敗或 unit 執行中就停止" {
@@ -173,15 +191,13 @@ baseline() {
     bash "$S" backup
     echo 1 > "$D/upgrade.rc"
     bash "$S" start
-    cfg=$R/etc/update-manager/release-upgrades.d/99-onboard.cfg
-    apt=$R/etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
     diff - "$cfg" <<'CONF'
 [Distro]
 RemoveObsoletes=no
 PurgeObsoletes=no
 [NonInteractive]
 RealReboot=no
-TerminalTimeout=2400
+TerminalTimeout=14400
 CONF
     grep -F 'DPkg::Options' "$apt"
     grep -F -- '--force-confdef' "$apt"
@@ -190,11 +206,12 @@ CONF
     [ "$(stat -c %a "$D/release-upgrade.sh")" = 700 ]
     [[ $(calls) == *"systemd-run --unit=onboard-release-upgrade --collect --property=Type=exec $D/release-upgrade.sh run"* ]]
     stub dpkg-query 'echo install ok installed'
-    stub docker-engine.sh
+    baseline
+    stub docker-engine.sh $'test -f "$RU_ROOT/etc/apt/apt.conf.d/99zzz-onboard-release-upgrade"'
     bash "$S" finish --repo "$T/bin"
     [ ! -e "$cfg" ]
     [ ! -e "$apt" ]
-    [[ $(calls) == *"systemctl start apt-daily.timer"* ]]
+    [[ $(calls) == *"docker-engine.sh upgrade"*"systemctl unmask --runtime apt-daily.timer"*"systemctl start apt-daily.timer"* ]]
     [[ $(calls) != *"systemctl start apt-daily-upgrade.timer"* ]]
     [ "$(calls | grep '^docker-engine.sh ')" = $'docker-engine.sh here\ndocker-engine.sh upgrade' ]
 }
@@ -210,6 +227,12 @@ CONF
 @test "run 保存結果，status 區分執行中、成功和失敗" {
     invoke status
     [ "$status" -eq 1 ]
+    baseline
+    mkdir -p "${cfg%/*}"
+    touch "$cfg"
+    local -x INVOCATION_ID=test
+    stub do-release-upgrade $'[[ $* == "-f DistUpgradeViewNonInteractive" && $UCF_FORCE_CONFFOLD == 1 && $RELEASE_UPGRADER_NO_SCREEN == 1 ]] || exit 2
+        echo 升級'
     bash "$S" run
     [ "$(stat -c %a "$D/upgrade.log")" = 600 ]
     invoke status
@@ -281,4 +304,284 @@ CONF
     [ ! -e "$R/etc/apt/apt.conf.d/99zzz-onboard-release-upgrade" ]
     [[ $(calls) == *"systemctl start apt-daily.timer"* ]]
     [[ $(calls) != *"systemctl start apt-daily-upgrade.timer"* ]]
+}
+
+@test "cleanup 只列出並 purge linux- 殘留套件" {
+    baseline
+    stub dpkg-query $'if [[ $2 == *Abbrev* ]]; then printf "rc docker.io\nrc linux-image-a\nrc linux-modules-b\nrc linux-headers-c\nrc linux-main-modules-d\nrc other\nii linux-new\n"; fi'
+    invoke cleanup
+    [ "$status" -eq 0 ]
+    [[ $output == *linux-image-a*linux-modules-b*linux-headers-c*linux-main-modules-d* ]]
+    [ "$(calls | grep '^apt-get -y purge')" = "apt-get -y purge linux-image-a linux-modules-b linux-headers-c linux-main-modules-d" ]
+}
+
+@test "postcheck 只檢查使用者或全域啟用的 rootless Docker" {
+    baseline
+    stub dpkg-query 'echo install ok installed'
+    stub getent 'echo bob:x:1001:1001::/home/bob:/bin/bash'
+    mkdir -p "$R/var/lib/systemd/linger" "$R/etc/systemd/user"
+    touch "$R/var/lib/systemd/linger/bob" "$R/etc/systemd/user/docker.service"
+    bash "$S" postcheck
+    for dir in "$R/home/bob/.config/systemd/user" "$R/etc/systemd/user"; do
+        mkdir -p "$dir/default.target.wants"
+        ln -s missing "$dir/default.target.wants/docker.service"
+        invoke postcheck
+        [ "$status" -eq 1 ]
+        [[ $output == *"NG   bob 的 rootless Docker"* ]]
+        rm "$dir/default.target.wants/docker.service"
+    done
+}
+
+@test "start 保存 boot_id，postcheck 拒絕未重開或缺少紀錄" {
+    bash "$S" backup
+    bash "$S" start
+    cmp "$boot_id" "$D/upgrade.boot-id"
+    echo 22.04 > "$D/version.before"
+    for id in current missing; do
+        if [[ $id == missing ]]; then rm "$D/upgrade.boot-id"; fi
+        invoke postcheck
+        [ "$status" -eq 1 ]
+        [[ $output == *"NG   已重新開機"* ]]
+    done
+    echo previous > "$D/upgrade.boot-id"
+    bash "$S" postcheck
+}
+
+@test "status 即使 rc=0 也要求版本提升" {
+    baseline
+    echo 24.04 > "$D/version.before"
+    invoke status
+    [ "$status" -eq 1 ]
+}
+
+@test "finish 拒絕執行中、非零結果及未升版，保留設定" {
+    mkdir -p "${cfg%/*}" "${apt%/*}"
+    for reason in failed unchanged active; do
+        baseline
+        touch "$cfg" "$apt" "$D/apt-daily.timer.active"
+        case $reason in
+            failed) echo 1 > "$D/upgrade.rc" ;;
+            unchanged) echo 24.04 > "$D/version.before" ;;
+            active) stub systemctl ;;
+        esac
+        invoke finish
+        [ "$status" -eq 1 ]
+        [[ -f $cfg && -f $apt && -f $D/apt-daily.timer.active ]]
+        [[ $(calls) != *"systemctl start"* && $(calls) != *unmask* ]]
+    done
+}
+
+@test "Docker 失敗後也解除兩個 runtime mask 並只重啟原先 active 的 timer" {
+    bash "$S" backup
+    bash "$S" start
+    echo 22.04 > "$D/version.before"
+    echo 0 > "$D/upgrade.rc"
+    stub dpkg-query 'echo install ok installed'
+    stub docker-engine.sh 'exit 7'
+    invoke finish --repo "$T/bin"
+    [ "$status" -eq 7 ]
+    for timer in apt-daily.timer apt-daily-upgrade.timer; do
+        [[ $(calls) == *"systemctl mask --runtime --now $timer"*"docker-engine.sh here"*"systemctl unmask --runtime $timer"* ]]
+    done
+    [[ $(calls) == *"unmask --runtime apt-daily.timer"*"systemctl start apt-daily.timer"* ]]
+    [[ $(calls) != *"systemctl start apt-daily-upgrade.timer"* ]]
+}
+
+@test "run 缺 invocation 或設定時不動 log" {
+    baseline
+    echo keep > "$D/upgrade.log"
+    mkdir -p "${cfg%/*}"
+    touch "$cfg"
+    unset INVOCATION_ID
+    invoke run
+    [ "$status" -eq 1 ]
+    [ "$(cat "$D/upgrade.log")" = keep ]
+    rm "$cfg"
+    run env INVOCATION_ID=test bash "$S" run
+    [ "$status" -eq 1 ]
+    [ "$(cat "$D/upgrade.log")" = keep ]
+}
+
+@test "backup 容忍 du 失敗與 tar 1，tar 2 不發布備份" {
+    mkdir -p "$R/home/bob"
+    stub du 'exit 1'
+    stub tar $'touch "$2"; exit "$TAR_RC"'
+    export TAR_RC=1
+    bash "$S" backup
+    [[ $(calls) == *"du -sh -x $R/home/bob"* ]]
+    export TAR_RC=2
+    invoke backup
+    [ "$status" -eq 2 ]
+    [ "$(find "$D" -name 'backup-*' | wc -l)" -eq 1 ]
+}
+
+@test "start 版本基準過期須 force，最新備份不到 24 小時才可用" {
+    bash "$S" backup
+    echo 22.04 > "$D/version.before"
+    invoke start
+    [ "$status" -eq 1 ]
+    [[ $output == *"backup --force"* ]]
+    echo 24.04 > "$D/version.before"
+    touch -d '24 hours ago' "$D"/backup-*
+    invoke start
+    [ "$status" -eq 1 ]
+    [[ $output == *重新備份* ]]
+    [[ $(calls) != *systemd-run* ]]
+    bash "$S" backup
+    bash "$S" start
+}
+
+@test "precheck 找不到 systemd-analyze" {
+    baseline
+    rm "$T/bin/systemd-analyze"
+    for tool in bash dirname id awk grep stat readlink basename cat sort diff sed; do
+        ln -s "$(command -v "$tool")" "$T/bin/$tool"
+    done
+    run env PATH="$T/bin" bash "$S" precheck
+    [ "$status" -eq 1 ]
+    [[ $output == *"NG   沒有啟動循環"* ]]
+}
+
+@test "precheck 拒絕少一張網卡" {
+    baseline
+    echo 'eth1 bb device -' >> "$D/nics.before"
+    precheck_ng "網卡 MAC"
+}
+
+@test "precheck enx 只按 MAC 預測" {
+    baseline
+    echo 'enxaa aa device -' > "$D/nics.before"
+    stub udevadm 'echo ID_NET_NAME_PATH=eth0; echo ID_NET_NAME_MAC=enxaa'
+    bash "$S" precheck
+    stub udevadm 'echo ID_NET_NAME_PATH=enxaa; echo ID_NET_NAME_MAC=enxbb'
+    precheck_ng 網卡名稱
+}
+
+@test "UEFI 未掛載阻擋 check 和 precheck，掛載後驗證順序及啟動檔" {
+    baseline
+    mkdir -p "$R/sys/firmware/efi" "$R/boot/efi/EFI/ubuntu"
+    reject "/boot/efi 已掛載"
+    precheck_ng "/boot/efi 已掛載"
+    stub mountpoint
+    bash "$S" check
+    precheck_ng "EFI 開機順序"
+    echo 0001 > "$D/boot.before"
+    precheck_ng "EFI 啟動檔"
+    touch "$R/boot/efi/EFI/ubuntu/shimx64.efi"
+    bash "$S" precheck
+}
+
+@test "precheck 逐張檢查新核心網卡驅動，略過未知驅動" {
+    baseline
+    stub modinfo 'exit 1'
+    bash "$S" precheck
+    [[ $(calls) != *modinfo* ]]
+    ln -s /drivers/igb "$N/eth0/device/driver"
+    precheck_ng "網卡驅動 igb"
+    [[ $(calls) == *"modinfo -k 6.8 igb"* ]]
+}
+
+@test "precheck SATA 要有 PCI 控制器驅動" {
+    baseline
+    stub lsblk 'echo sda disk'
+    stub lsinitramfs 'echo kernel/sd_mod.ko'
+    pci=$R/sys/devices/pci0
+    mkdir -p "$pci/ata/block/sda" "$R/sys/block"
+    ln -s "$pci/ata/block/sda" "$R/sys/block/sda"
+    ln -s /bus/pci "$pci/subsystem"
+    ln -s /drivers/ahci "$pci/driver"
+    ln -s /drivers/sd "$pci/ata/block/sda/driver"
+    precheck_ng 根磁碟驅動
+    echo kernel/ahci.ko > "$R/lib/modules/6.8/modules.builtin"
+    bash "$S" precheck
+    rm "$R/lib/modules/6.8/modules.builtin"
+    stub lsinitramfs 'echo kernel/sd_mod.ko; echo kernel/ahci.ko.zst'
+    bash "$S" precheck
+}
+
+@test "precheck 管理連線須有名稱與設定檔，netplan 須含網卡或 MAC" {
+    baseline
+    rm "$R/etc/lan"
+    precheck_ng 預設路由
+    stub nmcli $'case "$2" in
+        GENERAL.STATE) echo 100 ;;
+        GENERAL.CONNECTION) echo LAN ;;
+        NAME,FILENAME) echo "$PROFILE" ;;
+    esac'
+    export PROFILE=LAN2:/etc/fstab
+    precheck_ng 預設路由
+    export PROFILE=LAN:/run/NetworkManager/system-connections/netplan-lan
+    stub netplan 'echo eth1'
+    precheck_ng 預設路由
+    stub netplan 'echo eth0'
+    bash "$S" precheck
+    stub netplan 'echo AA'
+    bash "$S" precheck
+    [[ $(calls) == *"nmcli -g GENERAL.CONNECTION device show eth0"*"nmcli -g NAME,FILENAME connection show"*"netplan get"* ]]
+}
+
+@test "precheck fstab 只印掛載點" {
+    baseline
+    echo '//host/share /mnt cifs password=secret 0 0' >> "$R/etc/fstab"
+    precheck_ng 額外掛載
+    [[ $output == */mnt* && $output != *secret* && $output != *host/share* ]]
+}
+
+@test "postcheck 沒有 Docker 時略過，docker.io 仍檢查服務" {
+    baseline
+    rm "$R/etc/apt/sources.list.d/docker.sources"
+    invoke postcheck
+    [ "$status" -eq 0 ]
+    [[ $output != *Docker* && $(calls) != *"docker inspect"* ]]
+    stub dpkg-query $'if [[ $3 == docker.io ]]; then echo install ok installed; fi'
+    stub systemctl $'case "$*" in get-default) echo multi-user.target ;; "is-active --quiet docker") exit 3 ;; esac'
+    invoke postcheck
+    [[ $output == *"NG   Docker 執行中"* ]]
+}
+
+@test "precheck initrd 太小" {
+    baseline
+    truncate -s 1M "$R/boot/initrd.img-6.8"
+    precheck_ng initrd
+}
+
+@test "precheck GRUB 缺核心" {
+    baseline
+    echo vmlinuz-6.7 > "$R/boot/grub/grub.cfg"
+    precheck_ng "GRUB 包含"
+}
+
+@test "precheck sshd -t 失敗" {
+    baseline
+    stub sshd 'exit 1'
+    precheck_ng "SSH 設定"
+    [[ $(calls) == *"sshd -t"* ]]
+}
+
+@test "precheck sssd 沒在跑" {
+    baseline
+    stub dpkg-query 'echo install ok installed'
+    stub sssctl
+    stub systemctl $'if [[ $* == "is-active --quiet sssd" ]]; then exit 3; else echo multi-user.target; fi'
+    precheck_ng "SSSD 執行中"
+}
+
+@test "README 升級流程先查服務，兩次重開都由 precheck 把關" {
+    section=$(sed -n '/^### 升級 Ubuntu 版本$/,/^### 管理帳號/p' "${S%/*}/README.md")
+    [[ $section == *"systemctl is-active onboard-release-upgrade"*"release-upgrade.sh status"*"release-upgrade.sh finish"* ]]
+    [[ $section == *'precheck --stage update && sudo reboot'*LDAP_ACCOUNT=*$'precheck --ldap-user "$LDAP_ACCOUNT" && sudo reboot'* ]]
+    [[ $section == *"backup --force"*sudo*暫時不能用*不要重開機*不要執行*upgrade.log*"/var/log/dist-upgrade/"*第三方來源*自行恢復*預設隱藏*"30 秒"* ]]
+}
+
+@test "precheck 以 GRUB 第一個項目為預設核心，不看 vmlinuz 連結" {
+    baseline
+    touch "$R/boot/vmlinuz-5.0"
+    ln -sf vmlinuz-5.0 "$R/boot/vmlinuz"
+    invoke precheck
+    [ "$status" -eq 0 ]
+    [[ $output == *"預設核心檔案 6.8"* ]]
+    echo 'linux /boot/vmlinuz-9.9 root=UUID=x ro' > "$R/boot/grub/grub.cfg"
+    invoke precheck
+    [ "$status" -eq 1 ]
+    [[ $output == *"NG   預設核心檔案"* ]]
 }

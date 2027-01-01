@@ -537,7 +537,7 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 - 主機下線超過 3 分鐘，監控會寄一封 `Host down`，恢復時再寄一封 `Host up`。
 - 更新到新核心後，Ubuntu 的升級工具要求先重開一次。升級完再重開一次。
 
-1. 備份並更新目前的版本。備份在 `/var/lib/onboard/release-upgrade/`，含密碼與主機金鑰，要複製到 NAS 的私密備份區。
+1. 備份並更新目前的版本。備份在 `/var/lib/onboard/release-upgrade/`，含密碼與主機金鑰，要複製到 NAS 的私密備份區。備份超過 24 小時要重新備份。下次再升級前先執行 `sudo bash onboard/release-upgrade.sh backup --force` 更新基準。
 
    ```bash
    sudo bash onboard/release-upgrade.sh backup
@@ -547,8 +547,7 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 2. 顯示需要重開機時，先檢查再重開。有任何 `NG` 就不要重開。
 
    ```bash
-   sudo bash onboard/release-upgrade.sh precheck --stage update
-   sudo reboot
+   sudo bash onboard/release-upgrade.sh precheck --stage update && sudo reboot
    ```
 
 3. 檢查並開始升級。升級在 systemd 服務裡執行，SSH 斷線不受影響。
@@ -558,18 +557,24 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
    sudo bash onboard/release-upgrade.sh start
    ```
 
-4. 查進度。結束碼 `3` 是執行中，`0` 是完成，`1` 是失敗。完整紀錄在 `/var/lib/onboard/release-upgrade/upgrade.log`。
+4. 升級中途 `sudo` 會暫時不能用，SSH 也可能有幾分鐘連不上，都會自己恢復。用管理帳號查進度，等服務不再是 `active` 後再執行 `status`。
+
+   ```bash
+   systemctl is-active onboard-release-upgrade
+   ```
 
    ```bash
    sudo bash onboard/release-upgrade.sh status
    ```
 
-5. 完成後換成新版的 Docker 來源，再檢查並重開。
+   `status` 回傳 `3` 表示仍在執行。回傳 `1` 時不要重開機，也不要執行 `finish`，先查看 `/var/lib/onboard/release-upgrade/upgrade.log` 和 `/var/log/dist-upgrade/`。
+
+5. 只有 `status` 回傳 `0` 才執行 `finish`。升級工具會停用第三方來源，`finish` 只恢復 Docker 來源，其他來源要自行恢復。先在等號後填入 LDAP 帳號，檢查通過才重開機。
 
    ```bash
-   sudo bash onboard/release-upgrade.sh finish
-   sudo bash onboard/release-upgrade.sh precheck --ldap-user <LDAP帳號>
-   sudo reboot
+   LDAP_ACCOUNT=
+   sudo bash onboard/release-upgrade.sh finish &&
+   sudo bash onboard/release-upgrade.sh precheck --ldap-user "$LDAP_ACCOUNT" && sudo reboot
    ```
 
 6. 重開後驗證，通過才清掉舊套件。最後再跑一次[驗證](#驗證)。
@@ -581,7 +586,7 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 
 改過的設定檔一律保留，新版的預設檔存成 `*.dpkg-dist` 或 `*.ucf-dist`，`finish` 會列出來。升級工具不會移除過時套件，避免 Docker 這類第三方套件被刪，清理由 `cleanup` 負責。
 
-重開後連不回來時，到現場接螢幕和鍵盤，在開機時按 `Esc` 進 GRUB 選單，從 `Advanced options` 選舊核心，再查 `journalctl -b -1` 和 `ip -br link`。
+重開後連不回來時，到現場接螢幕和鍵盤。GRUB 選單預設隱藏，開機失敗後再開一次，選單會停 30 秒。從 `Advanced options` 選舊核心，再查 `journalctl -b -1` 和 `ip -br link`。
 
 ### 管理帳號的維護
 

@@ -10,7 +10,6 @@ usage() {
   sudo bash release-upgrade.sh backup [--force]
   sudo bash release-upgrade.sh update
   sudo bash release-upgrade.sh start
-  sudo bash release-upgrade.sh run
   sudo bash release-upgrade.sh status
   sudo bash release-upgrade.sh finish [--repo DIR]
   sudo bash release-upgrade.sh precheck [--stage update] [--ldap-user USER]
@@ -29,6 +28,7 @@ STATE=$R/var/lib/onboard/release-upgrade
 CFG=$R/etc/update-manager/release-upgrades.d/99-onboard.cfg
 APT=$R/etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
 UNIT=onboard-release-upgrade
+BOOT_ID=$R/proc/sys/kernel/random/boot_id
 BOOT=$R/boot
 NET=$R/sys/class/net
 repo=$(dirname "$0")
@@ -101,6 +101,7 @@ check_main() {
     else item "未安裝 DKMS" true; fi
     item "/ 可用至少 10 GiB" space "$R/" 10240
     item "/boot 可用至少 500 MiB" space "$BOOT" 500
+    if [[ -d $R/sys/firmware/efi ]]; then item "/boot/efi 已掛載" mountpoint -q "$BOOT/efi"; fi
     if [[ -d $BOOT/efi ]]; then item "/boot/efi 可用至少 50 MiB" space "$BOOT/efi" 50; fi
     item "沒有待更新套件" updated
     if [[ -f $pkgs ]] && grep -E '^(libc6|linux-base|linux-image-.*)(:.*)?$' "$pkgs"; then
@@ -182,7 +183,7 @@ backup_main() (
     version > "$out/version"
     if command -v du >/dev/null; then
         for d in "$R"/home/{*,.[!.]*,..?*}; do
-            if [[ -d $d ]]; then du -sh "$d"; fi
+            if [[ -d $d ]]; then du -sh -x "$d" || log "無法完整統計 $d" >&2; fi
         done > "$out/home"
     fi
     uart > "$out/uart"
@@ -194,7 +195,7 @@ backup_main() (
     paths=(etc)
     if [[ -d $R/var/lib/NetworkManager ]]; then paths+=(var/lib/NetworkManager); fi
     archive=$STATE/backup-$(date +%Y%m%d-%H%M%S-%N).tar.gz
-    tar -czf "$tmp/archive" -C "$R/" "${paths[@]}" -C "$tmp" state
+    tar -czf "$tmp/archive" -C "$R/" "${paths[@]}" -C "$tmp" state || { rc=$?; (( rc == 1 )) || exit "$rc"; }
     for key in nics target uart boot conffiles version; do
         if [[ -f $out/$key && ( $force == 1 || ! -e $STATE/$key.before ) ]]; then
             install -m0600 "$out/$key" "$STATE/$key.before"
@@ -231,11 +232,12 @@ wait_apt() {
 start_main() {
     local timer
     check_main
+    [[ -s $STATE/version.before && $(<"$STATE/version.before") == "$(version)" ]] || die "請執行 backup --force"
     local archive found=0
     for archive in "$STATE"/backup-*.tar.gz; do
-        if [[ -s $archive && -f $archive ]]; then found=1; break; fi
+        if [[ -s $archive && -f $archive ]] && (( $(stat -c %Y "$archive") > $(date +%s) - 86400 )); then found=1; break; fi
     done
-    (( found )) || die "請先備份"
+    (( found )) || die "請重新備份，需有 24 小時內的備份"
     prepare
     exec 9>"$STATE/start.lock"
     flock -n 9 || die "正在啟動升級"
@@ -248,7 +250,7 @@ RemoveObsoletes=no
 PurgeObsoletes=no
 [NonInteractive]
 RealReboot=no
-TerminalTimeout=2400
+TerminalTimeout=14400
 CONF
     cat > "$APT" <<'CONF'
 DPkg::Options {
@@ -258,16 +260,18 @@ DPkg::Options {
 CONF
     for timer in apt-daily.timer apt-daily-upgrade.timer; do
         if systemctl is-active --quiet "$timer"; then touch "$STATE/$timer.active"; fi
-        systemctl stop "$timer"
+        systemctl mask --runtime --now "$timer"
     done
     wait_apt
     if [[ ! $0 -ef $STATE/release-upgrade.sh ]]; then install -m0700 "$0" "$STATE/release-upgrade.sh"; fi
+    cp "$BOOT_ID" "$STATE/upgrade.boot-id"
     rm -f "$STATE/upgrade.rc"
     systemd-run --unit="$UNIT" --collect --property=Type=exec "$STATE/release-upgrade.sh" run
     trap - EXIT
 }
 
 run_main() {
+    [[ -n ${INVOCATION_ID:-} && -f $CFG ]] || die "請用 start 啟動升級服務"
     local rc=0
     prepare
     umask 077
@@ -287,13 +291,14 @@ status_main() {
     if [[ -f $STATE/upgrade.log ]]; then tail -15 "$STATE/upgrade.log"; fi
     echo "VERSION_ID=$(version)"
     if active; then return 3; fi
-    success
+    success && newer
 }
 
 restore_settings() {
     local timer
     rm -f "$CFG" "$APT"
     for timer in apt-daily.timer apt-daily-upgrade.timer; do
+        systemctl unmask --runtime "$timer"
         if [[ -f $STATE/$timer.active ]]; then
             systemctl start "$timer"
             rm "$STATE/$timer.active"
@@ -302,13 +307,17 @@ restore_settings() {
 }
 
 finish_main() {
-    restore_settings
+    if active; then die "升級仍在執行"; fi
+    if ! success || ! newer; then die "升級尚未成功"; fi
+    trap restore_settings EXIT
     if installed docker-ce; then
         [[ -f $repo/docker-engine.sh ]] || die "找不到 $repo/docker-engine.sh"
         log "設定 $(codename) 的 Docker 來源"
         bash "$repo/docker-engine.sh" here
         bash "$repo/docker-engine.sh" upgrade
     fi
+    restore_settings
+    trap - EXIT
     find "$R/etc" -type f \( -name '*.dpkg-dist' -o -name '*.dpkg-new' -o -name '*.ucf-dist' -o -name '*.distUpgrade' -o -name '*.dpkg-old' \)
 }
 
@@ -319,16 +328,23 @@ newer() {
 }
 
 kernel() {
-    local link
-    link=$(readlink "$BOOT/vmlinuz") || return 1
-    [[ ${link##*/} == vmlinuz-?* ]] || return 1
-    case $link in
-        /*) link=$R$link ;;
-        *) link=$BOOT/$link ;;
-    esac
-    [[ -f $link ]] || return 1
-    link=${link##*/}
-    echo "${link#vmlinuz-}"
+    local name
+    name=$(awk '$1 ~ /^linux(efi)?$/ && $2 ~ /\/vmlinuz-/ {sub(/.*\/vmlinuz-/, "", $2); print $2; exit}' "$BOOT/grub/grub.cfg") || return 1
+    [[ -n $name && -f $BOOT/vmlinuz-$name ]] || return 1
+    echo "$name"
+}
+
+controller() {
+    local path
+    path=$(readlink -f "$R/sys/block/$1") || return 1
+    while [[ $path == "$R/sys/"* ]]; do
+        if [[ -L $path/driver && $(readlink "$path/subsystem") == */pci ]]; then
+            basename "$(readlink "$path/driver")"
+            return
+        fi
+        path=${path%/*}
+    done
+    return 1
 }
 
 disk_driver() {
@@ -349,6 +365,10 @@ disk_driver() {
             *) echo "無法辨識根磁碟 $disk"; return 1 ;;
         esac
         grep -Eq "(^|/)${driver}[.]ko([.]|$)" <<< "$list" || { echo "缺少 $driver"; return 1; }
+        if [[ $disk == sd* ]]; then
+            driver=$(controller "$disk") || { echo "找不到 $disk 控制器"; return 1; }
+            grep -Eq "(^|/)${driver}[.]ko([.]|$)" <<< "$list" || { echo "缺少 $driver"; return 1; }
+        fi
         found=1
     done <<< "$disks"
     (( found ))
@@ -361,8 +381,7 @@ boot_order() {
 }
 
 boot_checks() {
-    local k initrd modules grub=$BOOT/grub/grub.cfg
-    k=$(kernel || true)
+    local k=$1 initrd modules grub=$BOOT/grub/grub.cfg
     initrd=$BOOT/initrd.img-$k
     modules=$R/lib/modules/$k
     item "預設核心檔案 $k" test -n "$k"
@@ -375,14 +394,27 @@ boot_checks() {
     if mountpoint -q "$BOOT/efi"; then
         item "EFI 開機順序" boot_order
         item "EFI 啟動檔" test -n "$(find "$BOOT/efi" -type f \( -ipath '*/EFI/ubuntu/grubx64.efi' -o -ipath '*/EFI/ubuntu/shimx64.efi' \) -print -quit)"
+    elif [[ -d $R/sys/firmware/efi ]]; then
+        item "/boot/efi 已掛載" false
     fi
 }
+
+same_macs() {
+    local before current
+    before=$(awk '{print $2}' "$STATE/nics.before" | sort -u) || return 1
+    current=$(awk '{print $2}' | sort -u) || return 1
+    [[ $before == "$current" ]]
+}
+
+nic_driver() { modinfo -k "$1" "$2" >/dev/null; }
 
 predict() {
     local props old key name
     old=$(awk -v mac="$2" '$2==mac {print $1}' "$STATE/nics.before") || return 1
     props=$(udevadm test-builtin net_id "$NET/$1" 2>&1) || return 1
-    for key in FROM_DATABASE ONBOARD SLOT PATH; do
+    local keys=(FROM_DATABASE ONBOARD SLOT PATH)
+    if [[ $old == enx* ]]; then keys=(MAC); fi
+    for key in "${keys[@]}"; do
         name=$(sed -n "s/^ID_NET_NAME_$key=//p" <<< "$props")
         [[ -n $name ]] || continue
         [[ $name == "$old" ]] && return 0
@@ -392,12 +424,31 @@ predict() {
     return 1
 }
 
+connection_saved() {
+    local dev=$1 connection rows name file mac
+    connection=$(nmcli -g GENERAL.CONNECTION device show "$dev") || return 1
+    [[ -n $connection ]] || return 1
+    rows=$(nmcli -g NAME,FILENAME connection show) || return 1
+    while IFS=: read -r name file; do
+        [[ $name == "$connection" ]] || continue
+        case $file in
+            /run/NetworkManager/system-connections/netplan-*)
+                mac=$(cat "$NET/$dev/address") || return 1
+                [[ -n $mac ]] && netplan get | grep -Fi -e "$dev" -e "$mac" >/dev/null ;;
+            /run/*) return 0 ;;
+            *) [[ -f $R$file ]] ;;
+        esac
+        return
+    done <<< "$rows"
+    return 1
+}
+
 network_enabled() {
     local dev state
     dev=$(ip route show default | awk '/^default/ && !seen {for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);seen=1;break}}') || return 1
     [[ -n $dev ]] || return 1
     state=$(nmcli -g GENERAL.STATE device show "$dev" 2>/dev/null || true)
-    if [[ $state == 100* ]]; then systemctl is-enabled --quiet NetworkManager.service
+    if [[ $state == 100* ]]; then systemctl is-enabled --quiet NetworkManager.service && connection_saved "$dev"
     else networkctl status "$dev" --no-pager 2>/dev/null | grep -E 'Network File: +/|\(configured\)' &&
         systemctl is-enabled --quiet systemd-networkd.service; fi
 }
@@ -411,11 +462,12 @@ verify_fstab() {
 
 fstab_safe() {
     awk 'NF && !/^[[:space:]]*#/ && $2!="/" && $2!="/boot" && $2!="/boot/efi" && $3!="swap" &&
-        $4 !~ /(^|,)(nofail|noauto)(,|$)/ {print; bad=1} END {exit bad}' "$R/etc/fstab"
+        $4 !~ /(^|,)(nofail|noauto)(,|$)/ {print $2; bad=1} END {exit bad}' "$R/etc/fstab"
 }
 
 no_cycle() {
     local result
+    command -v systemd-analyze >/dev/null || return 1
     result=$(systemd-analyze verify default.target 2>&1 || true)
     if [[ -n $result ]]; then echo "$result"; fi
     ! grep -Eiq 'ordering cycle|Found dependency cycle|to break' <<< "$result"
@@ -429,15 +481,22 @@ same_target() {
 ssh_enabled() { systemctl is-enabled --quiet ssh.service || systemctl is-enabled --quiet ssh.socket; }
 
 precheck_main() {
-    local fail=0 name mac
+    local fail=0 name mac driver k current
     if [[ $stage != update ]]; then
         item "VERSION_ID 已升級" newer
         item "upgrade.rc 為 0" success
     fi
     item "dpkg --audit 無輸出" empty dpkg --audit
     item "套件相依性" apt-get check
-    boot_checks
-    while read -r name mac _; do item "網卡名稱 $name" predict "$name" "$mac"; done < <(nics)
+    k=$(kernel || true)
+    boot_checks "$k"
+    current=$(nics)
+    item "網卡 MAC 集合相同" same_macs <<< "$current"
+    while read -r name mac _ driver; do
+        [[ -n $name ]] || continue
+        item "網卡名稱 $name" predict "$name" "$mac"
+        if [[ $driver != - ]]; then item "網卡驅動 $driver" nic_driver "$k" "$driver"; fi
+    done <<< "$current"
     item "Netplan 設定" netplan generate
     item "預設路由網卡開機啟用" network_enabled
     item "SSH 設定" sshd -t
@@ -470,28 +529,35 @@ docker_source() {
 }
 
 rootless_checks() {
-    local file user entry uid home
+    local file user entry uid home unit global=$R/etc/systemd/user/default.target.wants/docker.service
     for file in "$R"/var/lib/systemd/linger/*; do
         [[ -f $file ]] || continue
         user=${file##*/}
         if ! entry=$(getent passwd "$user"); then item "帳號 $user" false; continue; fi
         IFS=: read -r _ _ uid _ _ home _ <<< "$entry"
-        if [[ -f $R$home/.config/systemd/user/docker.service || -f $R/etc/systemd/user/docker.service ||
-              -f $R/usr/lib/systemd/user/docker.service || -f $R/usr/local/lib/systemd/user/docker.service ]]; then
+        unit=$R$home/.config/systemd/user/default.target.wants/docker.service
+        if [[ -e $unit || -L $unit || -e $global || -L $global ]]; then
             item "$user 的 rootless Docker" test -S "$R/run/user/$uid/docker.sock"
         fi
     done
 }
 
+rebooted() {
+    local id
+    id=$(cat "$BOOT_ID") && [[ -n $id && -s $STATE/upgrade.boot-id && $id != "$(<"$STATE/upgrade.boot-id")" ]]
+}
+
 postcheck_main() {
     local fail=0
     item "VERSION_ID 已升級" newer
+    item "已重新開機" rebooted
     item "執行中的核心符合預設" running_kernel
     item "沒有失敗的 unit" empty systemctl --failed --no-legend --no-pager
     item "網卡清單相同" same_list nics
     item "UART 連結相同" same_list uart
     item "預設啟動目標相同" same_target
     item "本次開機沒有啟動循環" journal_clear
+    if ! installed docker-ce && ! installed docker.io; then return "$fail"; fi
     item "Docker 執行中" systemctl is-active --quiet docker
     if [[ -e $STATE/node-exporter.before || -e $R/etc/systemd/system/nas-node-exporter.service ]] || docker inspect nas-node-exporter >/dev/null 2>&1; then
         item "nas-node-exporter 執行中" test "$(docker inspect -f '{{.State.Running}}' nas-node-exporter)" = true
@@ -512,8 +578,10 @@ cleanup_main() {
         die "清單包含受保護套件，停止清理"
     fi
     apt-get -y autoremove --purge
-    rc=$(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '$1=="rc" {print $2}')
+    rc=$(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '$1=="rc" && $2 ~ /^linux-/ {print $2}')
     if [[ -n $rc ]]; then
+        log "預計清除設定的套件"
+        echo "$rc"
         local residual
         mapfile -t residual <<< "$rc"
         apt-get -y purge "${residual[@]}"
