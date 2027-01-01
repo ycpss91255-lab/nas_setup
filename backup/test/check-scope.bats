@@ -13,11 +13,12 @@ setup() {
 /zabbix-db bind /etc/localtime
 /zabbix-db compose /share/ZFS1_DATA/Container/container-station-data/application/zabbix
 EOF
-    printf '%s\n' '{"name":"job","job_type":"backup","enable":true,"schedule":[{"type":"cron","cron_start":"30 2 * * *"}],"backup.source":["nas-backup","Container/dns","Container/welcome-mail","Container/container-station-data/application"],"encrypt.enable":true}' > "$TMP/jobs"
+    printf '%s\n' '{"name":"job","job_type":"backup","enable":true,"schedule":[{"type":"cron","cron_start":"30 2 * * *"}],"backup.source":["nas-backup","Container/dns","Container/welcome-mail","Container/container-station-data/application"],"encrypt.enable":true,"filter.hidden":null,"filter.name.exclude":null}' > "$TMP/jobs"
     cat > "$TMP/bin/ssh" <<EOF
 #!/bin/bash
 [ ! -e "$TMP/ssh.fail" ] || exit 255
 echo "\$*" >> "$TMP/ssh.log"
+[ -p /dev/stdout ] || touch "$TMP/no-pipe"
 echo '== mounts'
 cat "$TMP/mounts"
 echo '== jobs'
@@ -38,7 +39,7 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
 
 @test "check-scope:其他排程工作不能補足 USB 工作漏掉的服務" {
     sed -i 's/,"Container\/dns"//' "$TMP/jobs"
-    echo '{"name":"other","job_type":"backup","enable":true,"schedule":[{"type":"cron"}],"backup.source":["Container/dns"],"encrypt.enable":true}' >> "$TMP/jobs"
+    echo '{"name":"other","job_type":"backup","enable":true,"schedule":[{"type":"cron"}],"backup.source":["Container/dns"],"encrypt.enable":true,"filter.hidden":null,"filter.name.exclude":null}' >> "$TMP/jobs"
     scope --nas nas
     [ "$status" -eq 1 ]
     [[ "$output" == *"沒有備份 dns：/share/Container/dns"* ]]
@@ -53,7 +54,6 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
 }
 
 @test "check-scope:其他工作的設定和篩選條件不影響檢查" {
-    sed -i 's/}$/,"filter.name.exclude":null}/' "$TMP/jobs"
     echo '{"name":"other","job_type":"backup","enable":true,"schedule":[{"type":"cron"}],"backup.source":["Container/dns"],"encrypt.enable":false,"filter.hidden":true,"filter.name.exclude":["dns"]}' >> "$TMP/jobs"
     scope --nas nas
     [ "$status" -eq 0 ]
@@ -61,14 +61,14 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
 }
 
 @test "check-scope:排除隱藏檔時不通過" {
-    sed -i 's/}$/,"filter.hidden":true}/' "$TMP/jobs"
+    sed -i 's/"filter.hidden":null/"filter.hidden":true/' "$TMP/jobs"
     scope --nas nas
     [ "$status" -eq 1 ]
     [[ "$output" == *"備份工作 job 會略過隱藏檔"* ]]
 }
 
 @test "check-scope:可重建的 state 和子路徑被略過時每個路徑只提醒一次" {
-    sed -i 's|Container/dns|Container|; s/}$/,"filter.name.exclude":["state"]}/' "$TMP/jobs"
+    sed -i 's|Container/dns|Container|; s/"filter.name.exclude":null/"filter.name.exclude":["state"]/' "$TMP/jobs"
     echo '/welcome-mail bind /share/Container/welcome-mail/state' >> "$TMP/mounts"
     for service in log-forwarder syslog-watch login-watch; do
         echo "/$service bind /share/Container/$service/state/data" >> "$TMP/mounts"
@@ -85,7 +85,7 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
 }
 
 @test "check-scope:其他 state 或掛載路徑任一層符合排除名稱時不通過" {
-    sed -i 's/}$/,"filter.name.exclude":["state","backup-2026*"]}/' "$TMP/jobs"
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["state","backup-2026*"]/' "$TMP/jobs"
     echo '/dns bind /share/Container/dns/state' >> "$TMP/mounts"
     echo '/dns bind /share/Container/dns/backup-2026-12/data' >> "$TMP/mounts"
     scope --nas nas
@@ -209,14 +209,57 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
     [ ! -e "$TMP/ssh.log" ]
 }
 
+invalid_job() {
+    sed 's/"job"/"broken"/; s/}$/,"extra":"PRIVATE_VALUE"}/' "$TMP/valid" | sed "$1" > "$TMP/jobs"
+    cat "$TMP/valid" >> "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *broken* ]]
+    [[ "$output" == *"$2"* ]]
+    [[ "$output" != *Traceback* ]]
+    [[ "$output" != *PRIVATE_VALUE* ]]
+    [[ "$output" != *cron_start* ]]
+    [[ "$output" != *備份範圍完整* ]]
+}
+
+@test "check-scope:即使另有完整工作也要指出每個缺少的鍵" {
+    cp "$TMP/jobs" "$TMP/valid"
+    invalid_job 's/,"backup.source":\[[^]]*\]//' backup.source
+    invalid_job 's/,"filter.hidden":null//' filter.hidden
+    invalid_job 's/,"filter.name.exclude":null//' filter.name.exclude
+}
+
+@test "check-scope:來源必須是清單且篩選條件型別錯誤時指出鍵名" {
+    cp "$TMP/jobs" "$TMP/valid"
+    invalid_job 's/"backup.source":\[[^]]*\]/"backup.source":"nas-backup"/' backup.source
+    invalid_job 's/"backup.source":\[[^]]*\]/"backup.source":null/' backup.source
+    invalid_job 's/"filter.hidden":null/"filter.hidden":"false"/' filter.hidden
+    invalid_job 's/"filter.name.exclude":null/"filter.name.exclude":"state"/' filter.name.exclude
+    invalid_job 's/"filter.name.exclude":null/"filter.name.exclude":[42]/' filter.name.exclude
+}
+
+@test "check-scope:損壞的 JSON 要指出工作且不印出設定或追蹤資訊" {
+    cp "$TMP/jobs" "$TMP/valid"
+    invalid_job 's/}$//' JSON
+}
+
+@test "check-scope:備份工作透過管線傳送且不顯示設定" {
+    sed -i 's/}$/,"extra":"PRIVATE_VALUE"}/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "$output" = "備份範圍完整，共 3 個容器" ]
+    [ ! -e "$TMP/no-pipe" ]
+}
+
 remote_setup() {
     export TMP
     mkdir -p "$TMP/CloudConnector3/bin" "$TMP/Container/dns"
     echo "$TMP/Container/dns" > "$TMP/label"
     cat > "$TMP/bin/ssh" <<'EOF'
 #!/bin/sh
+echo "$*" >> "$TMP/ssh.log"
 sh -c "$4" > "$TMP/result" || exit 1
-sed "s|$TMP/Container|/share/Container|g" "$TMP/result"
+sed "s|$TMP/|/share/|g" "$TMP/result"
 EOF
     cat > "$TMP/bin/getcfg" <<'EOF'
 #!/bin/sh
@@ -227,10 +270,27 @@ EOF
 [ ! -e "$TMP/$1.fail" ] || exit 1
 case "$1 $3" in
     ps*) echo id ;;
-    inspect*Mounts*) echo '/dns bind /share/Container/dns' ;;
+    inspect*Mounts*) cat "$TMP/binds" ;;
     inspect*working_dir*) echo "/dns $(cat "$TMP/label")" ;;
     *) exit 1 ;;
 esac
+EOF
+    echo '/dns bind /share/Container/dns' > "$TMP/binds"
+    cat > "$TMP/bin/find" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$TMP/find.log"
+args=("${@//\/share\//$TMP/}")
+if command -v busybox >/dev/null; then
+    busybox find "${args[@]}"
+else
+    command -p find "${args[@]}"
+fi | sed "s|$TMP/|/share/|g" | tee -a "$TMP/listed"
+result=${PIPESTATUS[0]}
+if [ -e "$TMP/denied" ]; then
+    echo "find: /share/Container/dns/private: Permission denied" >&2
+    exit 1
+fi
+exit "$result"
 EOF
     cat > "$TMP/CloudConnector3/bin/sqlite3" <<'EOF'
 #!/bin/sh
@@ -245,6 +305,69 @@ EOF
     scope --nas nas
     [ "$status" -eq 0 ]
     [ "$output" = "備份範圍完整，共 1 個容器" ]
+}
+
+@test "check-scope:只掛載父目錄時也要找出被排除的 state 且重複掛載只報一次" {
+    remote_setup
+    mkdir -p "$TMP/Container/dns/state" "$TMP/Container/dns-compose"
+    echo "$TMP/Container/dns-compose" > "$TMP/label"
+    echo '/dns bind /share/Container/dns' >> "$TMP/binds"
+    sed -i 's|Container/dns|Container|; s/"filter.name.exclude":null/"filter.name.exclude":["state"]/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [ "$output" = "dns 的 /share/Container/dns/state 會被篩選條件略過" ]
+}
+
+@test "check-scope:compose 第四層的排除樣式只在本機比對且不掃第五層" {
+    remote_setup
+    : > "$TMP/binds"
+    mkdir -p "$TMP/Container/dns/a/b/c/archive-4" "$TMP/Container/dns/a/b/c/d/archive-5"
+    touch "$TMP/Container/dns/archive-file"
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["archive-*"]/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [ "$output" = "dns 的 /share/Container/dns/a/b/c/archive-4 會被篩選條件略過" ]
+    [[ "$(<"$TMP/find.log")" == *"-maxdepth 4"* ]]
+    [[ "$(<"$TMP/ssh.log")" != *'archive-'* ]]
+    [[ "$(<"$TMP/find.log")" != *'archive-'* ]]
+    [[ "$(<"$TMP/listed")" != *archive-5* ]]
+}
+
+@test "check-scope:掛載與 compose 重疊時可重建子目錄只提醒一次" {
+    remote_setup
+    mkdir -p "$TMP/Container/welcome-mail/state"
+    echo "$TMP/Container/welcome-mail" > "$TMP/label"
+    echo '/dns bind /share/Container/welcome-mail' > "$TMP/binds"
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["state"]/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 2 ]
+    [ "${lines[0]}" = "提醒 dns 的 /share/Container/welcome-mail/state 會被篩選條件略過" ]
+    [ "${lines[1]}" = "備份範圍完整，共 1 個容器，另有 1 個提醒" ]
+}
+
+@test "check-scope:掃描時不進入 postgres 和 syslog 目錄" {
+    remote_setup
+    mkdir -p "$TMP/monitor-data/zabbix/postgres/state" "$TMP/syslog/state" "$TMP/monitor-data/other"
+    echo '/dns bind /share/monitor-data' >> "$TMP/binds"
+    echo '/dns bind /share/syslog' >> "$TMP/binds"
+    sed -i 's/"nas-backup"/"nas-backup","monitor-data"/; s/"filter.name.exclude":null/"filter.name.exclude":["state"]/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [[ "$(<"$TMP/listed")" == *other* ]]
+    [[ "$(<"$TMP/listed")" != *state* ]]
+}
+
+@test "check-scope:子目錄讀不到時提醒路徑且不可宣稱完整" {
+    remote_setup
+    mkdir "$TMP/Container/dns/private"
+    touch "$TMP/denied"
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["state"]/' "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *提醒* ]]
+    [[ "$output" == *"/share/Container/dns/private"* ]]
+    [[ "$output" != *備份範圍完整* ]]
 }
 
 @test "check-scope:遠端 docker ps、inspect 或 sqlite3 失敗時回報讀不到" {
