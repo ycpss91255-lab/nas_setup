@@ -380,7 +380,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 - `rootless`:`engine` 步驟裝好官方的 `docker-ce-rootless-extras` 後不用準備。`engine` 跳過、又連不到 docker.com 的 docker-ce 機器,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
-失敗時不會自動回復前面完成的步驟。管理帳號設定（`admin-account.sh`）、管理帳號改名（`admin-rename.sh`）、管理金鑰輪替（`admin-key.sh`）及 `host-noise.sh` 的 `cloudinit-logrotate` 仍會留存 `*.bak-<日期>` 供手動還原。
+失敗時不會自動回復前面完成的步驟。管理帳號設定（`admin-account.sh`）、管理帳號改名（`admin-rename.sh`）、管理金鑰輪替（`admin-key.sh`）及 `host-noise.sh` 的 `cloudinit-logrotate` 仍會留存 `*.bak-<日期>` 供手動還原。移除 Tailscale 會直接刪除節點金鑰，不留備份。
 
 ### 還原單一步驟
 
@@ -395,9 +395,6 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `sudo bash onboard/hostname.sh restore` | 原本的主機名稱、`/etc/hosts` 與 cloud-init 設定 |
 | `sudo bash onboard/time-sync.sh restore` | chrony 或 systemd-timesyncd 的設定、校時來源與服務狀態。服務已不存在時會警告並跳過該服務 |
 | `sudo bash onboard/docker-engine.sh restore` | 還原 apt 來源、金鑰、pin 與舊格式 `.list`。不動套件與服務；要換回原本的套件需另外處理 |
-| `sudo bash onboard/remove-tailscale.sh restore` | 還原 apt 來源，原先有安裝時重裝 Tailscale，並還原 `/etc/default/tailscaled` 與 tailscaled 的開機啟用與執行狀態 |
-
-**移除 Tailscale 會永久刪除節點金鑰。** 備份不含金鑰，重裝後須手動執行 `sudo tailscale up` 重新認證並加入網路。
 
 ### 參數
 
