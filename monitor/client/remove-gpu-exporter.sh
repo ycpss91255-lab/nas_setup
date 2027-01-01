@@ -61,7 +61,7 @@ remove_many() {
         REASON=""
         r_open "$i" || { REASON="SSH 登入失敗"; return 1; }
         get_pw "$i" || { REASON="沒有密碼"; return 1; }
-        r_ssh_in "$i" "sudo -S -p '' true" < "${WORK}/pw.$i" >/dev/null 2>&1 \
+        batch_sudo "$i" true \
             || { REASON="${T_SHOW[$i]%@*} 不能 sudo"; return 1; }
         T_SUDO[i]=pw
     }

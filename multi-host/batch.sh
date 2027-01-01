@@ -45,6 +45,12 @@ batch_save() {
 
 batch_proven() { [ -e "$WORK/nokey.$1" ] && [ -S "$WORK/cm-$1" ]; }
 
+batch_sudo() {
+    rm -f "$WORK/unused.$1"
+    r_ssh_in "$1" "sudo -S -p nas-ask $2" < "$WORK/pw.$1" 2> "$WORK/ask.$1" >/dev/null || return 1
+    grep -q nas-ask "$WORK/ask.$1" || : > "$WORK/unused.$1"
+}
+
 batch_rejected() {
     [ -s "$WORK/pw.$1" ] || return 1
     case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*)
@@ -128,7 +134,7 @@ batch_check() {
             case "${B_RC[$i]}" in
                 77) wrong[x$key]="${T_SHOW[$i]}"; rejected=1 ;;
                 4)  ;;
-                *)  if [ "${B_RC[$i]}" -ne 1 ] || batch_proven "$i"; then good[x$key]=1; fi ;;
+                *)  if batch_proven "$i" || { [ "${B_RC[$i]}" -ne 1 ] && [ ! -e "$WORK/unused.$i" ]; }; then good[x$key]=1; fi ;;
             esac
         done
         for name in "${now[@]}"; do
