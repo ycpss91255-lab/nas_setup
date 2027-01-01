@@ -306,7 +306,7 @@ inspect_services() {
             UPGRADE=1
         elif [ "$UPGRADE" = 1 ] && [ "$BOOTSTRAP" = 0 ]; then
             nas_error "請先用上次的映像檔完成中斷的部署再升級"
-        elif [ "$HAS_DATA" = 1 ]; then
+        elif [ "$HAS_DATA" = 1 ] && [ "$BOOTSTRAP" = 0 ]; then
             while read -r service id ref; do
                 case "$service" in
                     db|server) [ "$id" = "$(image_id "$service")" ] || nas_error "請先用上次的映像檔完成中斷的部署再升級" ;;
@@ -528,7 +528,8 @@ restore_database() {
         "$DOCKER" exec zabbix-db psql -U zabbix -d postgres -c "ALTER DATABASE zabbix ALLOW_CONNECTIONS true" >/dev/null
         return 1
     }
-    "$DOCKER" exec zabbix-db dropdb -U zabbix "$previous"
+    rm -f "$OLD/started" || return 1
+    "$DOCKER" exec zabbix-db dropdb -U zabbix "$previous" || echo "無法刪除已換下的資料庫 $previous" >&2 || true
 }
 
 replace_database() {
@@ -536,7 +537,7 @@ replace_database() {
         echo "還原前備份失敗，不切換或刪除資料庫，保留 $PENDING" >&2 || true
         return 1
     fi
-    restore_database "$1" && rm -f "$OLD/started"
+    restore_database "$1"
 }
 
 restore_images() {
