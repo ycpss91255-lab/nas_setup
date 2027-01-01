@@ -107,7 +107,7 @@ case "$args" in
     "neigh show "*)
         a="${args#neigh show }"
         mac="$(awk -v a="$a" '$1==a{print $2; exit}' "$T/neigh" 2>/dev/null)"
-        if grep -qx "$a" "$T/up"; then echo "$a dev lab0 lladdr ${mac:-02:aa:00:00:00:01} REACHABLE"; else echo "$a dev lab0 FAILED"; fi ;;
+        if [ "$mac" != none ] && { [ -n "$mac" ] || grep -qx "$a" "$T/up"; }; then echo "$a dev lab0 lladdr ${mac:-02:aa:00:00:00:01} REACHABLE"; else echo "$a dev lab0 FAILED"; fi ;;
     *) exit 1 ;;
 esac
 EOF
@@ -665,15 +665,51 @@ PY
     grep -qx 'IP:192.0.2.60(自動選出)' <<< "$output"
 }
 
-@test "add-host:這台現在的 IP 被排除、超出範圍、已保留或有別台在用時不沿用" {
-    for o in 46 200 45 60; do
+@test "add-host:這台現在的 IP 被排除、在動態範圍、超出範圍或已保留給別台時不沿用" {
+    sed -i 's/^POOLS=.*/POOLS=*=45-210/' "$T/add-host.conf"
+    for o in 46 200 220 45; do
         printf '192.0.2.%s\n' "$o" > "$T/up"
+        printf '192.0.2.%s 02:00:00:00:00:01\n' "$o" > "$T/neigh"
         printf '192.0.2.%s       0x1         0x2         02:00:00:00:00:01     *        eth0\n' "$o" > "$T/nas/arp"
         run ah add box-02 02:00:00:00:00:01 --dry-run
         echo "$o: $output"
         [ "$status" -eq 0 ]
         grep -qx 'IP:192.0.2.47(自動選出)' <<< "$output"
     done
+}
+
+@test "add-host:自動挑號時兩邊的 MAC 不一致，或有回應但查不到 MAC，就不當成這台" {
+    while read -r pinged near far; do
+        : > "$T/up"
+        [ "$pinged" = no ] || echo 192.0.2.47 > "$T/up"
+        echo "192.0.2.47 $near" > "$T/neigh"
+        printf '192.0.2.47       0x1         0x2         %s     *        eth0\n' "$far" > "$T/nas/arp"
+        run ah add box-02 02:00:00:00:00:01 --dry-run
+        echo "$pinged $near $far: $output"
+        [ "$status" -eq 0 ]
+        grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
+    done <<'CASES'
+yes none 02:00:00:00:00:01
+yes 02:aa:00:00:00:47 02:00:00:00:00:01
+yes 02:00:00:00:00:01 02:aa:00:00:00:47
+no 02:00:00:00:00:01 02:aa:00:00:00:47
+CASES
+}
+
+@test "add-host:NAS 記得這台的好幾個 IP 時，優先用現在有回應的；都沒回應就用第一個" {
+    printf '192.0.2.%s       0x1         0x2         02:00:00:00:00:01     *        eth0\n' 60 70 > "$T/nas/arp"
+    printf '192.0.2.60 none\n192.0.2.70 02:00:00:00:00:01\n' > "$T/neigh"
+    echo 192.0.2.70 > "$T/up"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.70(自動選出)' <<< "$output"
+    : > "$T/up"
+    printf '192.0.2.60 none\n192.0.2.70 none\n' > "$T/neigh"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.60(自動選出)' <<< "$output"
 }
 
 @test "add-host:DNS 那行有行尾註解，重跑不會重複加" {
