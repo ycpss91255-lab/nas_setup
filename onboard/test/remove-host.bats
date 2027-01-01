@@ -156,6 +156,7 @@ teardown() {
         rmdir -- "$home_dir"
     fi
     if [[ -e $T/socket-created ]]; then rm -f /var/run/docker.sock; fi
+    if [[ -e $T/device-created ]]; then rm -rf /usr/local/bin/lab-device /etc/lab-device; fi
     common_teardown
 }
 
@@ -279,6 +280,52 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [ "$status" -eq 0 ]
     [[ $output == *保留，沒有刪*"$home_dir"*root*"/var/lib/rootless-docker"* && -f $home_dir/keep ]]
     cmp "$T/expected" "$T/log/modules"
+}
+
+device_module() {
+    touch "$T/device-created"
+    printf '#!/bin/bash\necho "lab-device $*" >> %q\nexit "$(cat %q 2>/dev/null || echo 0)"\n' "$T/log/modules" "$T/device-rc" > /usr/local/bin/lab-device
+    chmod 755 /usr/local/bin/lab-device
+}
+
+@test "here 有外接設備授權時在 Docker 與 LDAP 之前移除，再刪掉程式" {
+    device_module
+    run "${here[@]}"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /usr/local/bin/lab-device ]
+    [ "$(grep -c '^lab-device' "$T/log/modules")" -eq 1 ]
+    [ "$(grep -A1 '^lab-device remove-all$' "$T/log/modules" | tail -n1)" = 'ldap/install-docker-access.sh remove --yes' ]
+}
+
+@test "here 外接設備授權移除失敗就停止，保留程式供重跑" {
+    device_module
+    echo 1 > "$T/device-rc"
+    run "${here[@]}"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ $output == *外接設備授權*失敗* ]]
+    [ -x /usr/local/bin/lab-device ]
+    [[ $(cat "$T/log/modules") != *install-docker-access* ]]
+}
+
+@test "here 外接設備授權只剩設定沒有程式時停止" {
+    touch "$T/device-created"
+    mkdir -p /etc/lab-device
+    touch /etc/lab-device/config
+    run "${here[@]}"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ $output == *"/usr/local/bin/lab-device"* ]]
+    [[ $(cat "$T/log/modules") != *install-docker-access* ]]
+}
+
+@test "here 沒有外接設備授權就略過，移除結果提示管理端的設備對應表" {
+    run "${here[@]}"
+    [ "$status" -eq 0 ]
+    [[ $output == *已經沒有外接設備授權* ]]
+    run "${cmd[@]}"
+    [[ ${output##*保留不還原} == *設備對應表*node-05*devices/deploy.sh* ]]
 }
 
 @test "here 模組失敗就印出名稱，不執行後續模組" {
