@@ -306,6 +306,12 @@ inspect_services() {
             UPGRADE=1
         elif [ "$UPGRADE" = 1 ] && [ "$BOOTSTRAP" = 0 ]; then
             nas_error "請先用上次的映像檔完成中斷的部署再升級"
+        elif [ "$HAS_DATA" = 1 ]; then
+            while read -r service id ref; do
+                case "$service" in
+                    db|server) [ "$id" = "$(image_id "$service")" ] || nas_error "請先用上次的映像檔完成中斷的部署再升級" ;;
+                esac
+            done < "$OLD/recovery"
         fi
     elif [ "$HAS_DATA" = 1 ] && { [ -z "$OLD_ID" ] || ! grep -q '^server ' "$WORK/recovery"; }; then
         echo bootstrap >> "$WORK/recovery"
@@ -486,7 +492,7 @@ stable() {
 start_services() {
     local service
     if [ "$FULL" = 1 ] || [ "$NEED_UP" = 1 ]; then
-        up "$FULL" db server web agent || return 1
+        up "$FULL" db server web agent && stable db || return 1
     fi
     wait_api || return 1
     job setup || return 1
@@ -525,6 +531,14 @@ restore_database() {
     "$DOCKER" exec zabbix-db dropdb -U zabbix "$previous"
 }
 
+replace_database() {
+    if ! up 0 db || ! wait_db || ! dump_database -before-restore; then
+        echo "還原前備份失敗，不切換或刪除資料庫，保留 $PENDING" >&2 || true
+        return 1
+    fi
+    restore_database "$1" && rm -f "$OLD/started"
+}
+
 restore_images() {
     local service id ref
     while read -r service id ref; do
@@ -541,16 +555,14 @@ rollback() {
     local service id ref dump=""
     if [ -f "$OLD/started" ] && [ "$UPGRADE" = 1 ]; then
         dump="$(awk '$1=="dump" {print $2}' "$OLD/recovery")" && [ -n "$dump" ] || return 1
-        nas_compose stop server web agent provision setup alert || return 1
-        if ! { desired_status db || up 0 db; } || ! wait_db || ! dump_database -before-restore; then
-            echo "還原前備份失敗，不切換或刪除資料庫，保留 $PENDING" >&2
-            return 1
-        fi
     fi
     if [ "$WAS_RUNNING" = 0 ]; then
         echo "啟動失敗，保留 $DIR 和 $DATA" >&2 || true
-        if [ -n "$dump" ]; then restore_database "$dump" || return 1; fi
-        if [ -f "$OLD/started" ] || [ "$BOOTSTRAP" = 1 ]; then nas_compose down || return 1; fi
+        if [ -n "$dump" ]; then
+            nas_compose stop server web agent provision setup alert || return 1
+            replace_database "$dump" || return 1
+        fi
+        if [ -n "$dump" ] || [ -f "$OLD/started" ] || [ "$BOOTSTRAP" = 1 ]; then nas_compose down || return 1; fi
         if [ "$BOOTSTRAP" = 1 ] || [ -n "$dump" ]; then
             if [ -f "$OLD/compose.yaml" ]; then nas_restore || return 1; fi
             nas_finish || return 1
@@ -562,7 +574,7 @@ rollback() {
     if [ -f "$OLD/started" ] && { [ "$FULL" = 1 ] || [ "$UPGRADE" = 1 ]; }; then nas_compose stop || return 1; fi
     nas_restore && restore_images || return 1
     if [ -n "$dump" ]; then
-        restore_database "$dump" || return 1
+        replace_database "$dump" || return 1
         FULL=0 NEED_UP=1
     fi
     CHANGED=1
