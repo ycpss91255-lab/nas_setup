@@ -72,7 +72,9 @@ node-02 02:00:00:00:00:02 192.0.2.11
    bash dhcp/deploy.sh plan --nas nas.example.com --conf deploy.conf
    ```
 
-2. 在切換時段關閉原路由器的 DHCP。預設 `ALLOW_OTHER_DHCP=no`。腳本嘗試在指定介面使用 `nmap` 的 `broadcast-dhcp-discover`。缺少工具或權限、沒收到可辨識的回應、收到其他伺服器回應，都需要人工確認。請先在同網段確認沒有其他 DHCP 發放位址，再把 `ALLOW_OTHER_DHCP` 設成 `yes` 放行。這個值也會放行已探測到其他伺服器的情況。只有要寫入時才需要放行，`check` 和沒有變更的重跑不受影響;但 `check` 探測到其他伺服器時不通過。
+   需要更新卻缺少 `--replace`，或無法排除其他 DHCP 且 `ALLOW_OTHER_DHCP` 不是 `yes` 時，`plan` 會說明原因並回傳 0。自動重建使用 `plan --strict`，遇到上述情況回傳 1。兩種預覽都不寫入。
+
+2. 在切換時段關閉原路由器的 DHCP。預設 `ALLOW_OTHER_DHCP=no`。腳本嘗試在指定介面使用 `nmap` 的 `broadcast-dhcp-discover`。缺少工具或權限、沒收到可辨識的回應、收到其他伺服器回應，都需要人工確認。請先在同網段確認沒有其他 DHCP 發放位址，再把 `ALLOW_OTHER_DHCP` 設成 `yes` 放行。這個值也會放行已探測到其他伺服器的情況。`plan --strict` 即使設定相同也會要求確認。無法探測時，`check` 和沒有變更的 `here` 仍可通過。
 3. 套用後檢查，再照[切換](#切換)步驟 4 驗證一台用戶端。
 
    ```bash

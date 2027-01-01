@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
+    BATS_TEST_TMPDIR="${BATS_TEST_TMPDIR:-$(mktemp -d)}"
     export T="$BATS_TEST_TMPDIR" HOME="$BATS_TEST_TMPDIR/home" TMPDIR="$BATS_TEST_TMPDIR/tmp"
     cd "$T"
     mkdir -p bin "$HOME" "$TMPDIR" nas/{etc/config,etc/dhcp,var/lib/dhcpd,proc/4321}
@@ -275,6 +276,13 @@ PY
     [ "$status" = 0 ]
     [[ "$output" == *3600* && "$output" == *86400* ]]
     unchanged
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *--replace* ]]
+    unchanged
+    invoke plan --strict --replace
+    [ "$status" = 0 ]
+    unchanged
     invoke here
     [[ "$output" == *--replace* && "$output" == *86400* ]]
     unchanged
@@ -412,6 +420,20 @@ rollback() {
     [ "$status" = 0 ]
     [[ "$output" == *DHCP* && "$output" == *確認* ]]
     unchanged
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *ALLOW_OTHER_DHCP* ]]
+    unchanged
+    printf '%s\n' '#!/bin/sh' 'echo "Server Identifier: 192.0.2.9"' > bin/nmap
+    chmod +x bin/nmap
+    invoke plan
+    [ "$status" = 0 ]
+    [[ "$output" == *192.0.2.9* ]]
+    unchanged
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *ALLOW_OTHER_DHCP* ]]
+    unchanged
 }
 
 @test "停用後再執行 here 會帶完整欄位重新啟用" {
@@ -437,6 +459,9 @@ PY
     create
     sed -i '/^ALLOW_OTHER_DHCP=/d' conf
     snapshot
+    invoke plan --strict
+    [ "$status" = 0 ]
+    unchanged
     for mode in check plan here; do
         invoke "$mode"
         [ "$status" = 0 ]

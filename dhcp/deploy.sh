@@ -11,11 +11,12 @@ mode=${1:-}
 started=$SECONDS
 case "$mode" in
     plan|here|check|remove) shift ;;
-    *) invalid "用法 bash dhcp/deploy.sh plan|here|check|remove --conf 檔案 [--nas SSH] [--user 帳號] [--password-file 檔案] [--replace] [-y]" ;;
+    *) invalid "用法 bash dhcp/deploy.sh plan|here|check|remove --conf 檔案 [--nas SSH] [--user 帳號] [--password-file 檔案] [--replace] [--strict] [-y]" ;;
 esac
-nas="" conf="" account="" pwfile="" replace=no yes=no
+nas="" conf="" account="" pwfile="" replace=no yes=no strict=no
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --strict) [ "$mode" = plan ] || invalid "--strict 只適用於 plan"; strict=yes ;;
         --replace) replace=yes ;;
         -y) yes=yes ;;
         --nas|--conf|--user|--password-file)
@@ -562,8 +563,7 @@ else
     if [ -n "$diff" ]; then
         echo "$diff"
         echo "更新 $DHCP_IF 的設定與逐筆增刪保留資料需要 --replace"
-        if [ "$replace" != yes ]; then
-            [ "$mode" = plan ] && exit 0
+        if [[ "$replace" != yes && "$mode" != plan ]]; then
             fail "已保留 NAS 原設定"
         fi
         operation=PUT
@@ -576,7 +576,16 @@ else
         exit 0
     fi
 fi
-if [ "$mode" = plan ]; then exit 0; fi
+if [ "$mode" = plan ]; then
+    blocked=0
+    if [[ "$operation" = PUT && "$replace" != yes ]]; then blocked=1; fi
+    if [[ "$other" != none && "$ALLOW_OTHER_DHCP" != yes ]]; then
+        echo "請先確認網段上沒有其他 DHCP 伺服器，再設定 ALLOW_OTHER_DHCP=yes"
+        blocked=1
+    fi
+    if [ "$strict" = yes ]; then exit "$blocked"; fi
+    exit 0
+fi
 [[ "$other" = none || "$ALLOW_OTHER_DHCP" = yes ]] || fail "請先確認網段上沒有其他 DHCP 伺服器，再設定 ALLOW_OTHER_DHCP=yes"
 if [ "$yes" != yes ]; then
     [ -t 0 ] || invalid "非互動執行須加 -y"
