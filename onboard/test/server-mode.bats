@@ -9,7 +9,19 @@ setup() {
     printf 'ubuntu-desktop install ok installed\ngdm3 install ok installed\ngnome-mines install ok installed\nopenssh-server install ok installed\nnautilus deinstall ok config-files\n' > "$T/dpkg"
     printf 'Name Version Rev Tracking Publisher Notes\nfirefox 1 1 latest/stable x -\ncore22 1 1 latest/stable x base\n' > "$T/snaps"
     echo graphical.target > "$T/target"
-    stub dpkg-query "cat $T/dpkg"
+    export SERVER_MODE_ROOT="$T/root"
+    mkdir -p "$SERVER_MODE_ROOT"
+    : > "$T/metadata"
+    : > "$T/available"
+    stub dpkg-query 'case "$*" in
+        *Section*Provides*|*Provides*Section*) cat "$T/metadata" ;;
+        *) cat "$T/dpkg" ;;
+    esac'
+    stub dpkg 'exit 1'
+    stub apt-cache 'case "$1" in
+        show) grep -Fxq "$2" "$T/available" && echo "Package: $2" ;;
+        policy) exit 0 ;;
+    esac'
     stub snap 'case "$1" in
         list) cat "$T/snaps" ;;
         remove) sed -i "/^$2 /d" "$T/snaps" ;;
@@ -24,12 +36,15 @@ case "$1" in
         else
             while [ "$1" != --autoremove ]; do shift; done
             shift
-            printf 'Purg %s [1]\n' "$@"
+            for name in "$@"; do
+                [[ "$name" == *- ]] || printf 'Purg %s [1]\n' "$name"
+            done
         fi > "$T/plan"
         cat "$T/plan"
         exit "${SIM_STATUS:-0}"
         ;;
     purge)
+        echo "${NEEDRESTART_SUSPEND:-}" > "$T/suspend"
         if [ -f "$KEEP_FILE" ]; then cp "$KEEP_FILE" "$T/keep-at-purge"; fi
         awk 'FILENAME == ARGV[1] {
             if ($1 == "Purg" || $1 == "Remv") removed[$2]=1
@@ -68,10 +83,12 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     done
     grep -q '^remove-apt,libreoffice-' "$csv"
     grep -q '^remove-apt,transmission' "$csv"
-    for name in firefox firmware-updater snap-store; do
+    for name in firefox firmware-updater snap-store desktop-security-center prompting-client 'gnome-*' 'mesa-*' bare; do
         grep -Fxq "remove-snap,$name" "$csv"
     done
-    ! grep -Eq '^remove-snap,(desktop-security-center|prompting-client)$' "$csv" || false
+    for name in unattended-upgrades kdump-tools 'memtest86*' dgxstation-grub dmraid kpartx-boot; do
+        grep -Fxq "keep,$name" "$csv"
+    done
     for name in 'libcufft*' 'libcufile*' 'libcurand*' 'libcusolver*' 'libcusparse*' 'libnpp*' 'libnvjitlink*' 'libnvfatbin*' 'libnvjpeg*' \
                 openssh-server 'sssd*' 'docker*' 'nvidia-*' 'nvidia-l4t-*' 'cuda*' auditd rsyslog network-manager netplan.io; do
         grep -Fxq "keep,$name" "$csv"
@@ -163,7 +180,7 @@ reject_plan() {
 
 @test "server-mode:模擬只新安裝替代套件時照常移除" {
     complete_plan
-    echo 'Inst xterm (407-1ubuntu1 Ubuntu:24.04 [amd64])' >> "$T/sim"
+    echo 'Inst libreplacement1 (407-1ubuntu1 Ubuntu:24.04 [amd64])' >> "$T/sim"
     run s here
     [ "$status" -eq 0 ]
     calls | grep -q '^apt-get .* purge -y --autoremove ubuntu-desktop gdm3 gnome-mines$'
@@ -250,7 +267,7 @@ reject_plan() {
     run s remove
     [ "$status" -eq 0 ]
     [ ! -e "$KEEP_FILE" ]
-    [ "$(calls | sed 's/ -o DPkg::Lock::Timeout=120//')" = 'apt-get update
+    [ "$(calls | grep -v '^apt-cache policy ' | sed 's/ -o DPkg::Lock::Timeout=120//')" = 'apt-get update
 apt-get install -y ubuntu-desktop-minimal gdm3
 systemctl set-default graphical.target' ]
 }
@@ -309,6 +326,7 @@ EOF
     for name in nvidia-l4t-core cuda-toolkit-12-6; do
         printf 'Package: %s\nArchitecture: amd64\nVersion: 2\nFilename: ./%s.deb\nSize: 1\nDescription: %s\n\n' "$name" "$name" "$name"
     done > "$T/repo/Packages"
+    stub apt-cache 'exec /usr/bin/apt-cache "$@"'
     /usr/bin/apt-get update
     for name in nvidia-l4t-core cuda-toolkit-12-6; do
         apt-cache policy "$name" | grep -Fxq '  Candidate: 2'
@@ -326,6 +344,7 @@ restore-default,ubuntu-desktop-minimal
 restore-default,gdm3
 EOF
     stub dpkg-query "$(cat <<'STUB'
+[[ "$*" != *Section* ]] || exit 0
 awk '/^Package:/ {name=$2} /^Status:/ {print name,$2,$3,$4}' "$T/state/status"
 STUB
 )"
@@ -373,4 +392,251 @@ fi'
     if [ -e "$T/resolver" ]; then
         ! grep -Eq '^(Purg|Remv) ' "$T/resolver" || false
     fi
+}
+
+station_packages() {
+    printf '%s\n' nvidia-system-station{,-apps,-common,-core,-games,-localization,-utils}
+}
+
+@test "server-mode:csv 只有七個 station 與三個 oobe 套件以完整名稱移除且符合 keep" {
+    local csv=/repo/onboard/server-mode.csv name pattern
+    {
+        station_packages
+        printf '%s\n' dgx-oobe dgx-oobe-desktop dgx-spark-oobe-customize
+    } | sort > "$T/expected"
+    while read -r name; do
+        while read -r pattern; do
+            if [[ "$name" == $pattern ]]; then
+                echo "$name"
+                break
+            fi
+        done < <(sed -n 's/^keep,//p' "$csv")
+    done < <(sed -n 's/^remove-apt,\([^*]*\)$/\1/p' "$csv") | sort > "$T/overlap"
+    diff -u "$T/expected" "$T/overlap"
+}
+
+station_plan() {
+    station_packages | sed 's/$/ install ok installed/' > "$T/dpkg"
+    station_packages | sed 's/.*/Purg & [1]/' > "$T/sim"
+}
+
+purge_packages() {
+    calls | sed -n 's/^apt-get .* purge -y --autoremove //p' | tr ' ' '\n' | sort
+}
+
+@test "server-mode:七個 nvidia-system-station 套件符合 keep 仍照清單移除" {
+    station_plan
+    run s here
+    [ "$status" -eq 0 ]
+    diff -u <(station_packages | sort) <(purge_packages)
+}
+
+@test "server-mode:移除七個 station 套件時模擬多出 nvidia-plymouth 就中止" {
+    station_plan
+    echo 'Remv nvidia-plymouth [1]' >> "$T/sim"
+    reject_plan
+    [[ "$output" == *nvidia-plymouth* ]]
+}
+
+@test "server-mode:萬用字元只移除已安裝且不符合 keep 的套件,重疊只移除一次" {
+    printf '%s install ok installed\n' gnome-keyring gnome-extra gnome-shell gst-video-thumbnailer > "$T/dpkg"
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(purge_packages)" = 'gnome-extra
+gnome-shell
+gst-video-thumbnailer' ]
+    ! calls | grep -q '^dpkg -S' || false
+}
+
+@test "server-mode:自動偵測到的桌面套件被 hold 時中止" {
+    echo 'puzzle hold ok installed' > "$T/dpkg"
+    printf 'puzzle\tgames\n' > "$T/metadata"
+    run s here
+    [ "$status" -ne 0 ]
+    no_changes
+    [[ "$output" == *"apt-mark unhold"* ]]
+    [[ "$output" == *puzzle* ]]
+}
+
+@test "server-mode:模擬移除 memtest86+ 時中止" {
+    complete_plan
+    echo 'Purg memtest86+ [1]' >> "$T/sim"
+    reject_plan
+    [[ "$output" == *memtest86+* ]]
+}
+
+desktop_files() {
+    local share="$SERVER_MODE_ROOT/usr/share" snaps="$SERVER_MODE_ROOT/var/lib/snapd/desktop/applications" key
+    mkdir -p "$share"/{xsessions,wayland-sessions,applications} "$snaps"
+    touch "$share/xsessions/x.desktop" "$share/wayland-sessions/w.desktop"
+    printf '[Desktop Entry]\nName=Paint\n[Desktop Action Edit]\nHidden=true\n' > "$share/applications/paint.desktop"
+    printf '[Desktop Entry]\nName=Missing\n' > "$share/applications/missing.desktop"
+    for key in Terminal NoDisplay Hidden; do
+        printf '[Desktop Entry]\n%s=true\n' "$key" > "$share/applications/$key.desktop"
+    done
+    touch "$snaps/draw_draw.desktop" "$snaps/absent_app.desktop"
+    printf 'Name Version\ndraw 1\n' > "$T/snaps"
+    printf '%s install ok installed\n' x-session way-session paint paint-tools diverted cli agent secret > "$T/dpkg"
+    stub dpkg '[[ "$1" == -S ]] || exit 1
+    shift
+    rc=0
+    for path in "$@"; do
+        case "$path" in
+            /usr/share/xsessions/x.desktop) echo "x-session:amd64: $path" ;;
+            /usr/share/wayland-sessions/w.desktop) echo "way-session: $path" ;;
+            /usr/share/applications/paint.desktop)
+                echo "diversion by diverted from: $path"
+                echo "paint, paint-tools: $path" ;;
+            /usr/share/applications/Terminal.desktop) echo "cli: $path" ;;
+            /usr/share/applications/NoDisplay.desktop) echo "agent: $path" ;;
+            /usr/share/applications/Hidden.desktop) echo "secret: $path" ;;
+            *) rc=1 ;;
+        esac
+    done
+    exit "$rc"'
+}
+
+@test "server-mode:一次查詢所有工作階段與可見應用程式的套件,略過查不到的檔案" {
+    desktop_files
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^dpkg -S ')" -eq 1 ]
+    calls | grep '^dpkg -S ' | grep -Fq ' /usr/share/applications/missing.desktop'
+    [ "$(purge_packages)" = 'paint
+paint-tools
+way-session
+x-session' ]
+    [ "$(calls | grep '^snap remove ')" = 'snap remove draw' ]
+}
+
+@test "server-mode:check 列出 csv 沒列的圖形套件與 snap" {
+    desktop_files
+    echo multi-user.target > "$T/target"
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *paint-tools* ]]
+    [[ "$output" == *draw* ]]
+    no_changes
+}
+
+@test "server-mode:自動偵測 games 與桌面 Provides,排除 keep 與未安裝套件" {
+    printf '%s install ok installed\n' puzzle cards display window session terminal notify auth gnome-keyring > "$T/dpkg"
+    cat > "$T/metadata" <<'EOF'
+puzzle	games
+cards	universe/games
+display	x11	x-display-manager
+window	x11	x-window-manager
+session	x11	x-session-manager
+terminal	x11	other, x-terminal-emulator
+notify	x11	notification-daemon
+auth	x11	polkit-1-auth-agent
+gnome-keyring	x11	notification-daemon
+absent	games
+EOF
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^dpkg-query ')" -eq 2 ]
+    calls | grep -Fq 'dpkg-query -W -f=${binary:Package} ${Status}\n'
+    calls | grep '^dpkg-query ' | grep 'Section' | grep -q 'Provides'
+    [ "$(purge_packages)" = 'auth
+cards
+display
+notify
+puzzle
+session
+terminal
+window' ]
+}
+
+@test "server-mode:先移除桌面 snap,平台依 csv 順序移除,bare 最後" {
+    desktop_files
+    printf '%s 1\n' bare mesa-2404 gtk-common-themes gnome-46-2404 firefox core22 >> "$T/snaps"
+    run s here
+    [ "$status" -eq 0 ]
+    calls | sed -n 's/^snap remove //p' > "$T/order"
+    [ "$(head -n 2 "$T/order" | sort)" = 'draw
+firefox' ]
+    [ "$(tail -n +3 "$T/order")" = 'gnome-46-2404
+gtk-common-themes
+mesa-2404
+bare' ]
+}
+
+@test "server-mode:模擬與正式 purge 只追加未安裝且查得到的 block-apt" {
+    printf 'metacity\nmarco\n' > "$T/available"
+    echo 'marco install ok installed' >> "$T/dpkg"
+    printf 'marco\tx11\tx-window-manager\n' > "$T/metadata"
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(calls | sed -n 's/^apt-get .* --autoremove //p')" = 'ubuntu-desktop gdm3 gnome-mines marco metacity-
+ubuntu-desktop gdm3 gnome-mines marco metacity-' ]
+}
+
+@test "server-mode:模擬新安裝 metacity 時中止" {
+    complete_plan
+    echo 'Inst metacity (1 Ubuntu:24.04 [amd64])' >> "$T/sim"
+    reject_plan
+}
+
+@test "server-mode:正式 purge 設定 NEEDRESTART_SUSPEND=1" {
+    unset NEEDRESTART_SUSPEND
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/suspend")" = 1 ]
+}
+
+@test "server-mode:remove 只加裝有 Candidate 的 restore-available 套件" {
+    stub apt-cache 'case "$2" in
+        nvidia-system-station|dgx-oobe) echo "  Candidate: 1" ;;
+        nvidia-system-station-apps) echo "  Candidate: (none)" ;;
+        dgx-oobe-desktop) echo "  Candidate:" ;;
+        *) exit 1 ;;
+    esac'
+    run s remove
+    [ "$status" -eq 0 ]
+    [ "$(calls | sed -n 's/^apt-get .* install -y //p')" = 'ubuntu-desktop-minimal gdm3 nvidia-system-station dgx-oobe' ]
+}
+
+@test "server-mode:remove 沒有 Candidate 仍安裝 restore-default,安裝失敗就中止" {
+    stub apt-cache 'echo "  Candidate: (none)"'
+    stub apt-get '[[ " $* " != *" install "* ]]'
+    run s remove
+    [ "$status" -ne 0 ]
+    calls | grep -q '^apt-get .* install -y ubuntu-desktop-minimal gdm3$'
+    ! calls | grep -q '^systemctl set-default ' || false
+}
+
+@test "server-mode:真實 APT 移除 gnome-shell 時一起移除相依套件,不新裝 metacity" {
+    setup_resolver
+    cat >> "$T/state/status" <<'EOF'
+Package: gnome-shell
+Status: install ok installed
+Architecture: amd64
+Version: 1
+Description: gnome-shell
+
+Package: desktop-client
+Status: install ok installed
+Architecture: amd64
+Version: 1
+Depends: gnome-shell | metacity
+Description: desktop-client
+
+EOF
+    cat >> "$T/repo/Packages" <<'EOF'
+Package: metacity
+Architecture: amd64
+Version: 1
+Filename: ./metacity.deb
+Size: 1
+Description: metacity
+
+EOF
+    /usr/bin/apt-get update
+    apt-cache show metacity | grep -Fxq 'Package: metacity'
+    printf 'remove-apt,gnome-shell\nblock-apt,metacity\n' >> "$T/sm/server-mode.csv"
+    run bash "$T/sm/server-mode.sh" here
+    [ "$status" -eq 0 ]
+    grep -Eq '^(Purg|Remv) desktop-client(:amd64)? ' "$T/resolver"
+    ! grep -q '^Inst ' "$T/resolver" || false
 }
