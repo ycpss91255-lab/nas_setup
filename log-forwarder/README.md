@@ -40,7 +40,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 | 項目 | 做法 |
 |---|---|
 | 讀哪裡 | `/var/lib/docker/containers/*/*-json.log`(唯讀)。Container Station 的 docker 資料目錄就是 `/var/lib/docker`(實際放在系統磁碟區的 `.qpkg/container-station/docker`) |
-| 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
+| 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix zabbix-https`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
 | 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
 | 資源限制 | 記憶體 128 MB、程序數 64、不保留任何 capability、禁止提權、根目錄唯讀;最多 16 個暫存區塊同時放在記憶體 |
 | 送到哪 | `SYSLOG_HOST`(NAS 自己的區網 IP,部署時用 `--syslog-host` 給)的 514 埠,TCP,RFC 3164 格式，facility 是 daemon。格式選擇見[時間與格式](#時間與格式)。不能用 `127.0.0.1`,原因見[送到 NAS 的區網 IP](#送到-nas-的區網-ip) |
