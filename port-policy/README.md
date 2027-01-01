@@ -20,7 +20,7 @@
 - 在 Docker 轉址之前判斷，所以一般程式、個人 Docker、系統 Docker 都依對外的 port 受限。IPv4、IPv6 都套用。
 - 只擋從別台電腦進來、目的地是這台主機的新連線。本機自己連、主動對外連線、轉發的流量不受影響，例外見[限制](#限制)。
 - SCTP、DCCP、UDP-Lite 一律不開放。
-- 被擋的連線會立刻拒絕。
+- 被擋的連線會立刻拒絕。相容模式的主機會逾時，見[限制](#限制)。
 - 除了 `INTERNAL_IFS` 列出的介面，所有網卡都受限，之後新接的網卡也一樣。
 
 ## 設定檔
@@ -69,16 +69,31 @@ sudo bash /run/lab-ports/lab-ports confirm
 
 每台主機一份設定，放在私有的 `../conf/port-policy/<主機>.conf`，**不要放進這個 repo**。
 
-1. 問清楚主機、port、TCP 或 UDP、用途、誰要連、用到什麼時候，記在私有 repo 的 issue。
-2. 改那台的設定檔。`SYSTEM_TCP`、`SYSTEM_UDP` 保留原本的內容，把要開的 port 加在後面。
-3. 把設定檔複製到主機，照[套用](#套用)的兩步套用並確認。
-4. 從另一台電腦連連看，再執行 `sudo lab-ports check`。
-5. 到期後從設定檔拿掉，重做第 3 步。
+開了例外，**所有連得到這台主機的電腦都能連那個 port**，不能只開給某個人。
 
-在主機上套用設定檔：
+1. 問清楚主機、port、TCP 或 UDP、用途、誰要連、用到什麼時候，記在私有 repo 的 issue。
+2. 準備那台的設定檔。還沒有的話，先複製主機上目前的 `/etc/lab-ports.conf`。`SYSTEM_TCP`、`SYSTEM_UDP` 保留原本的內容，把要開的 port 加在後面。
+3. 把設定檔複製到主機的家目錄，登入主機，在家目錄套用。
+4. 再開一個新的 SSH 連線確認。
+5. 從另一台電腦連連看，再檢查。
+6. 到期後從設定檔拿掉，重做第 3 到 5 步。
+
+第 3 步，套用：
 
 ```bash
-sudo lab-ports add --config ./<主機>.conf
+sudo lab-ports add --config <主機>.conf
+```
+
+第 4 步，在新的連線確認。沒有確認會自動退回：
+
+```bash
+sudo bash /run/lab-ports/lab-ports confirm
+```
+
+第 5 步，檢查：
+
+```bash
+sudo lab-ports check
 ```
 
 常見的例外，只列要加的 port：
@@ -91,9 +106,13 @@ sudo lab-ports add --config ./<主機>.conf
 
 - ROS 2 的其他 domain，從 `7400 + 250 × domain` 起開 250 個。相互通訊的每一台都要開。
 - Isaac Sim 的 port 來自[官方文件](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/manual_livestream_clients.html)，還沒有實際跑過。
-- 設備搜尋的例外會開放整段暫用的 UDP port，這台其他程式的暫用 UDP port 也會連得到。只在需要的主機開，用完就關。主機改過暫用範圍時，以 `sysctl net.ipv4.ip_local_port_range` 的數字為準。
+- 設備搜尋的例外會開放整段暫用的 UDP port，這台其他程式的暫用 UDP port 也會連得到。只在需要的主機開，用完就關。主機改過暫用範圍時，以這個指令的數字為準：
 
-例如要搜尋相機的主機：
+```bash
+sysctl net.ipv4.ip_local_port_range
+```
+
+例如要搜尋相機的主機，完整設定是：
 
 ```text
 USER_PORTS=20000-29999
