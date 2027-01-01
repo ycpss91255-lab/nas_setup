@@ -138,6 +138,7 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     [ "$status" -eq 0 ]
     calls | grep -q '^apt-get .* purge -y '
     [ ! -e "$SERVER_MODE_ROOT/run/reboot-required" ]
+    [ ! -e "$SERVER_MODE_ROOT/run/reboot-required.pkgs" ]
 }
 
 @test "server-mode:here 只改開機目標也建立重開機標記,已有紀錄時不重複" {
