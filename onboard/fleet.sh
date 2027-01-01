@@ -519,6 +519,7 @@ fleet() {
         fi
         target="${MH_TARGET[$spec]:-$spec}"
         [ "$target" != "$spec" ] || target="$h"
+        [ -z "$LOGIN" ] || target="${target#*@}"
         TARGET["$h"]="${LOGIN:+$LOGIN@}$target"
         LIST+=("$h")
         SPEC["$h"]="$spec $target"

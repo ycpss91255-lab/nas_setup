@@ -348,13 +348,20 @@ multi_main() {
     load_multi
     MH_TARGET=()
     for h in "${ORDER[@]}"; do MH_TARGET["$h"]="${TARGET[$h]:-$h}"; done
-    if [ "$MODE" = apply ] && [ "$DRY" -eq 0 ]; then opts+=(--disruptive); fi
     if [ -n "$PWFILE" ] && [ "$LOGIN" != root ]; then
         local o
         mapfile -t o < <(ssh_opts)
         check_sudo_password "$(head -n1 "$PWFILE")" ssh -o ControlMaster=no -o ControlPath=none "${o[@]}" -- "${ORDER[@]}" || rc=$?
     fi
-    if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${ORDER[@]}" || rc=$?; fi
+    CHANGE_FIRST=("${ORDER[@]}")
+    if [ "$rc" -eq 0 ] && [ "$MODE" = apply ] && [ "$DRY" -eq 0 ]; then
+        opts+=(--disruptive)
+        DRY=1
+        change_first '(dry-run)沒有修改' "$JOBS" run_one "${ORDER[@]}" || rc=$?
+        DRY=0
+    fi
+    if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${CHANGE_FIRST[@]}" || rc=$?; fi
+    MH_ORDER=("${ORDER[@]}")
     for h in "${ORDER[@]}"; do
         [ -n "${MH_STATE[$h]:-}" ] || continue
         echo "== ${h}"

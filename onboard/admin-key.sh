@@ -49,7 +49,7 @@ pick_hosts() {
     export MH_NAME=admin-key
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
     add_hosts "${HOST_ARGS[@]}" || exit 1
-    HOST="${MH_TARGET[${MH_HOSTS[0]}]}"
+    HOST="${MH_TARGET[${MH_HOSTS[0]}]#*@}"
     [ ${#MH_HOSTS[@]} -eq 1 ] || MULTI=1
 }
 
@@ -72,6 +72,7 @@ parse() {
             *)            die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
     pick_hosts
     [ -n "$HOST" ] || die "缺少 --host"
     [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user 不合規則:${USER_NAME:-<空白>}"
@@ -152,6 +153,14 @@ list_fps() {
     rm -f "$tmp"
 }
 
+undo_add() {
+    trap '' TERM
+    exec >> "$MH_OUT" 2>&1
+    if (remote "$OLD_KEY" "$1" "$R_DEL" "$2" "$3"); then echo "被中斷,已拿掉剛加入的新公鑰,舊 key 沒有動"
+    else echo "被中斷,新公鑰可能還在 authorized_keys;舊 key 還能用,請手動檢查"; fi
+    exit 143
+}
+
 rotate() {
     [ -n "$OLD_KEY" ] && [ -n "$NEW_KEY" ] || die "rotate 要有 --old-key 和 --new-key"
     NEW_PUB="${NEW_PUB:-$NEW_KEY.pub}"
@@ -171,7 +180,8 @@ rotate() {
         if [ "$MULTI$LOST" = 11 ]; then echo "錯誤:連不上 ${HOST},沒有修改:${SSH_MSG}" >&2; exit 69; fi
         die "舊 key(${ofp})登入不了 ${USER_NAME}@${HOST},沒有修改"
     fi
-    log "目前的 authorized_keys:"; list_fps "$OLD_KEY" "$ofp" | sed 's/^/    /'
+    local before
+    log "目前的 authorized_keys:"; before="$(list_fps "$OLD_KEY" "$ofp")"; sed 's/^/    /' <<< "$before"
     if [ "$DRY" -eq 1 ]; then
         echo "  (dry-run) 用舊 key 加入新 key ${nfp}"
         echo "  (dry-run) 用新 key 登入成功後移除舊 key ${ofp}"
@@ -179,6 +189,10 @@ rotate() {
     fi
     log "用舊 key 登入,加入新 key ${nfp}"
     local added
+    if [ "$MULTI" -eq 1 ] && [[ "$before" != *"$nfp"* ]]; then
+        trap '' PIPE
+        trap "undo_add '$ofp' '$nbody' '$obody'" TERM
+    fi
     added="$(remote "$OLD_KEY" "$ofp" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)")"
     printf '%s\n' "$added" | sed 's/^/    /'
     log "用新 key 登入確認"
@@ -190,6 +204,7 @@ rotate() {
         fi
         die "新 key(${nfp})登入不了,沒有移除任何 key(新公鑰原本就在 authorized_keys);舊 key 還能用,請檢查新 key"
     fi
+    trap - TERM PIPE
     log "用新 key 登入,移除舊 key ${ofp}"
     remote "$NEW_KEY" "$nfp" "$R_DEL" "$obody" "$nbody" || die "移除舊 key 失敗"
     login_ok "$NEW_KEY" "$nfp" || die "移除舊 key 之後新 key 登入不了,請用 authorized_keys.bak-$(date +%Y%m%d) 還原"
@@ -219,7 +234,7 @@ check() {
 }
 
 run_one() {
-    HOST="${MH_TARGET[$1]}"
+    HOST="${MH_TARGET[$1]#*@}"
     export TMPDIR="$MH_LOG_DIR"
     "$cmd" 2>&1 | tee -- "$MH_OUT"
 }
@@ -227,8 +242,15 @@ run_one() {
 run_all() {
     local rc=0 opts=(--jobs "$JOBS")
     if [ "$MULTI" -eq 0 ]; then "$cmd"; return; fi
-    if [ "$cmd" = rotate ] && [ "$DRY" -eq 0 ]; then opts+=(--disruptive); fi
-    mh_run "${opts[@]}" -- run_one "${MH_HOSTS[@]}" || rc=$?
+    CHANGE_FIRST=("${MH_HOSTS[@]}")
+    if [ "$cmd" = rotate ] && [ "$DRY" -eq 0 ]; then
+        opts+=(--disruptive)
+        DRY=1
+        change_first '(dry-run)' "$JOBS" run_one "${MH_HOSTS[@]}" || rc=$?
+        DRY=0
+    fi
+    if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${CHANGE_FIRST[@]}" || rc=$?; fi
+    MH_ORDER=("${MH_HOSTS[@]}")
     [ "$rc" -ne 2 ] || exit 1
     show_hosts
     mh_summary

@@ -15,25 +15,57 @@ add_hosts() {
 }
 
 check_sudo_password() {
-    local mh_password=$1 mh_sudo=1 h rc
+    local +x mh_password=$1
+    local mh_sudo=1 h rc asked
     local -a mh_ssh hosts
+    local -A lost=()
     shift
     while [[ $1 != -- ]]; do mh_ssh+=("$1"); shift; done
     shift
     hosts=("$@")
     for h in "${hosts[@]}"; do
-        rc=0
+        rc=0 asked=''
         mh_run -- mh_check "$h" || rc=$?
+        if grep -q MH-ASKED "$(mh_out "$h")"; then asked=1; fi
         if [[ ${MH_STATE[$h]} == ok ]]; then
-            if grep -q MH-ASKED "$(mh_out "$h")"; then return 0; fi
-        elif [[ ${MH_STATE[$h]} != unreachable ]]; then
+            if [[ $asked ]]; then return 0; fi
+        elif [[ ${MH_STATE[$h]} == unreachable && ! $asked ]]; then
+            lost[$h]=${MH_SEC[$h]}
+        else
+            if [[ ${MH_STATE[$h]} == unreachable ]]; then MH_STATE[$h]=auth; fi
             for h in "${hosts[@]}"; do
-                [[ ${MH_STATE[$h]+x} ]] || MH_STATE[$h]=skipped MH_RC[$h]=0 MH_SEC[$h]=0
+                if [[ ${lost[$h]+x} ]]; then
+                    MH_STATE[$h]=unreachable MH_RC[$h]=69 MH_SEC[$h]=${lost[$h]}
+                elif [[ ! ${MH_STATE[$h]+x} ]]; then
+                    MH_STATE[$h]=skipped MH_RC[$h]=0 MH_SEC[$h]=0
+                fi
             done
             MH_ORDER=("${hosts[@]}")
             return "$rc"
         fi
     done
+}
+
+change_first() {
+    local pattern=$1 jobs=$2 func=$3 h rc=0 stop=''
+    local -a change=() other=() same=()
+    shift 3
+    printf '先檢查哪些主機要修改\n' >&2
+    mh_run --jobs "$jobs" --ok-codes 0,2 -- "$func" "$@" || rc=$?
+    if (( rc > 1 )); then stop=1; fi
+    for h in "$@"; do
+        case ${MH_STATE[$h]} in
+            auth) stop=1 ;;
+            ok) if grep -qF -- "$pattern" "$(mh_out "$h")"; then change+=("$h"); else same+=("$h"); fi ;;
+            *) other+=("$h") ;;
+        esac
+    done
+    CHANGE_FIRST=("${change[@]}" "${other[@]}" "${same[@]}")
+    if [[ ! $stop ]]; then return 0; fi
+    for h in "$@"; do
+        case ${MH_STATE[$h]} in ok|stopped) MH_STATE[$h]=skipped ;; esac
+    done
+    return "$rc"
 }
 
 show_hosts() {

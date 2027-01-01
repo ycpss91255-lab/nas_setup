@@ -742,7 +742,7 @@ bash onboard/admin-password.sh check --host <主機一> --user <管理帳號> --
 - `--hash-file` 用現成的 hash(`openssl passwd -6` 或 `mkpasswd` 產生,格式要完整),檔案權限要是 600 或 400,擁有者是執行者;用 sudo 執行時可以是執行 sudo 的人自己的檔案。
 - 設定後確認 `passwd -S` 是 `P`;輸入明碼時再確認 hash 對得上(`remote` 實際用新密碼 sudo 一次)。
 - 目前的 sudo 密碼輸入錯誤時 sudo 失敗、密碼不變;機器有 `pam_faillock` 時連續錯誤會暫時鎖住帳號。
-- `remote`、`check` 可以一次多台，`--host`、`--hosts-file`、`--jobs` 和 `admin-key.sh` 相同。新密碼和目前的 sudo 密碼各問一次。先改一台，確認新密碼能 sudo 才同時改其他台。密碼錯誤就停下，不拿去試還沒開始的主機。多台不能用 `--hash-file`，因為沒有明碼可以確認。這支腳本不會自動還原，某台驗證沒過時請依紀錄檔處理。
+- `remote`、`check` 可以一次多台，`--host`、`--hosts-file`、`--jobs` 和 `admin-key.sh` 相同。新密碼和目前的 sudo 密碼各問一次。先改一台，確認新密碼能 sudo 才同時改其他台；主機 sudo 免密碼時改成比對主機上的 hash。密碼錯誤就停下，不拿去試還沒開始的主機。多台不能用 `--hash-file`，因為沒有明碼可以確認。這支腳本不會自動還原，某台驗證沒過時請依紀錄檔處理。
 
 多台一起輪換 sudo 密碼(在管理用電腦執行,用 ssh-agent 或 `~/.ssh/config` 的 key 登入):
 
@@ -900,7 +900,7 @@ bash onboard/access-sync.sh import  --csv ~/Downloads/匯出.csv --roles roles.c
   - 腳本從 stdin 送過去，不在主機留檔;sudo 紀錄只有一行短命令
   - 有密碼檔時 stdin 第一行是密碼(`sudo -S -k`,不用快取的認證),接著一行分隔記號，再來才是腳本;sudo 沒有讀走密碼(例如 NOPASSWD)時分隔記號對不上，目標不執行任何東西
   - ssh 用 `StrictHostKeyChecking=yes`,不接受沒見過的主機金鑰
-- 兩台以上同時處理，`--jobs` 調整上限，預設 5。也可用 `--hosts-file`(每行 `主機 [SSH 目標]`)。`apply` 先改一台，通過才同時改其他台，最多一半。有一台修改失敗就不再開始下一台，連不上的略過。sudo 密碼錯誤時不再試其他主機
+- 兩台以上同時處理，`--jobs` 調整上限，預設 5。也可用 `--hosts-file`(每行 `主機 [SSH 目標]`)。`apply` 先同時檢查哪些要改，再先改一台，通過才同時改其他台，最多一半。有一台修改失敗就不再開始下一台，連不上的略過。sudo 密碼錯誤時不再試其他主機
 - `apply`:一定要用 `--hosts` 或 `--hosts-file` 指定主機。只改兩個地方，作法和 onboard 的 ldap 步驟相同:
   - sssd.conf 的 `simple_allow_groups`(只改這一行;沒有這一行時補在 `access_provider` 後面;檔案原本的擁有者、群組、權限不變),之後重新啟動 sssd
   - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`,同目錄暫存檔再 `mv` 換上);表裡沒有 sudo 角色時移除這個檔

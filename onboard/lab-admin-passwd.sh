@@ -124,7 +124,8 @@ ask() {
 }
 
 read_passwords() {
-    local fd again=""
+    local fd
+    local +x again=""
     [ -r /dev/tty ] && [ -w /dev/tty ] || die "需要在終端機上執行(讀不到 /dev/tty)"
     exec {fd}</dev/tty
     [ -t "$fd" ] || die "/dev/tty 不是終端機"
@@ -234,6 +235,7 @@ one_host() {
     expect_lap
     if [ "$LAP" = READY ]; then LAP=NOAUTH; fi
     if [ "$LAP" != ASK ]; then close_session; FAILED="${h}($(reason_of "$LAP"))"; return 1; fi
+    STAGE="auth"
     send "$OLD_PW" || { close_session; FAILED="${h}($(reason_of EOF))"; return 1; }
     expect_lap
     if [ "$LAP" = ASK ]; then LAP=BADPW; fi
@@ -323,7 +325,9 @@ worker() {
     printf '%s\n' "$FAILED" > "$MH_OUT"
     echo "錯誤:${FAILED}" >&2
     if [ "$STAGE" = open ]; then
-        case "$LAP" in EOF) return 69 ;; BADPW) return 77 ;; esac
+        case "$LAP" in EOF) return 69 ;; esac
+    elif [ "$STAGE" = auth ]; then
+        case "$LAP" in EOF|TIMEOUT|BADPW) return 77 ;; esac
     fi
     return 1
 }

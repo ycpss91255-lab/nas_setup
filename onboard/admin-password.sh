@@ -55,7 +55,7 @@ pick_hosts() {
     export MH_NAME=admin-password
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
     add_hosts "${HOST_ARGS[@]}" || exit 1
-    HOST="${MH_TARGET[${MH_HOSTS[0]}]}"
+    HOST="${MH_TARGET[${MH_HOSTS[0]}]#*@}"
     [ ${#MH_HOSTS[@]} -eq 1 ] || MULTI=1
 }
 
@@ -78,6 +78,7 @@ parse() {
     done
     [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user 不合規則:${USER_NAME:-<空白>}"
     [ -z "$PORT" ] || [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port 要是數字"
+    [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
     [ "$cmd" = here ] || pick_hosts
 }
 
@@ -130,6 +131,12 @@ R_SET='IFS= read -r p; IFS= read -r h; sudo -k
 if sudo -n true 2>/dev/null; then printf "%s\n" "$h" | sudo -n chpasswd -e; r=$?
 else printf "%s\n" "$p" | sudo -S -p "" -v 2>/dev/null || exit 3; printf "%s\n" "$h" | sudo -n chpasswd -e; r=$?; fi
 sudo -k; exit $r'
+
+R_TRY='IFS= read -r p; IFS= read -r h; sudo -k
+e=$(printf "%s\n" "$p" | sudo -S -p MH-ASKED true 2>&1); r=$?; sudo -k
+case $e in *MH-ASKED*) [ "$r" -eq 0 ] && echo sudo; exit ;; esac
+s=$(printf "%s\n" "$p" | sudo -S -p "" getent shadow "${h%%:*}" | cut -d: -f2); sudo -k
+[ "$s" = "${h#*:}" ] && echo hash'
 
 status_of() { passwd -S "$1" 2>/dev/null | awk '{print $2}'; }
 
@@ -187,7 +194,13 @@ set_remote() {
         [ "$rc" -eq 0 ] || die "遠端 sudo 或 chpasswd 失敗(目前的 sudo 密碼可能錯誤),密碼沒有改"
     fi
     [ "$("${SSH[@]}" -n 'passwd -S' | awk '{print $2}')" = P ] || die "設定後 passwd -S 不是 P"
-    if [ -n "$PW" ]; then
+    if [ "$MULTI" -eq 1 ]; then
+        case "$({ printf '%s\n' "$PW"; printf '%s:%s\n' "$USER_NAME" "$HASH"; } | "${SSH[@]}" "$R_TRY")" in
+            sudo) log "新密碼可以 sudo" ;;
+            hash) log "sudo 不需要密碼,主機上的 hash 和新密碼一致" ;;
+            *)    die "設定後無法確認新密碼" ;;
+        esac
+    elif [ -n "$PW" ]; then
         printf '%s\n' "$PW" | "${SSH[@]}" 'sudo -k; sudo -S -p "" true; r=$?; sudo -k; exit $r' 2>/dev/null \
             || die "設定後用新密碼 sudo 失敗"
         log "新密碼可以 sudo"
@@ -210,7 +223,7 @@ check() {
 }
 
 run_one() {
-    HOST="${MH_TARGET[$1]}"
+    HOST="${MH_TARGET[$1]#*@}"
     ssh_cmd
     "${SSH[@]}" -n true || return 69
     "$ACTION" 2>&1 | tee -- "$MH_OUT"

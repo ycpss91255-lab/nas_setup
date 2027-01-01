@@ -109,10 +109,11 @@ collect_host() {
 }
 
 collect_many() {
-    local host password rc=0
+    local host rc=0
+    local +x password
     export MH_NAME=ssh-guide
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
-    for host in "${names[@]}"; do mh_add "$host" "${targets[$host]}" || exit 1; done
+    for host in "${names[@]}"; do mh_add "$host" "${targets[$host]}" || exit 1; SPEC[$host]="$host ${targets[$host]}"; done
     if [[ -n $PASSWORD_FILE ]]; then
         IFS= read -r password < "$PASSWORD_FILE" || :
         check_sudo_password "$password" ssh -o BatchMode=yes -o ConnectTimeout=5 -- "${names[@]}" || rc=$?
@@ -126,6 +127,7 @@ collect() {
     local host target extra groups keys status=0 names=()
     local -A targets=()
     [[ $ACTION != hostkeys || -n $DOMAIN ]] || die "要給 --domain"
+    [[ $JOBS =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
     [[ -f $HOSTS && -r $HOSTS ]] || die "讀不到主機清單:$HOSTS"
     [[ -z $PASSWORD_FILE || ( -f $PASSWORD_FILE && -r $PASSWORD_FILE ) ]] || die "讀不到密碼檔:$PASSWORD_FILE"
     while read -r host target extra || [[ -n $host ]]; do
