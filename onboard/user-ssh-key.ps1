@@ -15,7 +15,7 @@ if ($Action -eq '--lang') {
     $Rest = @($Action) + @($Rest)
     $Action = 'setup'
 }
-if ($Rest) {
+if ($Rest.Count) {
     if ($Rest.Count -ne 2 -or $Rest[0] -ne '--lang' -or $Rest[1] -notin 'en','zh') {
         throw 'Usage: user-ssh-key.ps1 [setup|remove] [-User NAME] [-Guide FILE] [-Key PATH | -New PATH] [-Yes] [--lang en|zh]'
     }
