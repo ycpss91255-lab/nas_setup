@@ -14,7 +14,6 @@
 - [權限多久更新(provision)](#權限多久更新provision)
 - [內建 Admin 帳號](#內建-admin-帳號)
 - [畫面](#畫面)
-- [Node extras 範本](#node-extras-範本)
 - [GPU 範本](#gpu-範本)
 - [告警與服務檢查(zabbix-alert)](#告警與服務檢查zabbix-alert)
 - [資料放哪裡、保留多久](#資料放哪裡保留多久)
@@ -386,30 +385,32 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ### 保留資料庫，移除腳本建立的設定
 
-**執行前先備份資料庫**，並確認內建 Admin 能登入。只有新版套用時才會記錄還原所需的物件 ID、首次修改前的值和範本連結異動。重跑會保留原值。請一併部署 `zabbix_state.py` 和新版 Compose，並保護好下列狀態檔（權限 `0600`），只搭配原本的資料庫使用。
+**執行前先備份資料庫**，並確認內建 Admin 能登入。只有新版套用時才會記錄還原所需的物件 ID、首次修改前的值和範本連結異動。重跑會保留原值。請一併部署 `zabbix_state.py` 和新版 Compose，並保護好下列狀態檔（權限 `0600`），只搭配原本的資料庫使用。狀態檔會存修改前的一般巨集值與 SNMP 介面設定，內容可能含密碼。
 
 - setup 預設寫到 `$SECRETS_DIR/state/setup.json`（NAS 上的 `secrets/state/setup.json`），可用 `SETUP_STATE` 指定檔案。
 - alert 預設寫到 `/run/zabbix/state/alert.json`，可用 `ALERT_STATE` 指定檔案。請先建立 NAS 上的 `/share/Container/monitor/zabbix/state` 並讓 alert 容器可寫入。自訂路徑也要有可寫的持久掛載，移除時使用相同路徑。
 
-狀態檔寫入失敗時，腳本會停止套用。若一開始就無法寫入，腳本不會變更 Zabbix 設定。若原有物件已不存在，`remove` 會警告並列出類型與 ID，略過該物件後繼續還原。若為誤刪，請從備份手動還原。缺少狀態檔時，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。
+狀態檔寫入失敗時，腳本會停止套用。若一開始就無法寫入，腳本不會變更 Zabbix 設定。若原有物件已不存在，`remove` 會警告並列出類型與 ID，略過該物件後繼續還原。若為誤刪，請從備份手動還原。原有物件引用的群組、範本、媒體類型、使用者或主機若已被刪除，也會警告並略過該引用。若有物件還原失敗，會繼續處理其他物件，最後以非 0 結束並保留狀態檔。狀態檔內容損壞時不會變更任何設定。缺少狀態檔時，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。
 
-**舊版環境升級前請先停止 provision。** 若偵測到舊版已套用但沒有狀態檔，腳本會警告並以新版第一次套用前的狀態為還原點。若既有 `LDAP` 目錄的 `bind_dn` 與設定不同，setup 會拒絕套用，因為 API 讀不回原密碼。請先手動調整 `bind_dn` 或將目錄改名。還原既有目錄時，setup 會使用 `secrets/ldap_bind_password`，請確認該密碼仍適用。
+**舊版環境升級前請先停止 provision。** 若偵測到舊版已套用但沒有狀態檔，腳本會警告並以新版第一次套用前的狀態為還原點。若既有 `LDAP` 目錄的 `bind_dn` 與設定不同，setup 會拒絕套用，因為 API 讀不回原密碼。請先手動調整 `bind_dn` 或將目錄改名。若既有 `LDAP` 目錄沒有開啟自動佈建但已有帳號，setup 也會拒絕套用，因為套用後這些帳號的角色與群組無法還原。還原既有目錄時，setup 會使用 `secrets/ldap_bind_password`，請確認該密碼仍適用。
 
-套用時會停用並保留既有的過時監控項、觸發條件、舊郵件動作與媒體類型。需要替換的同名 token 也會停用並改名。`remove` 會恢復這些物件，並保留管理者在套用後新增的通知媒體與巨集。
+套用時會停用並保留既有的過時監控項、觸發條件、舊郵件動作與媒體類型。需要替換的同名 token 也會停用並改名。`remove` 會恢復這些物件，並保留管理者在套用後新增的通知媒體、巨集與主機介面。套用前就有、之後才被修改的通知媒體與巨集會改回原值。若修改過通知媒體的收件位址，新舊位址都會存在，請手動刪除不要的那一筆。
 
 保持 web 和資料庫運作，在 NAS 的 Compose 專案目錄依序執行，專案名稱以 Container Station 為準。確認每一步成功後再繼續。各腳本只在還原成功後刪除自己的狀態檔，失敗時可排除原因後重試。
 
 ```sh
-docker compose -p zabbix stop provision
-docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py remove
-docker compose -p zabbix run --rm provision python -u /opt/zabbix/zabbix-provision.py remove
-docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py remove
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml stop provision
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps alert python -u /opt/zabbix/zabbix-alert.py remove
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps provision python -u /opt/zabbix/zabbix-provision.py remove
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps setup python -u /opt/zabbix/zabbix-setup.py remove
 ```
+
+`<docker 路徑>` 是 Container Station 的 docker 執行檔完整路徑。移除後不要從 Container Station 重新啟動整個應用程式，否則 `setup` 和 `alert` 可能再執行一次而重新套用。
 
 - alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。alert 解除範本時會清除該範本的監控項與歷史資料，`remove` 重新連結範本後無法還原歷史資料，儀表板會改指向新建立的監控項。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
 - provision 使用唯讀掛載，服務角色只能呼叫 `user.get` 和 `user.provision`。其 `remove` 只印說明，不呼叫 API。
 - setup 先還原驗證與資料保留設定，再還原儀表板頁面、元件、分享權限及其他既有物件。若儀表板引用找不到唯一對應，會暫時移除該欄位，完成其餘還原後回報失敗並保留狀態檔，供修正後重試。
-- setup 會保留既有主機，只撤銷套用造成的群組與範本變更。還原 LDAP 目錄後，setup 會刪除新建目錄下套用後才出現的 JIT 帳號，只對還原的既有目錄重新同步所有佈建帳號的角色與群組（含套用後才首次登入的帳號），再刪除新建目錄。若既有目錄原本沒有開啟自動佈建，則刪除套用後才首次登入的帳號，原有帳號不動並印出警告，請手動確認角色與群組。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
+- setup 會保留既有主機，只撤銷套用造成的群組與範本變更。還原 LDAP 目錄後，setup 會刪除新建目錄下套用後才出現的 JIT 帳號，只對還原的既有目錄重新同步所有佈建帳號的角色與群組（含套用後才首次登入的帳號），再刪除新建目錄。同步前會先確認 LDAP 查得到資料，連不到或查詢密碼不對時會停止並保留狀態檔，不會動到帳號。同步後沒有 LDAP 群組的帳號會被停用，並列出帳號 ID。若既有目錄原本沒有開啟自動佈建，則刪除套用後才首次登入的帳號。要刪除的帳號若擁有儀表板或地圖，Zabbix 會拒絕刪除，請先移轉或刪除這些項目再重跑。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
 
 ### 刪除整個應用程式
 
