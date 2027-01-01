@@ -507,11 +507,13 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 - 保留網路設定（含 Wi-Fi）、CA 憑證、NFS、ACL、OpenSSH、SSSD/LDAP、Docker（含 rootless）、NVIDIA 驅動與 CUDA（含 Jetson 的 `nvidia-l4t-*`、TensorRT、DeepStream、VPI）、rsyslog、auditd、校時與自動更新。
 - 保留 kdump 和記憶體測試，避免改寫 GRUB。保留 `dgxstation-grub`，因為移除會重寫 GRUB，重裝會改 EFI 開機項目。
 - 若要移除的套件被 hold，`here` 會中止，請先執行 `apt-mark unhold <套件>`。
-- 移除前先模擬一次。若會新裝 `block-apt` 或 `remove-apt` 列出的桌面套件、移除其他保留套件、升降級已安裝套件，或有指定移除的套件未列入移除清單，就中止，不做任何修改。
+- 移除前先模擬一次。若會新裝 `block-apt` 或 `remove-apt` 以完整名稱列出的桌面套件（不含萬用字元）、移除其他保留套件、升降級已安裝套件，或有指定移除的套件未列入移除清單，就中止，不做任何修改。
 - 模擬通過後、移除套件前，若 `/usr/lib/netplan/00-network-manager-all.yaml` 存在且 `/etc/netplan/` 沒有同名檔，`here` 會以權限 `600` 複製到該目錄，讓 NetworkManager 在移除 `ubuntu-settings` 並重開機後仍管理有線網卡，`remove` 裝回 `restore-default` 後只在兩檔內容相同時刪除 `/etc` 的副本。
 - 模擬與正式 `purge` 都以 `-o` 傳入全部 `keep` 樣式，不改手動安裝標記，也不升級套件，但寫入 `/etc/apt/apt.conf.d/90-server-mode-keep` 的 `APT::NeverAutoRemove` 設定會排除以 `linux-` 開頭的樣式，避免舊核心累積。
 - 若 `snap list` 失敗，`here` 會中止，`check` 會回報問題。
-- `remove` 會刪除上述設定檔、更新 apt 套件索引，一律裝回 `restore-default`，另裝回 `restore-available` 中有候選版本的套件，並設回 `graphical.target`，不還原遊戲、LibreOffice 與 snap。
+- `remove` 會刪除上述設定檔、更新 apt 套件索引，一律裝回 `restore-default`，另裝回 `restore-available` 中有候選版本的套件，並設回 `graphical.target`，不主動還原遊戲、LibreOffice 與其他 snap。完成後要重開機才會出現登入畫面。
+- `remove` 裝回的是 Ubuntu 預設桌面，不是移除前的完整狀態：LibreOffice、Thunderbird、Remmina 等要自行安裝，也可能多出 `gnome-terminal`，部分系統帳號的 uid 會改變。
+- `here` 只在開機目標從其他模式改成 `multi-user.target` 時建立 `/run/reboot-required`，並在 `/run/reboot-required.pkgs` 寫入 `server-mode`，本身不會重開機。
 
 在目標機器上執行(整個 `onboard/` 目錄要在機器上):
 
