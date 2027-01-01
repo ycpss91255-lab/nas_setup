@@ -173,7 +173,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - `zabbix-provision` 預設每小時（`PROVISION_INTERVAL=3600`）逐一呼叫 `user.provision`，即使使用者沒有登入也會更新權限。
 - 超過 1 天沒有成功同步的人，下次使用網頁或 API 時由 Zabbix 自行更新（`jit_provision_interval=1d`），作為同步服務停掉時的備援。
 
-設定 `LDAP_HOST` 後，`zabbix-provision` 在每位使用者同步前都會連線到 LDAPS，驗證 CA 與主機名（逾時 10 秒）。`LDAP_CA_FILE` 預設為 `/run/zabbix/ldap-ca.pem`。連線或 TLS 交握失敗時，會記錄 `LDAP not reachable, provisioning skipped: <原因>`，跳過本輪剩下的使用者，已完成的同步不回復。預設每分鐘從頭重試（`PROVISION_RETRY=60`），成功後恢復每小時同步。這項檢查從 `provision` 容器連線，不代表 `web` 也連得到，所以兩邊的 `LDAP_HOST`、`LDAP_PORT`、CA 和 DNS 要一致，換 CA 時一起重建。
+設定 `LDAP_HOST` 後，`zabbix-provision` 在每位使用者同步前都會連線到 LDAPS，驗證 CA 與主機名（逾時 10 秒）。`LDAP_CA_FILE` 預設為 `/run/zabbix/ldap-ca.pem`。連線或 TLS 交握失敗時，會記錄 `LDAP not reachable, provisioning skipped: <原因>`，跳過本輪剩下的使用者，已完成的同步不回復。預設每分鐘從頭重試（`PROVISION_RETRY=60`），成功後恢復每小時同步。這項檢查從 `provision` 容器連線，不代表 `web` 也連得到，所以 `setup` 和 `provision` 的 `LDAP_HOST`、`LDAP_PORT` 要相同，`web` 和 `provision` 的 CA、DNS 要一致，換 CA 時一起重建。
 
 **若 `LDAP_HOST` 未設定或留空**，服務啟動時只警告一次，之後仍照常同步以維持撤權功能，LDAP 斷線時也不會跳過。
 
