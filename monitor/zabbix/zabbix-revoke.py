@@ -640,7 +640,7 @@ class Lockdown(Operation):
                 role = "Guest role" if guest else "User role"
                 groups = [g for g in ("Guests", "Disabled") if g in self.groups and (guest or g == "Disabled")]
                 old = (u.get("role") or {}).get("name")
-                if old == role and set(group_names(u)) == set(groups):
+                if old == role and "Disabled" in group_names(u):
                     continue
                 print("停用", repr(u["username"]), "原角色", repr(old), "原群組", group_names(u), flush=True)
                 self.api("user.update", dict(userid=uid, roleid=roles[role],

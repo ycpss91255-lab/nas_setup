@@ -86,7 +86,7 @@ sh /share/Container/monitor/zabbix/zabbix-lockdown.sh example
 
 1. 撤銷所有 API token，關閉 HTTP 和 SAML 驗證，確保 `Disabled` 已停用。執行 setup，重建佈建服務的 token。
 2. 把對象加入 LDAP 排除清單。無法解析原搜尋條件時，會列印原值並只保留本次對象，請核對其他應停權的帳號。
-3. 本機除 `Admin`、`zbx-provision` 外全部停用，改成 `User role` 並只加入 `Disabled`。`guest` 使用 `Guest role`，加入 `Guests` 與 `Disabled`。要恢復必要的本機帳號，請在網頁「使用者 → 使用者」依輸出還原角色與群組，確認授權後移除 `Disabled`。
+3. 本機除 `Admin`、`zbx-provision` 外全部停用，改成 `User role` 並只加入 `Disabled`。`guest` 使用 `Guest role`，加入 `Guests` 與 `Disabled`。原本就停用且角色正確的帳號不會變動。要恢復必要的本機帳號，請在網頁「使用者 → 使用者」依輸出還原角色與群組，確認授權後移除 `Disabled`。
 4. 將 LDAP 對象和其他目錄所有帳號的儀表板與地圖轉給 `Admin`，刪除這些帳號與其他目錄，重新同步 LDAP 權限。LDAP 對象因引用無法刪除但只剩 `Disabled` 時，會警告並繼續。請解除引用後重跑鎖定流程。日後需要恢復 LDAP 授權時，依[重新授權](#重新授權)處理。
 5. 終止佈建帳號與 `Admin` 的既有工作階段，`Admin` 密碼維持原值。再次執行 setup，驗證完成後依反序啟動入口，等待健康檢查通過。
 
