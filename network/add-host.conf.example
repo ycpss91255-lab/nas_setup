@@ -20,11 +20,11 @@ NAS_ARP=/proc/net/arp
 DNS_HOSTS=/share/Container/dns/lab.hosts
 DNS_SERVER=192.0.2.2
 DOMAIN=lab.example
+HOSTS_PREFIX=ip.lab
 
 POOLS=node-*=20-29 rpi-*=30-44 jetson-*=45-139 gpu-*=140-149 *=45-139
 EXCLUDE=3
 
-HOSTS_PREFIX=ip.lab
 SSH_CONF=~/.ssh/config.d/02-lab.conf
 SSH_PREFIX=lab
 HOSTS_LIST=~/lab-workspace/conf/hosts.list

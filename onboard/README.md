@@ -341,6 +341,7 @@ bash onboard/user-ssh-key.sh remove --user user-a --guide lab-info/ssh/site-a/RE
 
 ### 步驟與腳本
 
+已上線的主機要更名，見[主機改名](rename-host.md)。
 查類別的步驟與掛載清單時不必連線。
 
 ```bash

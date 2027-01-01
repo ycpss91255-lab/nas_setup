@@ -1,0 +1,15 @@
+NAS_SSH=nas-test
+DOMAIN=lab.example
+HOSTS_PREFIX=ip.lab
+SSH_PREFIX=lab
+ADD_HOST=/opt/lab/nas_setup/network/add-host.sh
+ADD_HOST_CONF=/opt/lab/conf/add-host.conf
+ZBX_DIR=/srv/lab/zabbix
+NODES_FILE=/srv/lab/zabbix/nodes.yml
+ACCESS_FILE=/srv/lab/zabbix/access
+SECRETS_DIR=/srv/lab/zabbix/secrets
+DOCKER=
+ZBX_WAIT=120
+DNS_WAIT=310
+REPO_EXCLUDE=history/* audit/* backups/*
+LOCAL_FILES=/opt/lab/hosts/README.md

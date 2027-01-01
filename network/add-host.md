@@ -7,6 +7,7 @@ DHCP 保留預設交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(先用 `
 ## 目錄
 
 - [新增主機(只要 MAC 和名稱)](#新增主機只要-mac-和名稱)
+- [改名](#改名)
 - [移除主機](#移除主機)
 - [設定檔](#設定檔)
 - [會改哪些地方](#會改哪些地方)
@@ -35,6 +36,32 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 - 要指定 IP:加 `--ip 192.0.2.30`(一樣會檢查有沒有人用)。
 - 做完後，主機重開機或重新連線就會拿到這個 IP。
 - 同一個名稱和 MAC 再跑一次不會改任何東西;上次中途失敗時，再跑一次會補完缺的部分。
+
+## 改名
+
+完整改名請使用[已上線主機改名](../onboard/rename-host.md)。只處理網路與管理端設定時，先預演。
+
+```bash
+bash network/add-host.sh rename node-1 node-2 --dry-run
+```
+
+確認保留的 MAC、IP 後執行。
+
+```bash
+bash network/add-host.sh rename node-1 node-2 --yes
+```
+
+可加 `--config FILE`。新名被其他主機使用就停止。連線到 NAS 時嚴格驗證 SSH 主機金鑰，禁止自動更新。helper 和 api 都先嘗試沿用 MAC、IP 加入新名。只有在明確回報 MAC 重複且原設定未變時，才刪舊、加新，這段時間保留可能短暫中斷。若小幫手已取走刪除請求且兩輪 HELPER_WAIT 都逾時，或第一輪逾時後查詢狀態時斷線或收到空回覆，會繼續輪詢，直到收到結果或確認舊保留消失。若一直沒有回報且無法確認舊保留消失，等待沒有固定上限。刪除後讀回失敗、比對不符或舊保留已消失卻未收到結果時，會嘗試用原 MAC、IP 加回舊名、驗證並報錯停止。若新名可能已加入（例如再次新增後未收到結果），只在讀回確認僅少了舊名時才加回，避免重複保留。完成後讀回 DHCP，驗證 DNS 新名正反解與舊名消失。
+
+修改 DHCP 前會向 DNS_SERVER 查詢新 FQDN 和新別名的 A 記錄。任一答案指向其他 IP 或查詢失敗就停止。改名會在 NAS 的 `lab.hosts` 同一行寫入原 IP、新 FQDN 和 `<HOSTS_PREFIX>.<新名>`。原本只有 FQDN 時會補上別名，分成兩行時會合併。寫入後會確認舊 FQDN 和舊別名已消失，新 FQDN 和新別名都只解析到原 IP。別名快取尚未更新時沿用下方 NAS DNS 的警告規則。HOSTS_LIST 只改既有項目，原本沒有這台就不新增。
+
+保留 SSH 萬用字元。修改 DHCP 前先用 `ssh -G` 檢查新名是否已指向其他目的地，以及帳號、IdentityFile 或 HostKeyAlias 是否因萬用字元匹配範圍改變而不同。遇到明列的舊名時，會在暫存目錄依序重建使用者設定 `~/.ssh/config`、系統設定 `/etc/ssh/ssh_config` 和各自的多層 Include（測試時可用 `SSH_SYSTEM_CONFIG` 指定系統設定檔），代入站點檔的 Host 和 Match originalhost 改名結果。續跑時也會預檢並核對原設定摘要。對短名和前綴名逐一比對預設帳號與 Match 明列的帳號，包含引號內以逗號分隔的清單。改名後 HostName、帳號、金鑰路徑或 HostKeyAlias 與預期不符時，還原本次 SSH 修改並停止。
+
+管理端在 `BACKUP_DIR/rename-host/<舊名>-<新名>.state` 記錄 MAC、IP、SSH 設定摘要和進度。新建目錄權限為 `700`，檔案為 `600`。中斷時用原參數重跑。若新舊兩筆 DHCP 保留並存且都符合紀錄的 MAC 和 IP，只有 `DHCP_MODE=api` 能自動刪舊名再驗證。`helper` 會因 MAC 和 IP 重複而拒絕刪除，須先在 NAS 核對兩筆資料，手動移除舊名、保留新名後再重跑。
+
+單獨執行成功後保留備份與 `done` 紀錄，重跑會核對現況，符合時不再送出 DHCP 變更請求，也不重寫紀錄。
+
+[rename-host](../onboard/rename-host.md#限制與續跑) 可接續單獨執行的進度。完整改名禁止使用 access 保留字 `super` 和 `-`，主機與 Zabbix 驗證成功後才更新兩份 known_hosts。整體成功後只清除該流程登記的備份與備份清單。若放棄改名，先還原已套用的修改，再刪除對應的狀態檔。
 
 ## 移除主機
 

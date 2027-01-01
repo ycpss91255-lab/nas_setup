@@ -13,6 +13,7 @@ IDS = {
 counter = itertools.count(100)
 calls = []
 state = {"hostgroup": {}, "usergroup": {"Disabled": "9"}, "dashboard": {}}
+hosts = json.loads(os.environ.get("FAKE_HOSTS", "{}"))
 existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
 state["dashboard"].update(existing)
 
@@ -24,6 +25,8 @@ def fake_call(method, params, auth=None):
         return "8.0.0"
     if method == "user.login":
         return "token"
+    if method == "user.logout":
+        return True
     if method == "token.generate":
         return [{"token": "generated"}]
     extra = "11"
@@ -46,6 +49,14 @@ def fake_call(method, params, auth=None):
         if "roleids" in params:
             return [{"roleid": params["roleids"][0], "rules": {"ui": [{"name": "monitoring.dashboard"}]}}]
         return []
+    if method == "host.get":
+        names = params.get("filter", {}).get("host", list(hosts))
+        names = names if isinstance(names, list) else [names]
+        return [{"hostid": hosts[n], "host": n, "name": n} for n in names if n in hosts]
+    if method == "host.update" and "FAKE_HOSTS" in os.environ:
+        old = next(n for n, hid in hosts.items() if hid == params["hostid"])
+        hosts[params["host"]] = hosts.pop(old)
+        return {"hostids": [params["hostid"]]}
     if verb == "get" and obj in ("hostgroup", "usergroup", "dashboard"):
         names = (params.get("filter") or {}).get("name")
         names = names if isinstance(names, list) else [names]
@@ -64,18 +75,25 @@ def fake_call(method, params, auth=None):
 
 
 def main():
-    spec = importlib.util.spec_from_file_location("zabbix_setup", sys.argv[1])
+    script, report, *args = sys.argv[1:]
+    sys.argv = [script, *args]
+    spec = importlib.util.spec_from_file_location("zabbix_setup", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.call = fake_call
     code = 0
     try:
-        mod.main()
+        code = mod.main() or 0
     except SystemExit as e:
         code = e.code or 0
-    with open(sys.argv[2], "w") as f:
+        if isinstance(code, str):
+            print(code, file=sys.stderr)
+            code = 1
+    with open(report, "w") as f:
         json.dump({"exit": code, "calls": calls, "groups": state["hostgroup"],
                    "usergroups": state["usergroup"]}, f)
+    if args:
+        sys.exit(code)
 
 
 if __name__ == "__main__":
