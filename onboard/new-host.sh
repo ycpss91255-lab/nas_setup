@@ -12,7 +12,7 @@ usage() {
                 名單裡已經有就不登入
   3. onboard    從 reboot 起用 SESSION_USER（未設定時用 ADMIN_USER）連線，步驟如下
                 hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey
-                folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify。
+                folders engine rootless docker syslog hostaudit servermode noise mdns monitor portpolicy reboot gpu-exporter cleanup verify。
                 啟用 PORT_POLICY 時，在 monitor 和 reboot 之間執行 portpolicy。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
@@ -33,7 +33,7 @@ usage() {
                            不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
                            add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey
-                           folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify zabbix
+                           folders engine rootless docker syslog hostaudit servermode noise mdns monitor portpolicy reboot gpu-exporter cleanup verify zabbix
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
                            可重複,只有一台時可以省略「名稱=」。沒給且 known_hosts 沒有這台時，開始前掃描並請你核對

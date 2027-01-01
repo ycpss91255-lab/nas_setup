@@ -855,10 +855,17 @@ SH
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
     log "複製腳本到 ${target}:${rd}"
-    local extra=() mods=()
-    ! port_used || mods=(port-policy)
+    local extra=() mods=() keep_out=()
+    if port_used; then
+        mods=(port-policy/port-policy.sh)
+        local rel
+        rel="$(realpath --relative-to="$ROOT" "$(port_dir)")"
+        if [[ "$rel/" != ../* ]]; then
+            mapfile -t keep_out < <(cd "$ROOT" && find "$rel" -maxdepth 1 -name '*.conf' | sed 's/[][*?\\]/\\&/g; s/^/--exclude=/')
+        fi
+    fi
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${mods[@]}" "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' --anchored "${keep_out[@]}" -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${mods[@]}" "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
@@ -1256,9 +1263,10 @@ client_checks() {
 
 info_main() {
     load_config
-    local steps="${STEPS[*]}"
-    [ -n "$(cfg PORT_POLICY)" ] || steps="${steps/ portpolicy/}"
-    echo "steps $steps"
+    local skip
+    skip="$(skip_set)"
+    [ -n "$(cfg PORT_POLICY)" ] || [[ "$skip" == *",portpolicy,"* ]] || skip+="portpolicy,"
+    echo "steps ${STEPS[*]}"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
     if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
@@ -1266,7 +1274,7 @@ info_main() {
         echo "nas-ssh ${C[NAS_SSH]}"
     fi
     [ -z "$SESSION_USER" ] || echo "session $SESSION_USER"
-    echo "skip $(skip_set | tr -s ',' | sed 's/^,//; s/,$//')"
+    echo "skip $(tr -s ',' <<< "$skip" | sed 's/^,//; s/,$//')"
     echo "rootless $(cls ROOTLESS yes)"
     echo "docker $(cls DOCKER remove)"
     echo "gpu $(cls GPU no)"
