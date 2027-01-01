@@ -286,9 +286,24 @@ nas_restore() {
     done < "$OLD/files"
 }
 
+nas_instance_compose() {
+    awk -v suffix="-$2" -v base="$3" -v cpus="${4:-0.5}" -v memory="${5:-128m}" '
+        /^[^ ]/ {services=($1=="services:")}
+        services && /^  [^ ]/ {
+            print
+            print "    cpus: " cpus
+            print "    mem_limit: " memory
+            next
+        }
+        services && /^    (cpus|mem_limit):/ {next}
+        services && /^    container_name:/ {$0=$0 suffix}
+        {gsub(base,base suffix); print}
+    ' "$1"
+}
+
 nas_compose() {
     local rc=0 file="$DIR/compose.yaml"
-    [ -f "$file" ] || file="$MODULE/compose.yaml"
+    [ -f "$file" ] || file="${COMPOSE_SOURCE:-$MODULE/compose.yaml}"
     if [ -n "${OVERRIDE:-}" ]; then set -- -f "$OVERRIDE" "$@"; fi
     "$DOCKER" compose -p "$PROJECT" -f "$file" "$@" > "$WORK/compose.log" 2>&1 || rc=$?
     awk '{print substr($0,1,300)}' "$WORK/compose.log" >&2 || true

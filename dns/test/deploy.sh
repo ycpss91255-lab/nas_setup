@@ -178,7 +178,7 @@ run_case "套用完整設定" 0 deploy here --conf full --replace -y
 check "使用固定映像檔" "$image_id" "$(nas_docker inspect -f '{{.Image}}' dns)"
 check "使用 dns 專案" dns "$(nas_docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' dns)"
 check "資料夾與站點檔權限" "755 644 644 644" "$(nas stat -c %a "$dir" "$dir"/{Corefile,lab.hosts,reverse.db} | paste -sd ' ')"
-nas cmp dns/compose.yaml "$dir/compose.yaml"
+check "正式 compose.yaml 與 repo 逐位元相同" yes "$(nas cmp -s dns/compose.yaml "$dir/compose.yaml" && echo yes || echo no)"
 nas cmp hosts "$dir/lab.hosts"
 check "三段 bind 都指向 NAS" "$FAKE_IP $FAKE_IP $FAKE_IP" "$(nas awk '$1=="bind"{print $2}' "$dir/Corefile" | paste -sd ' ')"
 nas grep -F 'forward . 198.51.100.53 198.51.100.55' "$dir/Corefile" >/dev/null
@@ -192,6 +192,54 @@ check "公司名稱" 192.0.2.81 "$(query app.office.example.com)"
 unchanged "執行中預覽" 0 deploy plan --conf full
 unchanged "執行中檢查" 0 deploy check
 mentions ok
+unchanged "只給實例名稱" 2 deploy plan --conf basic --instance test-1
+unchanged "只給埠號" 2 deploy remove --port 1053 -y
+for name in Test a_b a.b -test 123456789012345678901; do
+    unchanged "拒絕實例名稱 $name" 2 deploy check --instance "$name" --port 1053
+done
+for port in 1023 65536 1053x; do
+    unchanged "拒絕實例埠 $port" 2 deploy here --conf basic --instance test-1 --port "$port"
+done
+
+production_state() { nas_docker inspect -f '{{.Id}} {{.State.StartedAt}}' dns; }
+production_files() { nas find "$dir" -type f -exec sha256sum {} + | sort; }
+production_unchanged() {
+    check "$1 後正式容器 ID 與 StartedAt 不變" "$production" "$(production_state)"
+    check "$1 後正式資料夾內容不變" yes "$([ "$files" = "$(production_files)" ] && echo yes || echo no)"
+}
+instance_port=1053
+instance() { bash dns/deploy.sh "$1" --nas nas@127.0.0.1 --instance test-1 --port "$instance_port" "${@:2}"; }
+production="$(production_state)"
+files="$(production_files)"
+unchanged "實例仍須綁定 NAS 介面" 1 instance plan --conf "$work/absent"
+unchanged "遠端預覽實例" 0 instance plan --conf "$work/basic"
+run_case "遠端部署實例" 0 instance here --conf "$work/basic"
+production_unchanged 部署
+check "實例專案名稱" dns-test-1 "$(nas_docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' dns-test-1)"
+check "實例限制半顆 CPU 與 128 MiB 記憶體" "500000000 134217728" "$(nas_docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' dns-test-1)"
+check "實例獨立回答查詢" "$FAKE_IP" "$(query -p 1053 nas.lab.example.com)"
+unchanged "遠端檢查實例" 0 instance check
+unchanged "拒絕其他實例占用同一埠" 1 deploy here --instance other --port 1053 --conf basic
+mentions 1053
+instance_id="$(nas_docker inspect -f '{{.Id}}' dns-test-1)"
+run_case "重跑實例" 0 deploy here --instance test-1 --port 1053 --conf basic
+check "重跑實例不重建" "$instance_id" "$(nas_docker inspect -f '{{.Id}}' dns-test-1)"
+production_unchanged 重跑
+run_case "更新實例" 0 deploy here --instance test-1 --port 1053 --conf full --replace
+check "實例更新後可用 TCP 查詢" 198.51.100.21 "$(query +tcp -p 1053 node.lab.example.com)"
+production_unchanged 更新
+instance_port=1054
+run_case "只更換實例埠" 0 deploy here --instance test-1 --port "$instance_port" --conf full
+check "實例在新埠回答" 198.51.100.21 "$(query -p 1054 node.lab.example.com)"
+unchanged "遠端檢查換埠後的實例" 0 instance check
+production_unchanged 換埠
+run_case "遠端移除實例" 0 instance remove -y
+check "移除實例不提醒 DHCP" 0 "$(grep -c DHCP "$work/output" || true)"
+check "實例容器已移除" "" "$(nas_docker ps -aq --filter name=^/dns-test-1$)"
+check "保留實例資料" yes "$(nas cmp -s hosts "$dir-test-1/lab.hosts" && echo yes || echo no)"
+production_unchanged 移除
+answers
+
 nas mkdir "$lock"
 nas bash -c "echo 1 > $lock/pid"
 for action in here remove; do
@@ -249,6 +297,14 @@ unchanged "拒絕不一致的 bind" 2 deploy here --from bad --replace -y
 nas cp good/Corefile bad/
 nas sed -i 's/forward \. 198.51.100.53/forward . 198.51.100.2/' bad/Corefile
 unchanged "備份的上游不能指向自己" 2 deploy here --from bad --replace -y
+nas sh -c "rm -rf bad; cp -r good bad"
+nas sed -i 's/^\. {/. example.net:53 {/' bad/Corefile
+unchanged "測試實例的區塊不可自帶埠號" 2 deploy here --instance test-2 --port 1055 --from bad -y
+mentions 測試實例
+nas sh -c "rm -rf bad; cp -r good bad"
+nas sed -i 's/^\. {/. {\n    health :8080/' bad/Corefile
+unchanged "測試實例不可啟用會監聽的外掛" 2 deploy here --instance test-2 --port 1055 --from bad -y
+mentions 測試實例
 id="$(dns_id)"
 nas cp good/Corefile bad/
 nas sed -i '2a\    unknown_directive' bad/Corefile
@@ -319,7 +375,7 @@ interrupt_up() {
     nas test -f "$dir/.deploy-pending"
     check "中斷時仍是舊容器" "$id" "$(dns_id)"
     check "快照權限" 700 "$(nas stat -c %a "$dir/.deploy-old")"
-    check "快照內容權限" 600 "$(nas find "$dir/.deploy-old" -type f -printf '%m\n' | sort -u)"
+    check "快照內容權限" 600 "$(nas find "$dir/.deploy-old" -type f -exec stat -c %a {} + | sort -u)"
     nas cmp good/lab.hosts "$dir/.deploy-old/lab.hosts"
 }
 finished() {
