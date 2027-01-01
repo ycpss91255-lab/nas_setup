@@ -1,0 +1,7 @@
+ADMIN_USER=opsadmin
+WIFI_GROUP=lab-wifi
+EVERYONE_GROUP=Domain Users
+管理者=group-admins
+一般使用者=group-users
+GPU 使用者=group-gpu
+SSHD_MATCH:host-jump=Match Group group-gpu,!group-users,!group-admins
