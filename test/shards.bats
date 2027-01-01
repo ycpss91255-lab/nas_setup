@@ -95,3 +95,27 @@ for e in json.load(open(sys.argv[1]))["include"]:
     run python3 -I /repo/test/shards.py plan other '["26.04"]'
     [ "$status" -ne 0 ]
 }
+
+@test "拆份:要用大 uid 的測試檔只在 GitHub 主機跑，其他的都在自己的主機" {
+    plan cluster '["26.04","24.04"]'
+    [ -s /repo/test/github-only.txt ]
+    python3 -I - "$TMP/matrix" <<'PY'
+import json, sys
+only = set(open("/repo/test/github-only.txt").read().split())
+for version in ("26.04", "24.04"):
+    shards = [e for e in json.load(open(sys.argv[1]))["include"] if e["ubuntu"] == version]
+    github = [e for e in shards if e["runner"] == "ubuntu-latest"]
+    assert len(github) == 1 and github[0]["image"] == ""
+    assert set(github[0]["files"].split()) == only
+    assert all(e["image"] for e in shards if e not in github)
+    assert len({e["shard"] for e in shards}) == len(shards)
+PY
+}
+
+@test "拆份:github-only.txt 裡不存在的測試檔會讓檢查失敗" {
+    cp -r /repo/test "$TMP/test"
+    echo ./no/such.bats >> "$TMP/test/github-only.txt"
+    run python3 -I "$TMP/test/shards.py" plan cluster '["26.04"]'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"./no/such.bats"* ]]
+}
