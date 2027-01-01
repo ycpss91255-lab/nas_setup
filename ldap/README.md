@@ -618,7 +618,7 @@ bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--allow-bind-mo
 
 先在目標機器執行 `sudo bash fix-local-uid.sh restore --dry-run` 只列出要還原的項目。確認後執行 `sudo bash fix-local-uid.sh restore`。還原會讓編號回到可能與 NAS 撞號的範圍。還原 uid 或只還原主要群組時，都會先列出受影響的 Docker bind mount 來源，並另外要求同意。只還原主要群組時，會檢查家目錄內屬於目前主要群組的檔案。
 
-用 `--host` 還原多台機器時（含 `install-all.sh remove` 第 2 步），會先查完所有目標。實際還原時，任一台未通過檢查就整批停止，只有加上 `--allow-bind-mounts` 才會跳過未通過的機器、繼續還原其餘機器，最後仍以非零狀態結束。只要有一台的掛載受影響且未取得同意，整批都不還原。`--yes` 不代表同意修改掛載來源。非互動執行時，請單獨執行 `fix-local-uid.sh restore` 並加上 `--allow-bind-mounts`，完成後再繼續移除。
+用 `--host` 還原多台機器時（含 `install-all.sh remove` 第 2 步），會先查完所有目標。實際還原時，任一台未通過檢查（包括查不到容器掛載）就整批停止，只有加上 `--allow-bind-mounts` 才會跳過未通過的機器、繼續還原其餘機器，最後仍以非零狀態結束。只要有一台的掛載受影響且未取得同意，整批都不還原。`--yes` 不代表同意修改掛載來源。非互動執行時，請單獨執行 `fix-local-uid.sh restore` 並加上 `--allow-bind-mounts`，完成後再繼續移除。
 
 - `here` 把還原記錄另外放在 `/var/lib/fix-local-uid-restore/`，只有 root 能讀。再次改號時，只有目前 uid 與上次改完的 uid 相同才保留第一次的舊 uid。改號前就屬於新編號、沒有對應帳號的檔案，還原時會一起改成舊編號。舊版改過的 uid 沒有記錄，`restore` 只還原這版起改過的部分。沒有記錄就停止。`--merge-to-ldap` 併入的本機帳號和密碼已刪除，無法還原，也不列入記錄。
 - 動手前先檢查全部帳號。還原 uid 或主要群組只查本機帳號，不能還原執行 sudo 的本人。加回群組 100 的成員用 `id -u` 核對，也能加回 LDAP 帳號或執行 sudo 的本人。有未完成的 `here`、查不到帳號、uid 與記錄不符或舊 uid 已被其他帳號使用，就整批停止。群組 100 有 LDAP 成員時，先 `restore` 再移除 LDAP。
