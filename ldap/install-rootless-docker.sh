@@ -8,14 +8,15 @@ usage() {
 rootful docker 只留給本機 docker 群組(管理帳號)與系統服務(nas-node-exporter)。
 
 用法:
-  bash install-rootless-docker.sh remote --host [SSH_USER@]ADDR[,...] [--stage DIR]
+  bash install-rootless-docker.sh remote --host [SSH_USER@]ADDR[,...] [--hosts-file FILE] [--jobs N] [--stage DIR]
   sudo bash install-rootless-docker.sh here [--stage DIR]
   sudo bash install-rootless-docker.sh check [--user NAME]
   sudo bash install-rootless-docker.sh remove
   sudo bash install-rootless-docker.sh subid --user NAME [--restart]
   sudo bash install-rootless-docker.sh linger --user NAME [--off]
 
-  remote   從管理用電腦登入目標機器,複製這支腳本並用 sudo 執行 here(sudo 由 sudo 自己問密碼)
+  remote   從管理用電腦登入目標機器,複製這支腳本並用 sudo 執行 here(sudo 由 sudo 自己問密碼);
+           多台時 sudo 密碼與確認各問一次,要能用金鑰登入,先做一台,成功後才同時做其他台
   here     設定這一台(可以重複執行)
   check    檢查設定;--user 另外檢查這個 LDAP 帳號碰不到 rootful socket、自己的 daemon 有沒有回應
   remove   拿掉系統設定;subuid/subgid 與 /var/lib/rootless-docker 的資料保留
@@ -24,6 +25,8 @@ rootful docker 只留給本機 docker 群組(管理帳號)與系統服務(nas-no
   linger   替這個帳號開(或 --off 關,之後登入也不再自動開)linger
 
   --host LIST   目標機器,逗號分隔或重複
+  --hosts-file FILE  目標機器清單,每行「名稱 [SSH 目標]」,# 後面是註解
+  --jobs N      多台時同時做的台數,1 到 50,預設 5,最多總數的一半
   --stage DIR   docker-ce 的機器:放 docker-ce-rootless-extras_*.deb 的資料夾(docker.com 連不到時在管理用電腦下載)
   --user NAME   LDAP 帳號
   --off         linger 改成關閉
@@ -78,12 +81,14 @@ LINGER_DIR=/var/lib/systemd/linger
 NO_LINGER="$STATE/no-linger"
 APT_LOG=/var/log/install-rootless-docker-apt.log
 
-HOSTS=(); STAGE=""; USER_NAME=""; OFF=0; RESTART=0; CUR_SH=""
+HOSTS=(); STAGE=""; USER_NAME=""; OFF=0; RESTART=0; CUR_SH=""; JOBS=5; REMOTE_ROOT=""
 
 parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --host)  IFS=',' read -ra _h <<< "${2:?}"; HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file) hosts_file "${2:?}"; shift 2 ;;
+            --jobs)  JOBS="${2:?}"; [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"; shift 2 ;;
             --stage) STAGE="${2:?}"; shift 2 ;;
             --user)  USER_NAME="${2:?}"; shift 2 ;;
             --off)   OFF=1; shift ;;
@@ -92,6 +97,14 @@ parse() {
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+}
+
+hosts_file() {
+    local h
+    source "$(dirname "$SELF")/../multi-host/multi-host.sh"
+    mh_hosts_file "$1" || die "--hosts-file 不正確:$1"
+    for h in "${MH_HOSTS[@]}"; do HOSTS+=("${MH_TARGET[$h]}"); done
+    MH_HOSTS=(); MH_TARGET=()
 }
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"; }
@@ -886,6 +899,41 @@ linger_main() {
     log "${USER_NAME} 已開 linger:登出後 daemon 和容器繼續跑;開機時只有用過 docker(daemon 已 enable)的人會自動啟動"
 }
 
+remote_many() {
+    local h rc=0 args=(here) options=(--sudo --jobs "$JOBS")
+    local -A seen=()
+    for h in "${HOSTS[@]}"; do
+        [ -z "${seen[${h##*@}]:-}" ] || die "目標機器重複:$h"
+        seen[${h##*@}]=1
+    done
+    export MH_NAME=install-rootless-docker
+    source "$(dirname "$SELF")/../multi-host/multi-host.sh"
+    mh_retry() {
+        local list
+        list="$(mh_failed | paste -sd, -)"
+        [ -n "$list" ] || return 0
+        echo "只重跑這些主機"
+        printf '%q ' bash "$SELF" remote ${STAGE:+--stage "$STAGE"} --jobs "$JOBS"
+        printf -- '--host %s\n' "$list"
+    }
+    mh_archive=""
+    trap '[ -z "$mh_archive" ] || rm -f -- "$mh_archive"; rm -rf -- "$REMOTE_ROOT"' EXIT
+    unset mh_password mh_value mh_part
+    REMOTE_ROOT="$(mktemp -d)"
+    cp -- "$SELF" "$REMOTE_ROOT/install-rootless-docker.sh"
+    if [ -n "$STAGE" ]; then
+        cp -r -- "$STAGE" "$REMOTE_ROOT/stage"
+        args+=(--stage stage)
+        options+=(--with "$REMOTE_ROOT/stage")
+    fi
+    mh_cli run --hosts "$(IFS=,; echo "${HOSTS[*]}")" --root "$REMOTE_ROOT" "${options[@]}" \
+        "$REMOTE_ROOT/install-rootless-docker.sh" "${args[@]}" || rc=$?
+    for h in "${HOSTS[@]}"; do
+        [ ! -f "${MH_LOG_DIR:-}/$h.log" ] || { log "========== $h =========="; cat -- "$MH_LOG_DIR/$h.log"; }
+    done
+    exit "$rc"
+}
+
 remote_main() {
     [ ${#HOSTS[@]} -gt 0 ] || die "要給 --host"
     [ -z "$STAGE" ] || [ -d "$STAGE" ] || die "--stage 不是資料夾:$STAGE"
@@ -893,6 +941,7 @@ remote_main() {
     for h in "${HOSTS[@]}"; do
         [[ "$h" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || die "--host 不合規則:$h"
     done
+    [ ${#HOSTS[@]} -eq 1 ] || remote_many
     for h in "${HOSTS[@]}"; do
         log "========== $h =========="
         rd="$(ssh -- "$h" 'umask 077; mktemp -d /tmp/rootless-docker.XXXXXX' </dev/null)" || { warn "$h 無法登入"; fail=1; continue; }

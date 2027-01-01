@@ -21,6 +21,10 @@
 #
 # 參數
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。預設執行時詢問
+#   --hosts-file 檔案      目標機器清單,每行「名稱 [SSH 目標]」,# 後面是註解;
+#                          清單與 --host 的機器共用一次輸入的密碼
+#   --jobs N               多台時同時檢查、移除的台數,1 到 50,預設 5。移除時先做一台,
+#                          成功後才同時做,最多總數的一半;有失敗就不再開始下一台
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
 set -euo pipefail
@@ -41,7 +45,11 @@ FSTAB_BEGIN="# BEGIN nas-folders (managed by install-nas-folders.sh)"
 FSTAB_END="# END nas-folders"
 
 ASSUME_YES=0
+JOBS=5
+ONE_PASSWORD=0
 ARG_HOSTS=()
+T_RDIR=()
+BATCH_VARS=(T_ROOT)
 WORK=""
 T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=()
 SO=()
@@ -228,7 +236,7 @@ add_host() {
     rh="$(ssh_resolve "$h" hostname || true)"; rh="${rh:-$h}"
     ru="${u:-$(ssh_resolve "$h" user || true)}"; ru="${ru:-$(id -un)}"
     [ "$rh" = "$h" ] || log "${h} -> ${ru}@${rh}(來自 ssh 設定)"
-    read_secret pw "${ru}@${rh} 的密碼:"
+    { [ "$ONE_PASSWORD" = 1 ] && [ -r "${WORK}/pw.0" ] && pw="$(head -n1 "${WORK}/pw.0")"; } || read_secret pw "${ru}@${rh} 的密碼:"
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     i=${#T_HOST[@]}
     T_HOST+=("$h"); T_USER+=("$u"); T_SHOW+=("${ru}@${rh}"); T_ROOT+=(0)
@@ -280,9 +288,12 @@ precheck() {
     esac
 }
 
+batch_settings() { :; }
+
 run_on() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-folders-rm.XXXXXX')" || return 1
+    T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
@@ -291,6 +302,7 @@ run_on() {
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
     r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
+    unset "T_RDIR[$i]"
     return "$rc"
 }
 
@@ -307,9 +319,15 @@ remote_main() {
 
     local i rc ok=() bad=() fine=() results=() names=() failed=0
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        # shellcheck source-path=SCRIPTDIR source=batch.sh
+        source "$(dirname "$SELF")/batch.sh"
+        batch_check || exit $?
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        rc=0; precheck "$i" || rc=$?
+        [ ${#T_HOST[@]} -gt 1 ] || log "檢查 ${T_SHOW[$i]}"
+        rc=0
+        if [ ${#T_HOST[@]} -gt 1 ]; then batch_result "$i" || rc=$?; else precheck "$i" || rc=$?; fi
         case "$rc" in
             0) ok+=("$i") ;;
             2) fine+=("${T_SHOW[$i]}") ;;
@@ -321,6 +339,7 @@ remote_main() {
     for i in "${fine[@]}"; do echo "  不用移除  $i(沒有安裝過)"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#T_HOST[@]} -eq 1 ] || batch_report
         [ ${#bad[@]} -eq 0 ] && { log "都不需要移除"; exit 0; }
         die "沒有可以移除的機器,沒有修改任何東西"
     fi
@@ -339,13 +358,18 @@ EOF
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
 
-    for i in "${ok[@]}"; do
-        echo; log "========== ${T_SHOW[$i]} =========="
-        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
-    done
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_run run_on "${ok[@]}"
+    else
+        for i in "${ok[@]}"; do
+            echo; log "========== ${T_SHOW[$i]} =========="
+            if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
+        done
+    fi
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_report; [ -z "$BATCH_SIGNAL" ] || exit "$BATCH_SIGNAL"; fi
+    for i in "${results[@]}"; do [[ "$i" == 完成* ]] || failed=1; done
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
@@ -357,6 +381,8 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --host) IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file)  source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; ONE_PASSWORD=1; log "目標機器共用一次輸入的密碼"; shift 2 ;;
+            --jobs)        JOBS="${2:?}"; [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"; shift 2 ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
