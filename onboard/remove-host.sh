@@ -218,6 +218,15 @@ here() {
         echo "已經沒有主機稽核設定"
     fi
     module syslog/remove-syslog.sh here
+    if [[ -x /usr/local/bin/lab-device ]]; then
+        echo "執行 lab-device remove-all"
+        /usr/local/bin/lab-device remove-all </dev/null || die "移除外接設備授權失敗"
+        rm -f /usr/local/bin/lab-device
+    elif [[ -e /etc/lab-device/config || -e /etc/lab-device/devices.csv || -e /etc/udev/rules.d/71-lab-device.rules ]]; then
+        die "有外接設備授權的設定，但缺少 /usr/local/bin/lab-device，請先裝回程式再重跑"
+    else
+        echo "已經沒有外接設備授權"
+    fi
     module ldap/install-docker-access.sh remove --yes
     module ldap/install-rootless-docker.sh remove
     module ldap/remove-nas-folders.sh here
@@ -703,6 +712,7 @@ keep_list() {
     echo "  mdns　avahi-daemon、libnss-mdns 套件與 allow-interfaces 設定"
     echo "  noise　主機降噪停用或遮罩的服務"
     echo "  time-sync　只向 NAS 校時的 chrony 或 systemd-timesyncd 設定"
+    echo "  設備對應表　管理端若有 $NAME 的設備，用 devices/deploy.sh 或手動移除"
 }
 
 blocked=0
