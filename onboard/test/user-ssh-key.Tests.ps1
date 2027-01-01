@@ -132,6 +132,13 @@ fi
         $login = 'demo'
         $entries = 'a.example.org','b.example.org'
         $params = @{ Guide = $guide; User = $login; Key = $key; Yes = $true }
+        function Write-OldConfig {
+            $content = foreach ($short in 'A','b') {
+                "Host $short $short.old.example.org`n    HostName $short.old.example.org`n    User demo`n    IdentityFile `"$key`"`n    IdentitiesOnly yes`n`n"
+            }
+            [void][IO.Directory]::CreateDirectory("$dir/config.d")
+            Write-LabFile $lab (($content -join '') + "Host other c.example.org`n    IdentityFile `"$key-other`"`n")
+        }
         Mock Test-ManagedComputer { $false }
         Mock Read-LabPassword { ConvertTo-SecureString 'test-secret' -AsPlainText -Force }
         Mock Read-Host { 'y' }
@@ -281,6 +288,27 @@ fi
         [IO.File]::ReadAllText($lab) | Should -Not -Match 'b.example.org'
         [IO.File]::ReadAllText("$root/calls").Contains($REMOVE.Replace("`r`n","`n")) | Should -BeTrue
         $key | Should -Exist
+    }
+
+    It '完整名稱改過後重跑 setup，以短名稱取代舊區塊' {
+        Write-OldConfig
+        Invoke-LabSetup @params | Should -Be 0
+        $text = [IO.File]::ReadAllText($lab)
+        $text | Should -Not -Match '\.old\.example\.org'
+        [regex]::Matches($text,'(?m)^Host ').Count | Should -Be 3
+        $text | Should -Match '(?m)^Host other c\.example\.org$'
+    }
+
+    It '完整名稱改過後 remove 沿用舊區塊的金鑰並清掉舊區塊' {
+        Write-OldConfig
+        Invoke-LabSetup -Action remove -Guide $guide -Yes -User demo -Key $key | Should -Be 0
+        [IO.File]::ReadAllText($lab) | Should -Not -Match '\.old\.example\.org'
+        Write-OldConfig
+        Mock Read-Host { 'y' }
+        Invoke-LabSetup -Action remove -Guide $guide | Should -Be 0
+        $text = [IO.File]::ReadAllText($lab)
+        $text | Should -Not -Match '\.old\.example\.org'
+        $text | Should -Match '(?m)^Host other c\.example\.org$'
     }
 
     It '既有設定與主機紀錄含非 UTF-8 位元組時原樣保留' {
