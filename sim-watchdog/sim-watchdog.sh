@@ -21,12 +21,7 @@ LOGIN_RETRY_MINUTES=${LOGIN_RETRY_MINUTES:-10}
 SMS_INTERVAL=${SMS_INTERVAL:-600}
 PYTHON3=${PYTHON3:-/usr/local/Python3/bin/python3}
 router_host=${ROUTER_URL#*://}
-if [[ $router_host == \[* ]]; then
-    router_host=${router_host#\[}
-    router_host=${router_host%%\]*}
-else
-    router_host=${router_host%%[/:]*}
-fi
+router_host=${router_host%%[/:]*}
 SECONDS=0
 now=${SW_NOW:-$(date +%s)}
 STATE_DIR=${STATE_DIR:-$INSTALL_DIR/state}

@@ -55,15 +55,6 @@ valid_path() {
 
 valid_host() {
     local label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?' part
-    if [[ $1 == *:* ]]; then
-        [[ $1 =~ ^[0-9A-Fa-f:]+$ && $1 != *:::* && ${1#*::} != *::* ]] || return 1
-        [[ $1 != :* || $1 == ::* ]] && [[ $1 != *: || $1 == *:: ]] || return 1
-        local address=$1
-        set -- ${address//:/ }
-        for part in "$@"; do (( ${#part} <= 4 )) || return 1; done
-        if [[ $address == *::* ]]; then (( $# < 8 )); else (( $# == 8 )); fi
-        return
-    fi
     [[ $1 =~ ^$label(\.$label)*$ ]] || return 1
     if [[ $1 =~ ^[0-9.]+$ ]]; then
         [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
@@ -74,25 +65,21 @@ valid_host() {
 }
 
 valid_answer() {
-    local host port url='^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:([0-9]{1,5}))?$'
+    local host port url='^https?://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$'
     case $1 in
         INSTALL_DIR) valid_path "$2" ;;
         ROUTER_URL)
             [[ $2 =~ $url ]] || return 1
             host=${BASH_REMATCH[1]}
             port=${BASH_REMATCH[3]-}
-            if [[ $host == \[* ]]; then
-                [[ $host == *:* ]] || return 1
-                host=${host:1:${#host}-2}
-            fi
             valid_host "$host" || return 1
             [[ -z $port ]] || (( 10#$port > 0 && 10#$port <= 65535 )) ;;
         ROUTER_USER) [[ $2 =~ ^[A-Za-z0-9._@-]+$ ]] ;;
         PING_TARGETS)
-            [[ $2 =~ ^[A-Za-z0-9.:-]+(\ +[A-Za-z0-9.:-]+)*$ ]] || return 1
+            [[ $2 =~ ^[A-Za-z0-9.-]+(\ +[A-Za-z0-9.-]+)*$ ]] || return 1
             for host in $2; do valid_host "$host" || return 1; done ;;
         SYSLOG_HOST)
-            valid_host "$2" && [[ ! $2 =~ ^[0:]+1?$ && $2 != 127.* && $2 != 0.0.0.0 && $2 != [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] ]] ;;
+            valid_host "$2" && [[ $2 != 127.* && $2 != 0.0.0.0 && $2 != [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] ]] ;;
     esac
 }
 
