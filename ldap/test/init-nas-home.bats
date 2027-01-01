@@ -254,7 +254,7 @@ S
 }
 
 @test "init-nas-home:remove 查詢帳號並列出刪除、不存在和保留原因" {
-    run bash /repo/ldap/init-nas-home.sh remove --nas nas1 --bind-pw-file "$T/pw" --user alice,bob --entry carol:2003:1234
+    run bash /repo/ldap/init-nas-home.sh remove --nas nas1 --bind-user reader --bind-pw-file "$T/pw" --user alice,bob --entry carol:2003:1234
     [ "$status" -eq 1 ]
     grep -q -- '--entry bob:2002:1234' "$T/log/ssh-args"
     [[ "$output" == *"刪除    alice"* ]]
