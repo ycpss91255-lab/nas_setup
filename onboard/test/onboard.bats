@@ -327,6 +327,13 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-folders'
 }
 
+@test "onboard here:傳給 verify 的 WIFI_GROUP 會去掉結尾空白" {
+    printf 'WIFI_GROUP=guest-wifi \n' >> "$T/onboard.conf"
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--wifi-group guest-wifi --'
+}
+
 @test "onboard:SSH 連線本身走 tailscale(IPv6)時停止,不執行任何步驟" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo fd7a:115c:a1e0::5 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
