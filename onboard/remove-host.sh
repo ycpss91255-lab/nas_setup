@@ -284,8 +284,8 @@ saved="" completed="" st_exists=0 st_net="" st_pub=""
 if [[ -e $STATE || -L $STATE ]]; then
     st_exists=1
     [[ -f $STATE && ! -L $STATE && -O $STATE && $(stat -c %a "$STATE") == 600 ]] || die "狀態檔必須屬於目前帳號且權限為 600"
-    st_line="$(head -n1 -- "$STATE")" || die "無法讀取狀態檔"
-    [[ $st_line =~ ^([0-9.]+)\ (done|pending)(\ net)?(\ publish)?$ ]] ||
+    st_line="$(cat -- "$STATE")" || die "無法讀取狀態檔"
+    [[ $st_line != *$'\n'* && $st_line =~ ^([0-9.]+)\ (done|pending)(\ net)?(\ publish)?$ ]] ||
         die "狀態檔 $STATE 內容不對，請確認舊紀錄已不適用後刪除該檔再重跑"
     saved=${BASH_REMATCH[1]} completed=${BASH_REMATCH[2]}
     [[ -z ${BASH_REMATCH[3]} ]] || st_net=1
@@ -325,6 +325,7 @@ find_guides() {
     local f kind match
     guide_files=()
     guide_status=未涵蓋
+    pub_status=""
     [[ -n $GUIDE_CONF ]] || return 0
     guide_status=已經沒有
     for f in "$GUIDE_HOSTS" "$GUIDE_TEMPLATE"; do
@@ -337,7 +338,6 @@ find_guides() {
             guide_status=要做
         fi
     done
-    pub_status=""
     if [[ $guide_status == 要做 || -n $st_pub ]]; then
         pub_status=未涵蓋
         if [[ -f $PUBLISHER ]]; then pub_status=要做; fi
@@ -444,11 +444,12 @@ if [[ -z $IP && $network_status == 已經沒有 && $st_exists == 0 ]]; then
          for(i=1;i<n;i++) if((w[i]=="host" || w[i]=="#dev_name" || w[i]=="dev_name") && w[i+1]==name) exit 1}
     ' <<< "$gone_dhcp" || die "查不到 IP，但 NAS DHCP 還有 $NAME 的保留，請加 --ip IP"
     [[ $guide_status != 要做 ]] || die "查不到 IP，但 SSH 連線說明清單還有 $NAME，請加 --ip IP"
-    if ((APPLY)); then clean_known "$ALIAS"; fi
-    echo "已移除 $NAME：DHCP、DNS、SSH 設定、主機清單都沒有這台，也沒有未完成的狀態檔"
     gone_rc=0
-    if [[ $guide_status == 未涵蓋 ]]; then echo "未涵蓋　SSH 連線說明清單（沒有設定檔，無法核對）"; gone_rc=2; fi
-    if [[ ! -f $ROOT/monitor/zabbix/add-node.sh ]]; then echo "未涵蓋　Zabbix 與 nodes.yml（缺少 add-node.sh，無法核對）"; gone_rc=2; fi
+    if [[ $guide_status == 未涵蓋 || ! -f $ROOT/monitor/zabbix/add-node.sh ]]; then gone_rc=2; fi
+    if ((APPLY && gone_rc == 0)); then clean_known "$ALIAS"; fi
+    echo "已移除 $NAME：DHCP、DNS、SSH 設定、主機清單都沒有這台，也沒有未完成的狀態檔"
+    if [[ $guide_status == 未涵蓋 ]]; then echo "未涵蓋　SSH 連線說明清單（沒有設定檔，無法核對）"; fi
+    if [[ ! -f $ROOT/monitor/zabbix/add-node.sh ]]; then echo "未涵蓋　Zabbix 與 nodes.yml（缺少 add-node.sh，無法核對）"; fi
     cleanup "$gone_rc"
 fi
 [[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
