@@ -291,7 +291,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ### 磁碟快滿告警
 
-主機的任一掛載點使用量連續 5 分鐘超過 90% 就寄一封，恢復再寄一封。
+主機的磁碟使用量連續 5 分鐘超過 90% 就寄一封，恢復再寄一封。只看範本收集的本機檔案系統(ext4、xfs、btrfs、zfs 等)，不含 NFS 和開機分割區(vfat)。
 
 | 事件 | Syslog 訊息內容 |
 |---|---|
@@ -301,6 +301,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - **不反覆寄**：要連續 15 分鐘都低於 85% 才算恢復，所以在 90% 附近來回不會一直寄。
 - **門檻**：範本 macro `{$VFS.FS.PUSED.MAX.CRIT}`，預設 90。恢復門檻固定比它低 5%。
 - **做法**：`zabbix-setup` 在範本 `Linux by Prom` 的磁碟 trigger 加上事件標籤 `lab-mail=disk-full` 和恢復條件。重新匯入範本會還原成預設，要再跑一次 `zabbix-setup`。
+- **已有的主機最慢約 1 小時才生效**：掛載清單沒變時，Zabbix 每小時才更新一次各主機的 trigger。這段期間才超過 90% 的磁碟不會寄信，要等它恢復後再次超過才寄。
 - **套用順序**：先換 `zabbix-syslog.sh`，再跑 `zabbix-setup`，最後跑 `zabbix-alert syslog`。
 - **NAS 不經過這裡**：儲存池用 QNAP 內建的容量警示（預設 80%），由 NAS 的通知規則寄信。
 
