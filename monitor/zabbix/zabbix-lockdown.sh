@@ -58,7 +58,7 @@ fi
 export SYSLOG_HOST
 image=$("$DOCKER" inspect -f '{{.Image}}' "$SETUP")
 [ -n "$image" ] || exit 1
-"$DOCKER" inspect "$DB" >/dev/null
+[ "$("$DOCKER" inspect -f '{{.State.Running}}' "$DB")" = true ] || exit 1
 for entry in $ENTRY; do "$DOCKER" inspect "$entry" >/dev/null; done
 echo "將暫時關閉 Zabbix 網頁，撤銷全部 token 並停用其他本機帳號。所有人都會被登出，要重新登入。"
 if [ "$yes" != yes ]; then
