@@ -535,6 +535,37 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
+empty_directory() {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    FAKE_OBJECTS="$(python3 -c "
+import json, os, sys
+d=json.loads(os.environ['FAKE_OBJECTS'])
+directory=d['userdirectory'][0]
+directory.update(provision_status=sys.argv[1], group_filter=sys.argv[2])
+d['user']=[u for u in d['user'] if u['userdirectoryid']!=directory['userdirectoryid']]
+print(json.dumps(d))" "$1" "$2")"
+}
+
+@test "setup 既有目錄已開啟佈建且無帳號時，群組過濾條件為 (member=*) 仍拒絕套用且零寫入" {
+    empty_directory 1 '(member=*)'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [[ "$output" == *"group filter"* ]]
+    [[ "$output" != *"has users"* ]]
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+}
+
+@test "setup 既有目錄未開啟佈建且無帳號時，群組過濾條件為空字串仍可套用" {
+    empty_directory 0 ''
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('userdirectory.update')"
+    [ -s "$SECRETS_DIR/state/setup.json" ]
+}
+
 check_inconsistent_lookup() {
     existing_directory
     run python3 -c "
@@ -550,7 +581,7 @@ def query(method, params):
     if method == 'userdirectory.test':
         lookups += 1
         if lookups == $1:
-            return dict(result, roleid=0, usrgrps=[])
+            return dict(result, ${2:-roleid=0, usrgrps=[]})
     return result
 fake.api = query
 fake.main()
@@ -570,6 +601,14 @@ assert d['exit']==1"
 
 @test "setup remove LDAP 預查先查到群組再查無時不同步也不停權" {
     check_inconsistent_lookup 2
+}
+
+@test "setup remove LDAP 兩次預查都查到群組但角色不同時不同步也不停權" {
+    check_inconsistent_lookup 2 "roleid='2'"
+}
+
+@test "setup remove LDAP 兩次預查都查到群組但群組不同時不同步也不停權" {
+    check_inconsistent_lookup 2 "usrgrps=[{'usrgrpid':'10'}]"
 }
 
 @test "setup remove 假伺服器依萬用字元比對還原後的 LDAP 群組" {
