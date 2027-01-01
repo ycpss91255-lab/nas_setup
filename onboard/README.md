@@ -506,7 +506,7 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 | 不送的事件 | 判斷條件 |
 | --- | --- |
-| 套件安裝或移除時的逐檔異動 | 執行檔是 `/usr/bin/dpkg`，AppArmor 標記是 `unconfined`，且規則是 `etc-change` |
+| 套件安裝或移除時的逐檔異動 | 執行檔是 `/usr/bin/dpkg`，AppArmor 標記是 `unconfined`，規則是 `etc-change`，而且修改成功 |
 | rootless Docker 修改自己的網路規則 | 執行檔是 `iptables`、`nft` 或 `dockerd`，AppArmor 標記是 `rootlesskit` 或 `runc`，且執行者不是 root |
 | `sshd` 沒有規則名稱的事件 | 執行檔是 `sshd` 或 `sshd-session`，內容與登入紀錄重複 |
 
