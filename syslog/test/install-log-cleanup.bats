@@ -5,8 +5,9 @@ setup() {
     export S PATH="$S/bin:$PATH"
     deploy="$BATS_TEST_DIRNAME/../install-log-cleanup.sh"
     cron="$S/etc/config/crontab"
-    target="$S/share/Container/log-cleanup"
+    target="$S/share/log-cleanup"
     mkdir -p "$S/bin" "$S/etc/config" "$S/share/nas-backup" "$S/share/Container"
+    chmod 755 "$S/share"
     printf '%s\n' '0 3 * * * /bin/true' '* * * * * /bin/true #nas_setup-sim-watchdog' > "$cron"
     cp "$cron" "$S/original"
     echo '  dummy admin password  ' > "$S/pw"
@@ -43,7 +44,7 @@ cp "$1" "$S/loaded"
 EOF
     cat > "$S/bin/nas-python" <<'EOF'
 #!/bin/bash
-[[ $1 == -I && $2 == "$S/share/Container/log-cleanup/log-cleanup.py" ]] || exit 1
+[[ $1 == -I && $2 == "$S/share/log-cleanup/log-cleanup.py" ]] || exit 1
 [[ " $* " == *" --dry-run "* ]] || exit 1
 echo '試跑結果 732'
 EOF
@@ -73,6 +74,10 @@ install_cleanup() {
 }
 
 @test "安裝及重裝保留其他排程，只有一行清理排程" {
+    mkdir -m 755 "$S/share/volume"
+    mv "$S/share/Container" "$S/share/volume/"
+    ln -s volume/Container "$S/share/Container"
+    target="$S/share/volume/log-cleanup"
     for _ in 1 2; do
         install_cleanup
         cmp "$BATS_TEST_DIRNAME/../log-cleanup.py" "$target/log-cleanup.py"
@@ -130,21 +135,50 @@ install_cleanup() {
     [ ! -e "$target/state" ]
 }
 
-@test "密碼錯誤時不變更排程或安裝檔案" {
-    password_file="$S/wrong" deploy_action install --host 192.0.2.2
+refuse_install() {
+    deploy_action install --host 192.0.2.2
     [ "$status" -ne 0 ]
-    grep -F -- '-S' "$S/sudo.log"
     cmp "$S/original" "$cron"
     [ ! -e "$S/loaded" ]
     [ ! -e "$target" ]
     [ -z "$(ls -A "$S/share/nas-backup")" ]
 }
 
-@test "安裝少了 --host 在連線前拒絕" {
+@test "密碼錯誤時不變更排程或安裝檔案" {
+    password_file="$S/wrong" refuse_install
+    grep -F -- '-S' "$S/sudo.log"
+}
+
+@test "安裝前拒絕群組或其他人可寫、擁有者錯誤的上層目錄" {
+    chmod 775 "$S/share"
+    refuse_install
+    chmod 757 "$S/share"
+    refuse_install
+    chmod 755 "$S/share"
+    /usr/bin/chown 65534 "$S/share"
+    refuse_install
+}
+
+@test "安裝少了 --host 或位址無效時在連線前拒絕" {
     deploy_action install
     [ "$status" -ne 0 ]
     [[ $output == *--host* ]]
+    for address in 127.0.0.1 127.1.2.3 0.0.0.0 256.1.2.3 1.256.2.3 1.2.256.3 1.2.3.256 192.1 2001:db8::1 nas; do
+        deploy_action install --host "$address"
+        [ "$status" -ne 0 ]
+    done
     [ ! -e "$S/stdin" ]
     cmp "$S/original" "$cron"
     [ ! -e "$target" ]
+}
+
+@test "清理告警列入白名單，文件說明寄信與儲存池空間不足的影響" {
+    readme="$BATS_TEST_DIRNAME/../README.md"
+    grep -Fx syslog-cleanup "$BATS_TEST_DIRNAME/../alert-tags.conf"
+    sed -n '/^目前的告警來源/,/^直接送 NAS/p' "$readme" | grep '^| .*syslog-cleanup.*| 直接送 NAS |'
+    section=$(sed -n '/^## NAS 舊紀錄清理/,/^## 節點端/p' "$readme")
+    [[ $section == *'--host <NAS內網IP>'* && ! $section =~ [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ ]]
+    grep -Ei '(警告|warning).*NAS|NAS.*(警告|warning)' <<< "$section" | grep -E '不(會)?(寄|發)'
+    [[ $section =~ (儲存池|儲存集區|儲存空間池|[Pp]ool) && $section == *使用率* && $section == *提前刪* ]]
+    [[ $section != *依日期和數字序號* && $section == *修改時間*序號* ]]
 }

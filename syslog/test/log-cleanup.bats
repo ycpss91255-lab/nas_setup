@@ -2,7 +2,7 @@
 
 setup() {
     S="$(mktemp -d)"
-    export S TZ=UTC
+    export S TZ=UTC LC_ALL=C.UTF-8
     script="$BATS_TEST_DIRNAME/../log-cleanup.py"
     logs="$S/logs"
     state="$S/state/history.json"
@@ -13,16 +13,46 @@ setup() {
     stale=2000-01-01T12:00:00Z
     echo 50 > "$S/usage"
     cat > "$S/run.py" <<'PY'
+import ast
 import datetime
 import os
 from pathlib import Path
+import pwd
 import runpy
 import socket
 import sys
 import threading
 import time
 
+for name in ("argparse", "ipaddress", "pathlib"):
+    sys.modules[name] = None
+
+allowed = "collections datetime fcntl json os pwd re socket stat sys tempfile time".split()
+for node in ast.walk(ast.parse(Path(sys.argv[1]).read_text())):
+    if isinstance(node, ast.Import):
+        assert all(alias.name in allowed for alias in node.names)
+    elif isinstance(node, ast.ImportFrom):
+        assert node.module in allowed
+
 root = Path(os.environ["S"])
+state = root / "state/history.json"
+if "--user" in sys.argv:
+    pwd.getpwnam = lambda name: pwd.getpwuid(0)
+measured = False
+
+def audit(event, args):
+    if event == "os.remove" and os.path.dirname(args[0]) == str(root / "logs"):
+        assert measured
+        if os.environ.get("FAIL_DELETE"):
+            raise PermissionError(args[0])
+    if event == "open" and args[0] == os.environ.get("FAIL_READ"):
+        raise PermissionError(args[0])
+    if event == "os.rename" and args[1] == str(state):
+        if os.environ.get("FAIL_STATE"):
+            raise PermissionError(args[1])
+        (root / "saved").write_bytes(Path(args[0]).read_bytes())
+
+sys.addaudithook(audit)
 offset = datetime.timedelta(days=int(os.environ.get("ADVANCE_DAYS", "0")))
 clock = time.time
 time.time = lambda: clock() + offset.total_seconds()
@@ -39,6 +69,9 @@ class DateTime(datetime.datetime):
 datetime.datetime = DateTime
 
 def usage(path):
+    global measured
+    assert not measured
+    measured = True
     assert Path(path) == root / "logs"
     with (root / "calls").open("a") as calls:
         print(path, file=calls)
@@ -60,6 +93,8 @@ def redirect(destination, *args, **kwargs):
         (root / "unexpected").write_text(str(destination))
         raise OSError("unexpected destination")
     if (root / "offline").exists():
+        assert state.read_bytes() == (root / "saved").read_bytes()
+        (root / "before-send").write_bytes(state.read_bytes())
         raise ConnectionRefusedError()
     return connect(address, *args, **kwargs)
 
@@ -94,11 +129,22 @@ rotated() {
     touch -d '300 days ago' "$logs/$1"
 }
 
+invoke_cleanup() {
+    python3 -I "$S/run.py" "$script" "$@" 2>"$S/stderr"
+}
+
 cleanup_run() {
-    run python3 -I "$S/run.py" "$script" --dir "$logs" --state "$state" --host 192.0.2.2 "$@"
-    echo "$output"
-    [ "$status" -eq 0 ]
+    run invoke_cleanup --dir "$logs" --state "$state" --host 192.0.2.2 "$@"
+    stderr=$(<"$S/stderr")
+    echo "$output $stderr"
+    [ "$status" -eq "${expected_status:-0}" ]
     [ ! -e "$S/unexpected" ]
+}
+
+warning() {
+    [ -n "$stderr" ]
+    [ "$(grep -c '^<28>' "$S/wire")" -eq 1 ]
+    grep '^<28>.*syslog-cleanup' "$S/wire"
 }
 
 alerts() {
@@ -109,6 +155,9 @@ alerts() {
     rotated "$old"
     rotated "$old.1"
     rotated "$today" "$recent"
+    echo "91 $(stat -c %b "$logs/$old")" > "$S/usage"
+    cleanup_run --dry-run
+    [[ $output == *"$old.1"* && $output != *"$today"* ]]
     cleanup_run
     [ ! -e "$logs/$old" ]
     [ ! -e "$logs/$old.1" ]
@@ -156,16 +205,41 @@ alerts() {
 
 @test "無有效時間戳記時保留並記錄警告" {
     rotated "$old" invalid
+    rotated "$old.1" invalid
     cleanup_run
     [ -f "$logs/$old" ]
-    [[ $output == *"$old"* ]] || grep -F "$old" "$S/wire"
+    [[ $stderr == *"$old"* ]]
+    warning
+    alerts 0
 }
 
-@test "空間達門檻依日期與數字序號刪除，低於門檻立即停止" {
+@test "讀取失敗時保留並警告" {
+    rotated "$old"
+    FAIL_READ="$logs/$old" cleanup_run
+    [ -f "$logs/$old" ]
+    warning
+    alerts 0
+}
+
+@test "達門檻但無法刪除時合併警告並送出刪除失敗警報" {
+    rotated "$today.1"
+    rotated "$today"
+    echo 90 > "$S/usage"
+    expected_status=1 FAIL_DELETE=1 cleanup_run
+    [ -f "$logs/$today.1" ]
+    [ -f "$logs/$today" ]
+    warning
+    alerts 1
+    grep -F 'Syslog storage: space reached 90% but old logs could not be deleted; new logs may be lost.' "$S/wire"
+}
+
+@test "空間達門檻依日期、修改時間與數字序號刪除，低於門檻立即停止" {
     rotated "$old.11" "$recent"
-    for suffix in '' .2 .10; do
+    for suffix in '' .2 .10 .11; do
         rotated "$today$suffix" invalid
     done
+    touch -d '301 days ago' "$logs/$today.11"
+    touch -r "$logs/$today" "$logs/$today.2" "$logs/$today.10"
     unit=$(stat -c %b "$logs/$today")
     [ "$unit" -gt 0 ]
     echo "90 $unit" > "$S/usage"
@@ -176,12 +250,15 @@ alerts() {
     [ -f "$logs/$today.10" ]
     alerts 1
     grep '^<27>.*syslog-cleanup' "$S/wire" | grep -F "Syslog storage: old logs were deleted early because space reached 90%; the oldest log left is from $(date +%F) (target 180 days)."
-    echo "91 $unit" > "$S/usage"
+    echo "92 $unit" > "$S/usage"
+    cleanup_run --dry-run
+    [[ $output == *"$today.11"* && $output == *"$today.2"* && $output != *"$today.10"* ]]
     cleanup_run
     [ ! -e "$logs/$today" ]
+    [ ! -e "$logs/$today.11" ]
     [ ! -e "$logs/$today.2" ]
     [ -f "$logs/$today.10" ]
-    [ "$(wc -l < "$S/calls")" -eq 2 ]
+    [ "$(wc -l < "$S/calls")" -eq 3 ]
     alerts 0
 }
 
@@ -205,7 +282,7 @@ alerts() {
     cleanup_run
     alerts 1
     grep -F 'Syslog storage: space reached 90% and there are no old logs left to delete; new logs may be lost.' "$S/wire"
-    [ -s "$state" ]
+    check_state
     ADVANCE_DAYS=6 cleanup_run
     alerts 0
     ADVANCE_DAYS=8 cleanup_run
@@ -214,16 +291,46 @@ alerts() {
     alerts 1
 }
 
-@test "警報傳送失敗下次重試" {
+check_state() {
+    cmp "$S/saved" "$state"
+    python3 - "$state" "$@" <<'PY'
+import json, sys
+state = json.load(open(sys.argv[1]))
+assert isinstance(state["last_active"], float)
+assert state["pending"] == (sys.argv[2] if len(sys.argv) > 2 else None)
+PY
+}
+
+@test "警報傳送失敗後即使空間已足夠也重試原訊息" {
     echo 90 > "$S/usage"
     touch "$S/offline"
     cleanup_run
-    [ -n "$output" ]
+    [ -n "$stderr" ]
+    cmp "$S/before-send" "$state"
+    message='Syslog storage: space reached 90% and there are no old logs left to delete; new logs may be lost.'
+    check_state "$message"
     rm "$S/offline"
+    echo 50 > "$S/usage"
+    cleanup_run --dry-run
+    [ ! -s "$S/wire" ]
+    cmp "$S/before-send" "$state"
     cleanup_run
     alerts 1
+    grep -F "$message" "$S/wire"
+    check_state
+    echo 90 > "$S/usage"
     cleanup_run
     alerts 0
+}
+
+@test "狀態寫入失敗時只警告，不留暫存檔" {
+    cleanup_run
+    cp -a "$S/state" "$S/before"
+    echo 90 > "$S/usage"
+    FAIL_STATE=1 cleanup_run
+    warning
+    alerts 0
+    diff -r "$S/before" "$S/state"
 }
 
 @test "狀態損壞視為空白，成功傳送後恢復抑制重複警報" {
@@ -231,7 +338,7 @@ alerts() {
     echo 90 > "$S/usage"
     cleanup_run
     alerts 1
-    python3 -I -m json.tool "$state"
+    check_state
     cleanup_run
     alerts 0
 }
@@ -251,7 +358,7 @@ alerts() {
     [ ! -s "$S/wire" ]
 }
 
-@test "拒絕無效天數、百分比、目錄、缺少必要參數與本機回送位址" {
+@test "拒絕無效天數、百分比、目錄、缺少必要參數、無效位址與 UID 為 0 的帳號" {
     [ -f "$script" ]
     rotated "$old"
     dir=(--dir "$logs")
@@ -260,15 +367,19 @@ alerts() {
     reject() {
         run python3 -I "$S/run.py" "$script" "$@"
         [ "$status" -ne 0 ]
+        [[ $output =~ [一-鿿] ]]
         [ ! -e "$S/unexpected" ]
         [ -f "$logs/$old" ]
     }
     reject "${dir[@]}" "${history[@]}"
     reject "${dir[@]}" "${host[@]}"
     reject "${history[@]}" "${host[@]}"
-    reject "${dir[@]}" "${history[@]}" --host "$(python3 -I -c 'import socket; print(socket.gethostbyname("localhost"))')"
+    for address in 127.0.0.1 127.1.2.3 0.0.0.0 192.0.2.256 192.1 2001:db8::1 nas; do
+        reject "${dir[@]}" "${history[@]}" --host "$address"
+    done
+    reject "${dir[@]}" "${history[@]}" "${host[@]}" --user admin
     reject --dir "$S/missing" "${history[@]}" "${host[@]}"
-    for option in '--days 0' '--percent 0' '--percent 100'; do
+    for option in --unknown '--days bad' '--days 0' '--percent 0' '--percent 100'; do
         reject "${dir[@]}" "${history[@]}" "${host[@]}" $option
     done
 }
