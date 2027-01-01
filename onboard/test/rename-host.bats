@@ -281,7 +281,7 @@ case "$1" in
             *) exit 2 ;;
         esac ;;
     ls-files)
-        for f in node-1 node-2 node-1.md node-2.md node-10.md node-1.conf node-2.conf node-1.node-1 node-2.node-1 node-1.node-2 node-2.node-2 history/audit docs/hosts.md node-1/node-2/x node-1/node-2/x/y node-2/node-1/x node-2/node-1/x/y; do
+        for f in node-1 node-2 node-1.md node-2.md node-10.md node-1.conf node-2.conf node-1.node-1 node-2.node-1 node-1.conf.node-1 node-2.conf.node-1 node-1.node-2 node-2.node-2 history/audit docs/hosts.md node-1/node-2/x node-1/node-2/x/y node-2/node-1/x node-2/node-1/x/y; do
             [ -f "$f" ] || continue
             if [[ " $* " == *" -z "* ]]; then printf "%s\0" "$f"; else echo "$f"; fi
         done ;;
@@ -1830,11 +1830,48 @@ open(sys.argv[1], "w").write(json.dumps(s))
 PY2
     touch -d '+1 minute' "$T/backups/rename-host/node-2-node-1.state"
     sed -i s/192.0.2.21/192.0.2.22/g "$N/nm.conf" "$N/dns" "$HOME/hosts"
-    export FQDN_IP=192.0.2.22
+    export FQDN_IP=192.0.2.22 ALIAS_IP=192.0.2.22
     run apply_name
     echo "$output"
+    [ "$status" -eq 0 ]
     [[ "$output" == *"清除舊的完成紀錄"* ]]
     grep -qx network "$T/events"
+    [ "$(cat "$R/etc/hostname")" = node-2 ]
+    python3 - "$STATE" <<'PY2'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["status"] == "done" and s["ip"] == "192.0.2.22" and not s["pending"]
+PY2
+}
+
+@test "C7 改回後再改名：Zabbix hostid 與舊完成紀錄不同時不清除" {
+    superseded_fixture
+    export FAKE_ID=852
+    run apply_name
+    keeps_done_state
+}
+
+@test "C8 多段副檔名時檔名、引用與 check 一致" {
+    echo x > "$G/node-1.conf.node-1"
+    echo 'see node-1.conf.node-1' > "$G/node-1"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -f "$G/node-2.conf.node-1" ]
+    grep -Fxq 'see node-2.conf.node-1' "$G/node-2"
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "C8 保留副檔名只用在 repo 追蹤檔的檔名，其他文字照常替換與檢查" {
+    echo 'alias node-2.node-1 ip.lab.node-1' > "$HOME/readme"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$HOME/readme")" = "alias node-2.node-2 ip.lab.node-2" ]
+    echo 'left node-2.node-1' >> "$HOME/readme"
+    check_failure "$HOME/readme"
 }
 
 @test "C10 DNS_WAIT 為負數或無限大時說明設定錯誤" {
