@@ -814,3 +814,14 @@ done_state() {
     [ "$status" -eq 0 ]
     [[ $output == *"<名稱> --user"*linger*登入畫面*工作階段*容器*NFS*"root:docker 660"* ]]
 }
+
+@test "完成後拿掉管理電腦 known_hosts 裡這台的舊金鑰，其他行保留" {
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\n192.0.2.5 %s\nip.lab.node-06 %s\n' "$key" "$key" "$key" > "$T/home/.ssh/known_hosts"
+    HOME="$T/home" run apply_remove
+    [ "$status" -eq 2 ]
+    [ -z "$(grep -E '^(ip\.lab\.node-05|192\.0\.2\.5) ' "$T/home/.ssh/known_hosts")" ]
+    grep -q '^ip.lab.node-06 ' "$T/home/.ssh/known_hosts"
+    [[ $output == *"known_hosts"* ]]
+}
