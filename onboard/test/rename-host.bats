@@ -1598,6 +1598,53 @@ rename_hash_only() {
     check_failure "$1"
 }
 
+prepare_key_roundtrip() {
+    mkdir -p "$R/etc/ssh"
+    ssh-keygen -q -t ecdsa -N '' -C test -f "$T/key"
+    cp "$T/key.pub" "$R/etc/ssh/ssh_host_ecdsa_key.pub"
+    printf 'ip.lab.node-1 %s\n' "$(cat "$T/key.pub")" > "$T/hash"
+    ssh-keygen -H -f "$T/hash"
+    tee -a "$HOME/.ssh/known_hosts" "$T/expected" < "$T/hash" >> "$T/original-keys"
+    apply_name
+    cmp "$T/expected" "$HOME/.ssh/known_hosts"
+    ssh-keygen -F ip.lab.node-1 -f "$HOME/.ssh/known_hosts" | grep -v '^#' | cmp "$T/hash" -
+    sed -i 's/node-1/node-temp/g;s/node-2/node-1/g;s/node-temp/node-2/g' \
+        "$ROOT/onboard/hostname.sh" "$ROOT/onboard/mdns.sh" "$T/bin/"{add-host,docker,dig}
+    cp "$T/bin/add-host" "$ROOT/network/add-host.sh"
+    STATE="$T/backups/rename-host/node-2-node-1.state"
+    : > "$T/events"
+    : > "$T/log/calls"
+}
+
+rename_back() {
+    bash "$ROOT/onboard/rename-host.sh" "$1" node-2 node-1 --config "$CONF" --yes
+}
+
+@test "改名後改回：舊名雜湊列符合主機公鑰時保留原列，改回與 check 都成功" {
+    prepare_key_roundtrip
+    rename_back here
+    rename_back check
+    rm "$STATE"
+    rename_back check
+    cmp "$T/original-keys" "$HOME/.ssh/known_hosts"
+    rm "$R/etc/ssh/ssh_host_ecdsa_key.pub"
+    run rename_back check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *known_hosts*金鑰不同* ]]
+}
+
+@test "改名後改回：舊名雜湊列是別台的金鑰時停下且不修改" {
+    prepare_key_roundtrip
+    ssh-keygen -q -t ecdsa -N '' -C test -f "$T/other"
+    cp "$T/other.pub" "$R/etc/ssh/ssh_host_ecdsa_key.pub"
+    before="$(snapshot)"
+    run rename_back here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *known_hosts*金鑰不同* ]]
+    [ ! -e "$STATE" ]
+    no_changes
+}
+
 @test "B11-3 known_hosts 舊名僅有雜湊列，改名保留原列且 check 成功，新名多出雜湊金鑰才拒絕" {
     rename_hash_only known_hosts
 }
