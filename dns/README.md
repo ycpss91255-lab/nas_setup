@@ -103,7 +103,7 @@ bash dns/deploy.sh here --nas nas@192.0.2.2 --from ./backup/dns --replace
 bash dns/deploy.sh remove --nas nas@192.0.2.2
 ```
 
-一鍵部署尚未在 NAS 實機跑過。用指令建立的專案能否在 Container Station 網頁編輯 YAML 也尚未確認。
+2027-01-01 已在 NAS 上以[測試實例](#在現行服務旁邊測試)驗證部署、檢查、重跑、更新失敗、中斷還原和移除。還沒有用它接管現行的 DNS。用指令建立的專案能否在 Container Station 網頁編輯 YAML 也尚未確認。
 
 ## 在現行服務旁邊測試
 
