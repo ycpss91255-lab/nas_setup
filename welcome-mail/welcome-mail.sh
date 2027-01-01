@@ -91,7 +91,8 @@ docker compose up -d --build"
 cd $dir
 docker exec welcome-mail python3 -c 'import tempfile, welcome; welcome.load_state(\"/state/notified.json\"); tempfile.TemporaryFile(dir=\"/state\").close()'
 test ! -e state/fault
-test ! -e state/fault-mail" ;;
+test ! -e state/fault-mail
+test ! -e state/fault-login" ;;
     send)
         remote "$setup
 cd $dir

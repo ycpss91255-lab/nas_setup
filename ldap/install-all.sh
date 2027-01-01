@@ -37,7 +37,8 @@
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --tls-reqcert MODE     NAS 的 LDAP 憑證檢查(交給 install-sssd-ldap.sh):never|allow|try|demand,
-#                          沒給就用那支的預設(allow,有加密但不驗證憑證)
+#                          沒給就用那支的預設;目標機器已用 install-ldap-ca.sh
+#                          裝好 CA 時不用給,會自動沿用
 #   --merge-to-ldap LIST   同名本機帳號併入 LDAP,逗號分隔(交給第 1、2 步);
 #                          不能包含 --ldap-admin(第 2 步要用它登入)
 #   --personal F:P         預設 homes:nas-home(交給 install-nas-folders.sh),可重複

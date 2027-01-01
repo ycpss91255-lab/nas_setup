@@ -41,7 +41,7 @@ Describe 'wifi-setup-windows.ps1' {
         (Get-LabCa).Thumbprint | Should -Be $CaSha1
     }
 
-    It '<Auth> 的設定檔:SSID、Enterprise、AES、802.1X、TTLS + PAP、伺服器名稱、CA、匿名身分' -ForEach @(
+    It '<Auth> 的設定檔:SSID、未廣播也連線、Enterprise、AES、802.1X、TTLS + PAP、伺服器名稱、CA、匿名身分' -ForEach @(
         @{ Auth = 'WPA3ENT' }, @{ Auth = 'WPA2' }
     ) {
         [xml]$x = New-WlanProfileXml -Authentication $Auth
@@ -269,5 +269,118 @@ Describe 'wifi-mac-windows' {
         $testDesktop = ''
         (& $scriptPath | Out-String) | Should -Match ([regex]::Escape($homeFile))
         Get-Content -Raw $homeFile | Should -Be $report
+    }
+}
+
+Describe 'Windows 實機' {
+    BeforeAll {
+        if ($IsWindows) {
+            Remove-Item function:global:netsh -ErrorAction SilentlyContinue
+            $script:WinPs = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            $script:OriginalOutputEncoding = [Console]::OutputEncoding
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+            function Invoke-WinPs([string]$Command) {
+                & $WinPs -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false); $Command; exit `$LASTEXITCODE" 2>&1 | Out-String
+            }
+        }
+    }
+
+    AfterAll {
+        if ($IsWindows) {
+            [Console]::OutputEncoding = $OriginalOutputEncoding
+        }
+    }
+
+    It 'Windows 實機:wifi-mac-windows.ps1 用 Windows PowerShell 和真的 Get-NetAdapter 列出每張實體網卡' -Skip:(-not $IsWindows) {
+        $scripts = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'mac/scripts') -Force
+        $scriptPath = Join-Path $scripts.FullName 'wifi-mac-windows.ps1'
+        Copy-Item (Join-Path $Kit 'scripts/wifi-mac-windows.ps1') $scriptPath
+
+        $screen = Invoke-WinPs "& '$scriptPath'"
+        $LASTEXITCODE | Should -Be 0
+        $name = hostname
+        $report = Join-Path $TestDrive "mac/mac-$name.txt"
+        $report | Should -Exist
+        $screen | Should -Match 'Give this file to the lab administrator'
+        $screen | Should -Match ([regex]::Escape($report))
+
+        $lines = @(Get-Content $report)
+        $lines[0] | Should -BeExactly "Hostname: $name"
+        $adapters = @(Get-NetAdapter -Physical)
+        $adapters.Count | Should -BeGreaterThan 0
+        $lines.Count | Should -Be ($adapters.Count + 1)
+        $macCount = 0
+        foreach ($a in $adapters) {
+            $rows = @($lines | Where-Object { $_.StartsWith("$($a.Name) (") })
+            $rows.Count | Should -Be 1
+            $line = $rows[0]
+            if ($a.PhysicalMediaType -match '802\.11') {
+                $line | Should -Match ' \(Wi-Fi\) MAC: '
+                $line | Should -Match '<== Wi-Fi$'
+            } else {
+                $line | Should -Match ' \(Wired\) MAC: '
+                $line | Should -Not -Match '<== Wi-Fi'
+            }
+            if (-not $a.MacAddress -and -not $a.PermanentAddress) {
+                Write-Host "網卡 $($a.Name) 沒有 MAC，略過 MAC 比對"
+                continue
+            }
+            $macCount++
+            if ($a.MacAddress) {
+                $line | Should -Match ([regex]::Escape(" MAC: $($a.MacAddress)"))
+            }
+            $line | Should -MatchExactly '^.+ \((Wi-Fi|Wired)\) MAC: [0-9A-F]{2}(-[0-9A-F]{2}){5}(  Permanent MAC: [0-9A-F]{2}(-[0-9A-F]{2}){5})?(  <== Wi-Fi)?$'
+        }
+        $macCount | Should -BeGreaterThan 0
+
+        $englishReport = Get-Content -Raw $report
+        Remove-Item $report
+        $screen = Invoke-WinPs "& '$scriptPath' --lang zh"
+        $LASTEXITCODE | Should -Be 0
+        $screen | Should -Match '把這個檔案交給管理者'
+        Get-Content -Raw $report | Should -BeExactly $englishReport
+    }
+
+    It 'Windows 實機:wifi-windows.ps1 選 1 用 Windows PowerShell 執行真的查 MAC 腳本並傳回結束碼 0' -Skip:(-not $IsWindows) {
+        $scripts = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'menu/scripts') -Force
+        $scriptPath = Join-Path $scripts.FullName 'wifi-windows.ps1'
+        Copy-Item (Join-Path $Kit 'scripts/wifi-windows.ps1') $scriptPath
+        Copy-Item (Join-Path $Kit 'scripts/wifi-mac-windows.ps1') $scripts.FullName
+
+        $screen = Invoke-WinPs "function Read-Host { '1' }; & '$scriptPath'"
+        $LASTEXITCODE | Should -Be 0
+        $screen | Should -Match '把這個檔案交給管理者'
+        Join-Path $TestDrive "menu/mac-$(hostname).txt" | Should -Exist
+    }
+
+    It 'Windows 實機:沒有無線網卡時，真的 netsh wlan show drivers 輸出判定為 WPA2' -Skip:(-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true') {
+        $netsh = Get-Command netsh -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $text = & $netsh wlan show drivers 2>&1 | Out-String
+        Write-Host "netsh wlan show drivers exit=$LASTEXITCODE output=$($text.Trim())"
+        $text.Trim() -cin @(
+            'The Wireless AutoConfig Service (wlansvc) is not running.'
+            'There is no wireless interface on the system.'
+        ) | Should -BeTrue
+        Select-LabAuthentication -DriverText $text | Should -Be 'WPA2'
+    }
+
+    It 'Windows 實機:沒有無線網卡時，一鍵設定用真的 netsh 寫入失敗會停止並說明' -Skip:(-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true') {
+        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+        $store.Open('ReadOnly')
+        try {
+            $store.Certificates | Where-Object Thumbprint -eq $CaSha1 | Should -Not -BeNullOrEmpty -ErrorAction Stop
+        } finally {
+            $store.Close()
+        }
+
+        $scripts = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'setup/scripts') -Force
+        $scriptPath = Join-Path $scripts.FullName 'wifi-setup-windows.ps1'
+        Copy-Item (Join-Path $Kit 'scripts/wifi-setup-windows.ps1') $scriptPath
+
+        $screen = Invoke-WinPs "& '$scriptPath' -Security Auto"
+        $LASTEXITCODE | Should -Not -Be 0
+        $screen | Should -Match '加入 Wi-Fi 設定失敗'
+        $screen | Should -Not -Match '已加入'
     }
 }

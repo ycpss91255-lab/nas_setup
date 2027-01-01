@@ -45,11 +45,17 @@ bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
 bash welcome-mail.sh check --nas admin@nas
 ```
 
-安裝會上傳到 `/share/Container/welcome-mail`，一併上傳 [共用模組](../radius/share_link.py)，建置映像並啟動容器。容器使用主機網路，透過本機 HTTPS 登入 NAS，時區為 `CST-8`（UTC+8）。升級時保留 `state/notified.json`，已通知的帳號不會自動重寄。首次同步完成後再執行 `check`，確認容器可執行命令、狀態目錄可寫入、狀態檔是以小寫標準 UUID 為鍵、值皆為 `true` 的 JSON 物件，且沒有 `state/fault` 和 `state/fault-mail`。修改範本後重跑安裝，原有狀態會保留。
+安裝會上傳到 `/share/Container/welcome-mail`，一併上傳 [共用模組](../radius/share_link.py)，建置映像並啟動容器。容器使用主機網路，透過本機 HTTPS 登入 NAS，時區為 `CST-8`（UTC+8）。升級時保留 `state/notified.json`，已通知的帳號不會自動重寄。首次同步完成後再執行 `check`，確認容器可執行命令、狀態目錄可寫入、狀態檔是以小寫標準 UUID 為鍵、值皆為 `true` 的 JSON 物件，且沒有 `state/fault`、`state/fault-mail` 和 `state/fault-login`。修改範本後重跑安裝，原有狀態會保留。
 
 LDAP 連線失敗會等 1 秒、2 秒再試，連續三次未完成同步才回報錯誤並由容器自動重啟。每次完成同步都會重設重試計數。
 
 `state/fault-mail` 記錄自動建立或清理連結、寄信失敗（`mail`），`state/fault` 記錄其他故障中最近一次告警的種類（`ldap`、`state`、`crash`）。只有對應標記不存在或種類改變時，服務才會送出一句英文的 Err 並寫入新種類。首次同步完成時，服務會寫入基準。後續每次同步完成時，服務會先重新讀取並驗證狀態檔，再寫回狀態。寫入成功後才會清除 `state/fault`。寄信成功並寫入狀態後只清除 `state/fault-mail`。若標記寫入失敗，服務會在記憶體中記住故障種類，並只等待一次（3600 秒）。若是致命錯誤，服務會在等待結束後以狀態碼 1 結束。若狀態目錄持續無法寫入，每次容器重啟都會再送一筆 Err，因每次重啟前會等待 3600 秒，最多約每小時一筆。
+
+自動寄信時，只有 NAS 回覆 `authPassed=0` 或要求兩步驟驗證才算拒絕登入。服務會先將故障開始時間（Unix 時間戳記，單位為秒）寫入 `state/fault-login`，再送出一筆 Err 到 syslog。若寫入失敗，服務只回報狀態錯誤（`state`）。登入遭拒後，本輪不再嘗試寄信，待寄帳號留待下次處理。服務每次啟動算一輪，LDAP 重連仍算同一輪。
+
+修正分享帳號的登入設定後，必須在 NAS 執行 `docker restart welcome-mail`。啟動時若有 `state/fault-login`，服務會在第一次寄信前或同步完成時（以先到者為準）試登入。成功時先刪除標記，再送出一筆 Err 到 syslog，由告警系統寄出一封列有故障和恢復時間的通知信。即使沒有待寄帳號，也會通知恢復。
+
+試登入失敗時，服務會將原因印到標準錯誤並保留標記。若再次遭拒，本輪停止嘗試，不重複告警。若遇到連線失敗、HTML 錯誤頁、空白回應等其他錯誤，服務會在下次寄信前或同步完成時再試。寄信前遇到這類錯誤時，服務會透過 `state/fault-mail` 回報一次寄信失敗，帳號仍列為待寄。同步完成時遇到這類錯誤則只印出原因，服務繼續執行。
 
 自動寄信時若分享連結操作失敗，可用 `docker logs welcome-mail` 查看原因。寄送失敗時先檢查分享帳號權限、暫存清單、信箱與寄件設定，修正後在 NAS 執行 `docker restart welcome-mail`，重新同步會重試。狀態檔損壞時服務停止處理，請從備份還原後重新啟動。
 
@@ -70,7 +76,8 @@ bash welcome-mail.sh send --nas admin@nas --user alice --user bob
 ```
 
 - 每個帳號寄送成功後才寫入已通知清單。`state/fault-mail` 不會因手動寄信而清除。
-- 帳號不存在、沒有信箱、查詢、連結操作或寄信失敗時，會顯示錯誤並跳過，繼續處理其他帳號。
+- NAS 第一次拒絕分享帳號登入時就停止，不再處理其餘帳號。手動寄信不讀寫 `state/fault-login`。
+- 帳號不存在、沒有信箱、查詢、其他連結操作或寄信失敗時，會顯示錯誤並跳過，繼續處理其他帳號。
 - 全部成功時結束碼為 0，只要有一個帳號失敗就是 1，參數錯誤（含不合法的帳號名稱）為 2。
 - 手動寄信的失敗只顯示在終端機，不會送 Err 到 syslog。
 - 與服務同時寫入狀態檔時會互相等待，不會蓋掉彼此的紀錄。

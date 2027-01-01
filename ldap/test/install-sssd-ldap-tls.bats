@@ -29,7 +29,7 @@ src() {
 
 @test "install-sssd-ldap:沒給 --tls-cacert 時 sssd.conf 沒有 ldap_tls_cacert" {
     src 'parse_opts --from-deploy; set_domain example.org; LDAP_HOST=nas.example.org; write_sssd_conf'
-    ! grep -q '^ldap_tls_cacert' "$T/sssd.conf"
+    ! grep -q '^ldap_tls_cacert' "$T/sssd.conf" || false
     grep -qx 'ldap_tls_reqcert = allow' "$T/sssd.conf"
 }
 
