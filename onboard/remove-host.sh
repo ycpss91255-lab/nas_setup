@@ -25,9 +25,9 @@ Docker socket 權限不符 root:docker 660 時，install-docker-access.sh 會停
                            預設用 PUBLISH_GUIDES_CONF 或 repo 上一層的 conf/publish-guides.conf（存在時）
   -h, --help               顯示說明
 
-在線預覽時，SSH 金鑰登入失敗只提示。--apply 在建立遠端暫存目錄前先驗證登入與 sudo。
+在線預覽時，SSH 金鑰登入失敗會提示原因並回傳 1。--apply 在建立遠端暫存目錄前先驗證登入與 sudo。
 保留管理帳號、authorized_keys、sudo 設定與密碼。
-結束碼 0 預覽結束或全部完成，1 失敗（含 --apply 登入或 sudo 失敗），2 有未涵蓋或沒有清到的項目，3 主機檢查擋下。
+結束碼 0 預覽通過或全部完成，1 失敗（含 --apply 登入或 sudo 失敗），2 有未涵蓋或沒有清到的項目，3 主機檢查擋下。
 TXT
 }
 
@@ -78,9 +78,9 @@ check_sudo_rules() {
         groups+=" $extra"
     fi
     if ! awk -v groups="$groups" '
-        BEGIN {n=split(groups, names); for (i=1; i<=n; i++) protected["%" names[i]]=1}
+        BEGIN {n=split(groups, names); for (i=1; i<=n; i++) protected["%" tolower(names[i])]=1}
         /^[[:space:]]*$/ || /^# Managed by install-sssd-ldap[.]sh / {next}
-        !/^%[A-Za-z0-9._-]+ ALL=\(ALL:ALL\) ALL$/ || ($1 in protected) {exit 1}
+        !/^%[A-Za-z0-9._-]+ ALL=\(ALL:ALL\) ALL$/ || (tolower($1) in protected) {exit 1}
     ' "$rules"; then
         echo "無法確認移除 $rules 不影響管理帳號的 sudo 權限，停止移除" >&2
         exit 3
@@ -625,6 +625,7 @@ probe_host() {
             fi
             if ((APPLY)); then die "$warning"; fi
             echo "提示：$warning" >&2
+            blocked=1
             host_status=未檢查 ;;
         *) die "主機端唯讀檢查失敗" ;;
     esac
@@ -663,7 +664,7 @@ report
 echo "保留不刪：/home 下的家目錄、/var/lib/rootless-docker、NAS 上的使用者資料、人用的本機帳號（含管理帳號與備援帳號）"
 echo "GPU exporter 會刪除自己建立的 nas-gpu-exporter 系統帳號，桌面修正會刪除補建的 malcontent 系統帳號"
 keep_list
-((blocked == 0)) || exit 3
+((blocked == 0)) || exit "$blocked"
 ((APPLY)) || exit 0
 
 ask_secret() {

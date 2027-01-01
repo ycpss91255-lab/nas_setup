@@ -504,7 +504,7 @@ bash onboard/remove-host.sh <名稱> --apply
 
 第一行只預覽，不寫狀態檔、不問密碼、不用 sudo，也不登入 NAS 網頁。腳本先用 [add-host.sh](../network/add-host.sh) 的 `--dry-run` 檢查名稱與 IP，再讀 NAS 的 `/etc/exports`。只移除明確列出該 IP 的規則。若網段仍允許這個 IP，或任一資料夾的 NFS 允許名單只剩這台，預檢就會停止。請先調整該資料夾的規則，`nas-nfs-access.sh` 會拒絕清空名單。
 
-在線時，預覽與 `--apply` 都用 `ssh -o BatchMode=yes` 測試非互動金鑰登入。登入失敗時，預覽只提示並將主機端列為「未檢查」，`--apply` 則以結束碼 1 停止。SSH 沿用主機名稱對應的金鑰設定，以核對過的 IP 連線，用 `<HOSTS_PREFIX>.<名稱>` 驗證主機金鑰。腳本核對 hostname、列出家目錄，並用 `who`、`ps` 和可用的 `loginctl` 檢查登入狀態。
+在線時，預覽與 `--apply` 都用 `ssh -o BatchMode=yes` 測試非互動金鑰登入。登入失敗時，預覽會提示原因並將主機端列為「未檢查」，預覽與 `--apply` 都回傳 1。SSH 沿用主機名稱對應的金鑰設定，以核對過的 IP 連線，用 `<HOSTS_PREFIX>.<名稱>` 驗證主機金鑰。腳本核對 hostname、列出家目錄，並用 `who`、`ps` 和可用的 `loginctl` 檢查登入狀態。
 
 - 除了本次登入的管理帳號，其他使用者的工作階段、留在 `session-*.scope` 的 `tmux`、`nohup` 等程序都會擋下移除。確認工作已儲存後，可用 `loginctl terminate-user <帳號>` 結束該帳號的程序。程序和工作階段檢查從 `UID_MIN`（預設 1000）起算，排除 60578–60705、61184–65519 和 65534，仍會檢查 UID 從 1000000 起的 LDAP 帳號。
 - 登入畫面與 `greeter`、`manager`、`manager-early` 工作階段不會擋。登出後因 linger 留在同一 UID 的 `user@<UID>.service` 下的 `init.scope` 與下列背景服務會放行：`dbus`、`dbus-broker`、`pipewire`、`pipewire-pulse`、`wireplumber`、`filter-chain`、`docker`、`at-spi-dbus-bus`、`gpg-agent`、`ssh-agent`、`gnome-keyring-daemon`、`xdg-desktop-portal`（含 `-gnome`、`-gtk`）、`xdg-document-portal`、`xdg-permission-store`、`gvfs-daemon`、`gvfs-metadata`，以及 `gvfs-udisks2`、`gvfs-gphoto2`、`gvfs-mtp`、`gvfs-afc`、`gvfs-goa` 的 `-volume-monitor`。只比對完整名稱，其他使用者服務（如自訂的 `job.service`、`xdg-training.service`）與 scope（如 `app-*.scope`、`run-*.scope`）仍會擋下移除，避免在工作執行中拿掉掛載與登入環境。
@@ -556,8 +556,8 @@ GPU exporter 移除時會刪除自己建立的 `nas-gpu-exporter` 系統帳號�
 
 | 結束碼 | 意義 |
 |---|---|
-| 0 | 預覽結束（SSH 登入失敗只提示），或執行時全部完成。 |
-| 1 | 設定錯誤、`--apply` 時 SSH 登入或 sudo 預檢失敗、其他連線或執行錯誤，依訊息排除原因後重跑。 |
+| 0 | 預覽通過，或執行時全部完成。 |
+| 1 | 設定錯誤、SSH 登入失敗、`--apply` 時 sudo 預檢失敗、其他連線或執行錯誤，依訊息排除原因後重跑。 |
 | 2 | 能做的已做完，仍有未涵蓋或離線沒清到的項目。缺少 `add-node.sh`、沒有連線說明設定檔，或需要發佈卻缺少 `publish-guides.sh` 都會回傳 2。清單原本就沒有這台時，發佈不影響結束碼。 |
 | 3 | 其他登入者、工作階段、程序或容器擋下移除，或主機端以 root 複查時名稱不符、管理帳號不在本機或移除 LDAP sudo 規則可能影響管理帳號，尚未執行移除模組。 |
 
