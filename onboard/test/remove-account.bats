@@ -172,7 +172,7 @@ blocked() {
 }
 
 @test "remove-account:服務只用到名稱相近的路徑時可以刪" {
-    printf '[Service]\nExecStart=/data/home/installer/job /home/installer2/job /home/installer-old/job\n' > "$unit"
+    printf '[Service]\nExecStart=/data/home/installer/job /home/installer2/job /home/installer-old/job /home/installer+old/job /srv/cache-/home/installer/job\n' > "$unit"
     run r --user installer --ldap-user ldapuser
     [ "$status" -eq 0 ]
     ! id installer 2>/dev/null || false
@@ -188,7 +188,8 @@ blocked() {
     for setting in "User=$(id -u installer)" Group=installer "Group=$(id -g installer)" \
         'ExecStartPre=/bin/sh /home/installer/start' WorkingDirectory=/home/installer EnvironmentFile=-/home/installer/env \
         ExecStart=+/home/installer/job 'ExecStart=/bin/sh -c "cat </home/installer/in"' 'ExecStart=/bin/sh -c "cat x>/home/installer/out;"' \
-        'ExecStart=/usr/bin/tar -C/home/installer -cf /tmp/a.tar data' WorkingDirectory=/home/./installer WorkingDirectory=/home//installer/job; do
+        'ExecStart=/usr/bin/tar -C/home/installer -cf /tmp/a.tar data' WorkingDirectory=/home/./installer WorkingDirectory=/home//installer/job \
+        'ExecStart=/usr/bin/tar -xC/home/installer -f /tmp/a.tar'; do
         printf '[Service]\n%s\n' "$setting" > "$unit"
         blocked installer test-dgx.service
     done
@@ -197,18 +198,20 @@ blocked() {
 @test "remove-account:啟用中的範本服務以帳號名稱當實例時不刪，別的實例不影響" {
     wants=/etc/systemd/system/test-dgx.target.wants
     mkdir -p "$wants"
+    printf '[Service]\nUser=%%i\n' > /etc/systemd/system/test-dgx@.service
     ln -s /etc/systemd/system/test-dgx@.service "$wants/test-dgx@installer.service"
     blocked installer "$wants/test-dgx@installer.service"
     mv "$wants/test-dgx@installer.service" "$wants/test-dgx@installer2.service"
     run r --user installer --ldap-user ldapuser
-    rm -rf "$wants"
+    rm -rf "$wants" /etc/systemd/system/test-dgx@.service
     [ "$status" -eq 0 ]
 }
 
 @test "remove-account:上線流程自己的 onboard- 服務不算依賴" {
     printf '[Service]\nUser=installer\n' > /etc/systemd/system/onboard-test.service
+    ln -s onboard-test.service /etc/systemd/system/onboard-test@installer.service
     run r --user installer --ldap-user ldapuser
-    rm -f /etc/systemd/system/onboard-test.service
+    rm -f /etc/systemd/system/onboard-test.service /etc/systemd/system/onboard-test@installer.service
     [ "$status" -eq 0 ]
 }
 
