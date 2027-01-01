@@ -893,7 +893,7 @@ def main(argv):
                 sync(parse_table(TABLE.read_text()), parse_config(CONFIG.read_text()), args.kill, previous_state())
             else:
                 rows = parse_table(TABLE.read_text()) if TABLE.exists() else []
-                config = parse_config(CONFIG.read_text()) if rows or CONFIG.exists() else {"ON_REVOKE": "block"}
+                config = parse_config(CONFIG.read_text()) if CONFIG.exists() else {"ON_REVOKE": "block"}
                 remove_all(rows, config, args.kill)
         return 0
     except (*ERRORS, InstallInterrupted) as exc:
