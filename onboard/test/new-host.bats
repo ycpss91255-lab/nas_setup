@@ -962,6 +962,13 @@ interactive() { python3 /repo/onboard/test/new-host-tty.py "${base[@]}" "${one[@
     [ ! -s "$T/log/zabbix" ]
 }
 
+@test "new-host:從 reboot 續跑並跳過 cleanup 時仍傳安裝帳號且不要求刪除" {
+    run no_tty --login installer --skip cleanup --from reboot --reboot auto --admin-pw-file "$T/default.pw" --nas-user nasowner --nas-pw-file "$T/default.pw"
+    [ "$status" -eq 0 ]
+    line="$(grep '^onboard ' "$T/log/steps")"
+    [[ "$line" == *"--login installer"* && "$line" != *"--remove-account"* ]]
+}
+
 @test "new-host:只缺重開選項且沒有終端機時用 manual，略過範圍外的密碼" {
     run no_tty --from reboot --login installer --skip monitor --admin-pw-file "$T/default.pw"
     [ "$status" -eq 0 ]

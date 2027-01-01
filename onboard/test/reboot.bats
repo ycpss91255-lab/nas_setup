@@ -9,7 +9,18 @@ setup() {
     mkdir -p "$D"/{run,boot,etc/default/grub.d,sys/bus/pci/devices/01,proc/driver/nvidia}
     touch "$D/run/reboot-required" "$D/boot/vmlinuz-6.9.0-9-generic" "$D/boot/vmlinuz-6.10.0-10-generic"
     : > "$T/sessions"
-    stub loginctl 'cat "$T/sessions"'
+    stub loginctl 'case "$*" in
+        "list-sessions --no-legend --no-pager") cut -d" " -f1-3 "$T/sessions" ;;
+        "show-session $2 -p Name -p Class")
+            while read -r id uid name class; do
+                [ "$id" = "$2" ] || continue
+                [ "$class" != gone ] || exit 1
+                printf "Class=%s\nName=%s\n" "${class:-user}" "$name"
+                exit 0
+            done < "$T/sessions"
+            exit 1 ;;
+        *) exit 1 ;;
+    esac'
     stub dpkg-query 'exit 1'
     stub modinfo 'exit 1'
     stub systemd-run
@@ -18,7 +29,7 @@ setup() {
 }
 teardown() { common_teardown; }
 rb() { bash /repo/onboard/reboot.sh "$@"; }
-scheduled() { grep -qx 'systemd-run --on-active=5 systemctl reboot' "$T/log/calls"; }
+scheduled() { grep -qx 'systemd-run --on-active=5 --timer-property=AccuracySec=100ms systemctl reboot' "$T/log/calls"; }
 no_reboot() { [[ "$(calls)" != *systemd-run* && "$(calls)" != *"systemctl reboot"* ]]; }
 driver() {
     stub dpkg-query 'case "$*" in
@@ -75,8 +86,36 @@ gpu() {
     no_reboot
 }
 
+@test "reboot:auto 略過 gdm-greeter、manager 和已結束的 session" {
+    printf 'c1 60578 gdm-greeter greeter\n2 1001 alice manager\n3 1002 bob gone\n' > "$T/sessions"
+    run rb here --mode auto
+    [ "$status" -eq 5 ]
+    [ "$(calls | grep -c '^loginctl show-session ')" -eq 3 ]
+}
+
+@test "reboot:auto 只列出未獲允許的 user 和 user-early 帳號" {
+    printf '1 999 alice user\n2 1001 bob user-early\n3 1002 carol manager\n4 0 root user\n5 1003 installer user-early\n' > "$T/sessions"
+    run rb here --mode auto --allow-users installer
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(alice,bob)"* ]]
+    no_reboot
+}
+
+@test "reboot:list-sessions 失敗時停止" {
+    stub loginctl 'exit 1'
+    run rb here --mode auto
+    [ "$status" -eq 1 ]
+    no_reboot
+}
+
+@test "reboot:auto 用 100ms 精度排定 5 秒後重開" {
+    run rb here --mode auto
+    [ "$status" -eq 5 ]
+    scheduled
+}
+
 @test "reboot:auto 只剩允許的帳號、root 和系統帳號時排定重開並回 5" {
-    printf '1 0 root\n2 120 gdm\n3 999 daemon\n4 1000 installer\n5 1001 opsadmin\n' > "$T/sessions"
+    printf '1 0 root\n2 120 gdm greeter\n3 999 daemon manager\n4 1000 installer\n5 1001 opsadmin\n' > "$T/sessions"
     run rb here --mode auto --allow-users opsadmin,installer
     [ "$status" -eq 5 ]
     scheduled

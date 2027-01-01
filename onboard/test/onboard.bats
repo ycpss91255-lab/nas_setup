@@ -1681,6 +1681,12 @@ reboot_ssh() {
     stub ssh 'case "$*" in
         "-G "*) printf "hostname 192.0.2.21\nport 22\nhostkeyalias ip.lab.node-01\nuserknownhostsfile %s\n" "$T/kh"; exit 0 ;;
         *mktemp*) echo /tmp/onboard.rd; exit 0 ;;
+        *"systemctl is-system-running --wait"*)
+            case "${BOOT_STATE:-running}" in
+                degraded) echo degraded; exit 1 ;;
+                timeout) exit 124 ;;
+                *) echo running; exit 0 ;;
+            esac ;;
         *"/proc/sys/kernel/random/boot_id"*|*"onboard/onboard.sh here"*)
             for a; do
                 case "$a" in UserKnownHostsFile=*) cat "${a#*=}" >> "$T/pins" ;; esac
@@ -1704,6 +1710,89 @@ reboot_ssh() {
 reboot_remote() {
     timeout 12 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 \
         --hostkey-fp "$FP" --from reboot --until reboot --reboot auto "$@"
+}
+
+@test "onboard:boot_id 改變後等 running 或 degraded，最多等 120 秒" {
+    reboot_ssh
+    for state in running degraded; do
+        export BOOT_STATE="$state"
+        : > "$T/log/calls"
+        printf '5\n0\n' > "$T/results"
+        run reboot_remote
+        [ "$status" -eq 0 ]
+        [[ "$output" != *開機就緒逾時* ]]
+        events="$(calls | awk '/\/boot_id/{print "id"} /onboard\/onboard.sh here/{print "here"} /is-system-running/{print "wait"}')"
+        [ "$events" = $'id\nhere\nid\nid\nid\nwait\nhere' ]
+        calls | grep -q 'StrictHostKeyChecking=yes.*opsadmin@node-01 timeout 120 systemctl is-system-running --wait$'
+    done
+}
+
+@test "onboard:只用剩餘秒數等開機，逾時提醒一次仍重跑第二段" {
+    reboot_ssh
+    export BOOT_STATE=timeout
+    printf '5\n0\n' > "$T/results"
+    run reboot_remote --reboot-wait 45
+    [ "$status" -eq 0 ]
+    calls | grep -Eq 'opsadmin@node-01 timeout ([1-9]|[1-3][0-9]|4[0-5]) systemctl is-system-running --wait$'
+    [ "$(grep -c 開機就緒逾時 <<< "$output")" -eq 1 ]
+    calls | grep 'onboard/onboard.sh here' | grep -q -- '--rebooted'
+}
+
+@test "onboard:從 reboot 續跑到重開後都用目前 IP 和金鑰別名" {
+    reboot_ssh
+    printf '5\n0\n' > "$T/results"
+    run reboot_remote --one-session --connect-ip 192.0.2.160 --host-key-alias ip.lab.node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
+    ! calls | grep '^ssh ' | grep -vF 'HostName=192.0.2.160' || false
+    ! calls | grep '^ssh ' | grep -vF 'HostKeyAlias=ip.lab.node-01' || false
+    [[ "$(calls)" != *"--renew-to"* ]]
+}
+
+@test "onboard:從 gpu-exporter、cleanup 或 verify 續跑用目前 IP 和別名且不續租" {
+    stub ssh 'case "$*" in
+        *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;;
+        *mktemp*) echo /tmp/onboard.rd ;;
+        *) [ -t 0 ] || cat >/dev/null ;;
+    esac'
+    for step in gpu-exporter cleanup verify; do
+        : > "$T/log/calls"
+        run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --from "$step" --one-session --connect-ip 192.0.2.160 --host-key-alias ip.lab.node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
+        [ "$status" -eq 0 ]
+        calls | grep -q 'HostName=192.0.2.160.*HostKeyAlias=ip.lab.node-01.*opsadmin@node-01 true'
+        calls | grep -q "HostName=192.0.2.160.*HostKeyAlias=ip.lab.node-01.*onboard/onboard.sh here.*--from $step"
+        calls | grep -q 'HostName=192.0.2.160.*HostKeyAlias=ip.lab.node-01.*PubkeyAuthentication=no'
+        [[ "$(calls)" != *"--renew-to"* ]]
+    done
+}
+
+@test "onboard:從 reboot 跳過 cleanup 只允許安裝帳號留在線上，仍用管理帳號登入" {
+    reboot_ssh
+    echo 0 > "$T/results"
+    run reboot_remote --one-session --login installer --skip cleanup
+    [ "$status" -eq 0 ]
+    calls | grep -q 'opsadmin@node-01.*onboard/onboard.sh here.*--login installer'
+    [[ "$(calls)" != *installer@* && "$(calls)" != *--remove-account* ]]
+}
+
+@test "onboard:未指定指紋時只固定掃描命中的第二把已知金鑰" {
+    reboot_ssh
+    echo 0 > "$T/results"
+    printf 'ip.lab.node-01 %s\nip.lab.node-01 %s\n' "$(cat "$T/hk2.pub")" "$(cat "$T/hk.pub")" > "$T/kh"
+    run hk_remote --from reboot --until reboot --reboot auto
+    [ "$status" -eq 0 ]
+    calls | grep -q '^ssh-keyscan '
+    [ "$(cut -d' ' -f1-3 "$T/pins" | sort -u)" = "ip.lab.node-01 $(cut -d' ' -f1,2 "$T/hk.pub")" ]
+}
+
+@test "onboard:未指定指紋且掃描未命中任何已知金鑰時不登入" {
+    reboot_ssh
+    echo 0 > "$T/results"
+    printf 'ip.lab.node-01 %s\nip.lab.node-01 %s\n' "$(cat "$T/hk2.pub")" "$(cat "$T/key.pub")" > "$T/kh"
+    run hk_remote --from reboot --until reboot --reboot auto
+    [ "$status" -eq 1 ]
+    calls | grep -q '^ssh-keyscan '
+    ! calls | grep '^ssh ' | grep -v '^ssh -G ' || false
 }
 
 @test "onboard:斷線或 boot_id 沒變時繼續等，變更後用同一把主機金鑰重跑第二段" {
@@ -1751,6 +1840,7 @@ reboot_remote() {
 @test "onboard:第一段缺 docker 回 3 時不進入 reboot" {
     stub ssh 'case "$*" in
         *mktemp*) echo /tmp/onboard.rd ;;
+        *ActiveState*) echo inactive ;;
         *"onboard/onboard.sh here"*) exit 3 ;;
         *) [ -t 0 ] || cat >/dev/null ;;
     esac'
