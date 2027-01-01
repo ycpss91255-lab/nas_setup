@@ -497,6 +497,8 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 只有 `CLASS_<類別>_SERVER=yes` 的類別會執行並驗證 `servermode`，這些類別會跳過 [desktop/](../desktop/) 的桌面修正。將 `servermode` 加入 `CLASS_<類別>_SKIP` 時，驗證也會跳過這項檢查。
 
+要保留桌面的主機，所屬類別設 `CLASS_<類別>_SERVER=no`（範例的 `cluster`）。直接在主機執行 `here` 不會讀類別設定，執行前先確認該主機不需要桌面。
+
 `here` 移除桌面套件並改用 `multi-user.target` 開機，`check` 依相同規則檢查所有伺服器。
 
 - [`server-mode.csv`](server-mode.csv) 的 `remove-apt`、`remove-snap` 可用 `*` 比對已安裝套件。萬用字元與自動偵測都略過 `keep`，完整名稱的 `remove-apt` 優先於 `keep`。
