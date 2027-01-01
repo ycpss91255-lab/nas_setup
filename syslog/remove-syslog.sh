@@ -40,6 +40,7 @@ MARK="# managed by install-syslog.sh"
 ASSUME_YES=0
 ARG_HOSTS=()
 WORK=""
+unset pw _v
 T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_RDIR=()
 HOST_FILES=(); JOBS=10
 SO=()
@@ -226,6 +227,8 @@ remote_main() {
 
     local i rc check=precheck ok=() bad=() fine=() results=() names=() args=() failed=0
     echo
+    args=(bash "$0" --jobs "$JOBS")
+    [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
     if [ ${#T_HOST[@]} -gt 1 ]; then
         source "$BATCH"
         log "同時檢查 ${#T_HOST[@]} 台"
@@ -246,6 +249,7 @@ remote_main() {
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
         [ ${#bad[@]} -eq 0 ] && { log "都不需要移除"; exit 0; }
+        if [ "$check" = batch_result ]; then B_STATUS=0; batch_finish "${args[@]}" || true; fi
         die "沒有可以移除的機器,沒有修改任何東西"
     fi
 
@@ -271,11 +275,7 @@ EOF
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
-    if [ "$check" = batch_result ]; then
-        args=(bash "$0" --jobs "$JOBS")
-        [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
-        batch_finish "${args[@]}"; exit
-    fi
+    if [ "$check" = batch_result ]; then batch_finish "${args[@]}"; exit; fi
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 

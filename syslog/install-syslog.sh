@@ -61,6 +61,7 @@ NAS_ARG=""; NAS_HOST=""; PORT=""; TZONE=""
 ASSUME_YES=0
 ARG_HOSTS=()
 WORK=""
+unset pw _v
 T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_RDIR=()
 HOST_FILES=(); JOBS=10
 SO=()
@@ -466,6 +467,8 @@ remote_main() {
 
     local i check=precheck ok=() bad=() results=() names=() args=() failed=0
     echo
+    args=(bash "$0" --nas "$NAS_HOST" --port "$PORT" --timezone "$TZONE" --jobs "$JOBS")
+    [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
     if [ ${#T_HOST[@]} -gt 1 ]; then
         source "$BATCH"
         log "同時檢查 ${#T_HOST[@]} 台"
@@ -478,6 +481,7 @@ remote_main() {
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    if [ ${#ok[@]} -eq 0 ] && [ "$check" = batch_result ]; then B_STATUS=0; batch_finish "${args[@]}" || true; fi
     [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
@@ -506,11 +510,7 @@ EOF
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "NAS 上的紀錄:Syslog 伺服器 → Syslog 檢視器,或共用資料夾裡的 messages 檔"
-    if [ "$check" = batch_result ]; then
-        args=(bash "$0" --nas "$NAS_HOST" --port "$PORT" --timezone "$TZONE" --jobs "$JOBS")
-        [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
-        batch_finish "${args[@]}"; exit
-    fi
+    if [ "$check" = batch_result ]; then batch_finish "${args[@]}"; exit; fi
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
