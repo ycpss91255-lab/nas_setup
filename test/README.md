@@ -13,7 +13,7 @@ UBUNTU=22.04 test/run.sh            # 換 Ubuntu 版本
 - 測試檔放在各功能的資料夾：`<功能>/test/<腳本名稱>.bats`。
 - `onboard/`、`jump/`、`gateway/` 的測試各自使用獨立映像，請分別執行 `onboard/test/run.sh`、`jump/test/run.sh`、`gateway/test/run.sh`。`test/run.sh` 預設會略過這三個目錄。
 - 預設用 Ubuntu 26.04,和多數主機相同。26.04 的映像檔和主機一樣用 sudo-rs。
-- CI 在 PR 只跑 26.04,合併前跑 26.04、24.04、22.04。`jump/`、`gateway/` 不支援 22.04,合併前跑 26.04、24.04。
+- CI 在 PR 只跑 26.04,合併前跑 26.04、24.04、22.04。`jump/` 不支援 22.04、`gateway/` 只裝在跳板機，所以這兩個合併前跑 26.04、24.04。`tools/` 只跑 26.04。
 - 容器沒有網路，repo 以唯讀掛載；`ssh`、`systemctl`、`ldapsearch` 這類指令在測試裡用假指令代替。
 - 修 bug 時先寫會失敗的測試，再改腳本。
 
