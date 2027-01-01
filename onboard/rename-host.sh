@@ -209,6 +209,7 @@ def nodes(text, address, expected):
         if found or (expected and name != expected) or addr not in (name, name + "." + c["DOMAIN"], address):
             raise ValueError("nodes.yml 主機重複或 target 與 labels.host 不符")
         found = True
+        exporter = address if addr == address else new + addr[len(name):]
         label = re.search(r"""\baccess:\s*['"]?([A-Za-z0-9_.-]+)""", item)
         if name == old:
             edits.append(offset + host.start(1))
@@ -218,11 +219,13 @@ def nodes(text, address, expected):
         raise ValueError("nodes.yml 缺少改名主機")
     for start in sorted(edits, reverse=True):
         text = text[:start] + new + text[start + len(old):]
-    return text, peers, label[1] if label else None
+    return text, peers, label[1] if label else None, exporter
 
 
-def zabbix(expected_hostid=None, peers=()):
+def zabbix(expected_hostid=None, peers=(), exporter_host=None, expected_exporter=None):
     option = "--check" if expected_hostid is None else f"--expected-hostid {expected_hostid}"
+    if exporter_host:
+        option += " --exporter-host " + shlex.quote(exporter_host)
     if peers:
         option += " --require-host " + shlex.join(sorted(peers))
     path = shlex.quote(c["ZBX_DIR"].rstrip("/") + "/.rename.XXXXXX")
@@ -239,6 +242,8 @@ net=$({docker} inspect -f '{{{{.HostConfig.NetworkMode}}}}' zabbix-setup)
     found = re.search(r"^host=(\S+) hostid=(\d+)$", out, re.M)
     if not found or found[1] not in (old, new):
         raise ValueError("Zabbix 查不到 hostid")
+    if expected_exporter and "{$NODE_EXPORTER_HOST}=" + expected_exporter not in out.splitlines():
+        raise ValueError("Zabbix {$NODE_EXPORTER_HOST} 應為 " + expected_exporter)
     return found[1], found[2]
 
 
@@ -754,7 +759,7 @@ def check_access(address):
     matches = []
     if not any(records_in(text)) or access(text, False, matches) != text:
         return True
-    _, _, label = nodes(read_nas(c["NODES_FILE"]), address, new)
+    _, _, label, _ = nodes(read_nas(c["NODES_FILE"]), address, new)
     _, fields = access_fields(text, matches, label)
     if state and "access" in state:
         return matches != state["access"] or fields != state.get("access_fields", fields)
@@ -817,7 +822,7 @@ def check():
 def apply():
     if Path(c["ADD_HOST"]).read_bytes() != (here.parent / "network/add-host.sh").read_bytes():
         raise ValueError("ADD_HOST 與同一 repo 的 network/add-host.sh 版本不同")
-    print(f"{old} -> {new} 依序更新 DHCP、NAS DNS、SSH、主機清單、主機、監控、known_hosts 和文件")
+    print(f"{old} -> {new} 依序更新 Zabbix 監控位址、DHCP、NAS DNS、SSH、主機清單、主機、監控、known_hosts 和文件")
     host, hostid = zabbix()
     if state and state["hostid"] and hostid != state["hostid"]:
         raise ValueError("Zabbix hostid 與狀態檔不符")
@@ -847,7 +852,7 @@ def apply():
     trusted = verify_keys(connection, address)
     module(connection, "mdns.sh", "check --name " + new)
     data = read_nas(c["NODES_FILE"])
-    changed, peers, label = nodes(data, address, old if host == old else None)
+    changed, peers, label, exporter = nodes(data, address, old if host == old else None)
     original = read_nas(c["ACCESS_FILE"])
     matches = []
     updated = access(original, host == old or access(original, False) != original, matches, peers)
@@ -865,7 +870,10 @@ def apply():
             if tty.readline().strip().lower() != "y":
                 raise ValueError("已取消")
     cmd = ["bash", c["ADD_HOST"], "rename", old, new, "--config", c["ADD_HOST_CONF"], "--yes"]
+    pin_exporter = hostid and host == old
     if args.dry_run:
+        if pin_exporter:
+            print("先把 {$NODE_EXPORTER_HOST} 改成 " + address)
         with tempfile.TemporaryDirectory() as tmp:
             if superseded:
                 conf = Path(tmp) / "add-host.conf"
@@ -916,6 +924,10 @@ def apply():
             print("清除舊的完成紀錄", state_path)
         rename_state.save(state_path, initial, create=state is None and not superseded)
     try:
+        if pin_exporter:
+            wait_setup()
+            if zabbix(hostid, exporter_host=address) != (host, hostid):
+                raise ValueError("Zabbix 主機已變動")
         subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker),
                                              RENAME_HOSTID=hostid), check=True)
         connection = change_machine(address)
@@ -941,10 +953,11 @@ def apply():
                 raise ValueError("setup 前 access 已變動")
             verify_mounts()
             start_setup()
+        if zabbix(expected_exporter=exporter) != (new, hostid):
+            raise ValueError("Zabbix 最終 hostid 不符")
+        if "zabbix-setup" in progress["pending"]:
             progress["pending"].remove("zabbix-setup")
             rename_state.save(state_path, progress)
-        if zabbix() != (new, hostid):
-            raise ValueError("Zabbix 最終 hostid 不符")
         if progress["pending"]:
             raise ValueError("改名進度尚未完成")
         known_files(connection, address, trusted)

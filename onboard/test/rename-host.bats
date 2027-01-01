@@ -207,7 +207,9 @@ fi
 [ "$conf" = "$T/add.conf" ] || exit 2
 grep -qx node-1 "$N/dhcp" || exit 0
 [ ! -f "$T/stop-network" ] || exit 1
+echo "dns-exporter $(cat "$N/exporter")" >> "$T/events"
 echo network >> "$T/events"
+[ ! -f "$T/busy-after-network" ] || touch "$T/busy"
 mkdir -p "$BACKUP" || exit 1
 cp "$N/nm.conf" "$BACKUP/nas-nm.conf" || exit 1
 echo "$BACKUP" > "$ADD_HOST_BACKUP_RECORD" || exit 1
@@ -236,6 +238,10 @@ JSON
                     echo "$mounts"
                 fi ;;
             *State.Running*)
+                if [ -f "$T/inspect-fail" ]; then
+                    echo inspect-fail >> "$T/events"
+                    exit 1
+                fi
                 state=false
                 if [ -f "$T/busy" ]; then
                     state=true
@@ -271,6 +277,11 @@ JSON
                 cp "$HOME/.ssh/known_hosts.old" "$T/old-final-check"
             fi
             echo check >> "$T/events"
+        elif [[ " $* " == *" --exporter-host "* ]]; then
+            [[ " $* " == *" --expected-hostid ${FAKE_ID:-731} "* ]] || exit 2
+            while [ "$1" != --exporter-host ]; do shift || exit 2; done
+            echo exporter >> "$T/events"
+            echo "$2" > "$N/exporter"
         elif grep -qx node-1 "$N/zabbix"; then
             echo update >> "$T/events"
             echo node-2 > "$N/zabbix"
@@ -282,7 +293,9 @@ JSON
         [ ! -f "$T/interrupt" ] || exit 1
         echo start >> "$T/events"
         grep -q node-2 "$N/nodes.yml" && { grep -q node-2 "$N/access" || [ -f "$T/no-rule" ]; } || exit 1
-        echo node-2.lab.example > "$N/exporter"
+        if [ ! -f "$T/stale-exporter" ]; then
+            grep -Eo "[a-zA-Z0-9.-]+:[0-9]+" "$N/nodes.yml" | head -n 1 | cut -d: -f1 > "$N/exporter"
+        fi
         [ ! -f "$T/created" ] || echo "host created: ${CREATED_HOST:-node-2}"
         echo "setup done: 1" ;;
     *) exit 2 ;;
@@ -329,8 +342,71 @@ snapshot() {
 no_changes() {
     [ "$(snapshot)" = "$before" ]
     [ ! -e "$BACKUP" ]
-    if grep -Ex 'network|tty|hostname|mdns|update|start|mv' "$T/events"; then false; fi
+    if grep -Ex 'exporter|network|tty|hostname|mdns|update|start|mv' "$T/events"; then false; fi
     if calls | grep -E '^(sudo |git .* (commit|push) )'; then false; fi
+}
+
+@test "改名：等到 zabbix-setup 停止才首次寫入保留 IP" {
+    touch "$T/busy"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [[ "$(sed '/^exporter$/q' "$T/events" | tr '\n' ' ')" == *"true "*"sleep "*"false "*"exporter " ]]
+}
+
+@test "改名：等待 zabbix-setup 逾時就停止且不寫入保留 IP" {
+    touch "$T/busy" "$T/stuck"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *逾時* ]]
+    if grep -Ex 'exporter|network' "$T/events"; then false; fi
+}
+
+@test "改名：查詢 zabbix-setup 執行狀態失敗就停止且不寫入保留 IP" {
+    touch "$T/inspect-fail"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -Fxq inspect-fail "$T/events"
+    if grep -Ex 'exporter|network' "$T/events"; then false; fi
+}
+
+@test "改名：首次修改 DNS 時 NODE_EXPORTER_HOST 已是保留 IP，完成後是新 FQDN" {
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -m1 "^dns-exporter " "$T/events")" = "dns-exporter 192.0.2.21" ]
+    grep -Fxq node-2.lab.example "$N/exporter"
+}
+
+@test "改名：修改 DNS 前中斷，NODE_EXPORTER_HOST 已是 IP 仍可續跑" {
+    touch "$T/stop-network"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -Fxq 192.0.2.21 "$N/exporter"
+    rm "$T/stop-network"
+    run apply_name
+    [ "$status" -eq 0 ]
+    grep -Fxq node-2.lab.example "$N/exporter"
+    assert_done
+}
+
+@test "改名：setup 成功但 NODE_EXPORTER_HOST 仍是 IP 時拒絕完成，續跑補做 setup" {
+    touch "$T/stale-exporter"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -Fxq 192.0.2.21 "$N/exporter"
+    rm "$T/stale-exporter"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx start "$T/events")" -eq 2 ]
+    grep -Fxq node-2.lab.example "$N/exporter"
+    assert_done
+}
+
+@test "改名：--dry-run 列出 NODE_EXPORTER_HOST 的保留 IP 且不修改 Zabbix" {
+    before="$(snapshot)"
+    run apply_name --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'先把 {$NODE_EXPORTER_HOST} 改成 192.0.2.21'* ]]
+    no_changes
 }
 
 @test "改名:先查 hostid，再改網路、主機、Zabbix、known_hosts 和 repo，只用一次 ssh -t 與 sudo" {
@@ -518,6 +594,13 @@ no_changes() {
     run apply_name
     [ "$status" -eq 0 ]
     [[ "$(tr '\n' ' ' < "$T/events")" == *"true "*"sleep "*"false "*"update "*"start "* ]]
+}
+
+@test "改名:網路改名後 setup 又開始執行時，再等它停止才更新 Zabbix 主機" {
+    touch "$T/busy-after-network"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [[ "$(sed '1,/^network$/d' "$T/events" | tr '\n' ' ')" == *"true "*"sleep "*"false "*"update "*"start "* ]]
 }
 
 assert_readonly_nas() {
@@ -1373,6 +1456,15 @@ interrupt_hostname() {
     apply_name
     awk '$1 == "127.0.1.1" {$1=$1; print}' "$R/etc/hosts" |
         grep -Fxq '127.0.1.1 node-2 node-2.lab.example service-alias node-10'
+}
+
+@test "改名：DNS 改完後中斷、巨集又被寫回舊名時，重跑先改回保留 IP 再更新 Zabbix 主機" {
+    interrupt_hostname
+    echo node-1.lab.example > "$N/exporter"
+    : > "$T/events"
+    apply_name
+    [[ "$(sed '/^update$/q' "$T/events" | tr '\n' ' ')" == *"exporter "*"update " ]]
+    grep -Fxq node-2.lab.example "$N/exporter"
 }
 
 @test "B9-5 新名不再符合 SSH 萬用字元時在呼叫網路修改前停止且不修改" {

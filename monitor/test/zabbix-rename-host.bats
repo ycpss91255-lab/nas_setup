@@ -74,3 +74,18 @@ PY
         check_calls readonly
     done
 }
+
+@test "Zabbix：--exporter-host 只更新指定巨集，已是 IP 時不寫入" {
+    for value in node-1.lab.example 192.0.2.21; do
+        export FAKE_EXPORTER_HOST="$value"
+        rename_zbx '{"node-1":"731"}' --expected-hostid 731 --exporter-host 192.0.2.21
+        [ "$status" -eq 0 ]
+        python3 - "$D/out.json" "$value" <<'PY'
+import json, sys
+calls = json.load(open(sys.argv[1]))["calls"]
+writes = [c for c in calls if c["method"] not in ("host.get", "user.login", "user.logout")]
+expected = [{"method": "usermacro.update", "params": {"hostmacroid": "82", "value": "192.0.2.21"}}]
+assert writes == ([] if sys.argv[2] == "192.0.2.21" else expected), writes
+PY
+    done
+}

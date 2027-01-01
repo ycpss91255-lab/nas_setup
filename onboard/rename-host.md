@@ -64,9 +64,9 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 ## 修改範圍
 
 1. 先記錄 Zabbix hostid，核對 DHCP 保留、主機名稱與 mDNS 衝突。修改前向 NAS DNS 查詢新 FQDN 和新別名，任一 A 記錄指向其他 IP 就停止。以 mdns.sh check --name 探測新名，只允許無回應或本機 IP 回應。探測失敗就停止，探測本身不安裝套件或啟停服務。預算 access 第三欄正規式完整吻合的行號集合，改名前後須一致。nodes.yml 必須只有一筆目標，target 須對應主機名稱或保留 IP，其他主機命中的 access 規則也不能改變。若有指定 `labels.access`，須對應唯一的非 super 規則。續跑與 check 會比對標籤值和該規則的所有欄位，即使正規式未命中也一樣。正式執行與預演都會先確認其他主機已存在於 Zabbix，並核對 setup 容器的 nodes.yml、access 掛載來源路徑與 NODES_FILE、ACCESS_FILE 一致。
-2. 委由 [add-host rename](../network/add-host.md#改名) 更新 NAS DHCP、DNS、管理端 SSH 和主機清單，沿用原 MAC、IP。新 FQDN 和別名寫在 NAS 的同一行，例如 `192.0.2.21 node-2.lab.example ip.lab.node-2`。
+2. Zabbix 主機仍是舊名且有 hostid 時，先等 zabbix-setup 停止，避免它把巨集改回舊名。等待超過 `ZBX_WAIT` 秒或查詢狀態失敗時就停止，不寫入保留 IP，也不修改網路設定。確認停止後才把該主機的 `{$NODE_EXPORTER_HOST}` 改成 DHCP 保留 IP，避免舊名失去解析後誤報 Host down。續跑時若已是該 IP 就略過寫入，預演只列出這一步。再委由 [add-host rename](../network/add-host.md#改名) 更新 NAS DHCP、DNS、管理端 SSH 和主機清單，沿用原 MAC、IP。新 FQDN 和別名寫在 NAS 的同一行，例如 `192.0.2.21 node-2.lab.example ip.lab.node-2`。
 3. 複製 hostname.sh、mdns.sh 和包裝程式到目標機暫存目錄。更新 hostname、/etc/hosts、mDNS、k3s 設定中的 `ci-cluster/host` 和 SSH 公鑰註解。目標機沒裝 mDNS（avahi-daemon）時不安裝，只做前面的名稱衝突探測。執行 hostname.sh 前先將 127.0.1.1 的名稱存進狀態檔。若改名後中斷，重跑時即使 hostname 已是新名也會補回別名。包裝程式會合併 127.0.1.1 各列的別名，更新舊短名與對應 FQDN，保留其他別名。rsyslog 有執行才重啟，讓新訊息使用新名。最後掃描 /etc 的完整舊名。
-4. 先等 zabbix-setup 停止，超過 ZBX_WAIT 秒或 nodes.yml、access 任一檔案無法寫入就停止。用現有 setup 容器的映像、網路及唯讀 secrets 執行一次性程式。先用 host.get 核對 nodes.yml 的其他主機，缺少任一主機就列出名稱並停止。以相同 hostid 更新 host 和 name，保留歷史。原地覆寫 nodes.yml 的 target 與 host 標籤、access 的主機正規式，讓單檔掛載繼續使用同一 inode。啟動 setup 前再次確認兩份檔案的掛載來源與內容，再檢查結束碼、完成訊息、錯誤和意外新增主機的紀錄。任何 `host created:` 都算失敗，即使是其他主機。最後核對 hostid。
+4. 先等 zabbix-setup 停止，超過 ZBX_WAIT 秒或 nodes.yml、access 任一檔案無法寫入就停止。用現有 setup 容器的映像、網路及唯讀 secrets 執行一次性程式。先用 host.get 核對 nodes.yml 的其他主機，缺少任一主機就列出名稱並停止。以相同 hostid 更新 host 和 name，保留歷史。原地覆寫 nodes.yml 的 target 與 host 標籤、access 的主機正規式，讓單檔掛載繼續使用同一 inode。啟動 setup 前再次確認兩份檔案的掛載來源與內容，再檢查結束碼、完成訊息、錯誤和意外新增主機的紀錄。任何 `host created:` 都算失敗，即使是其他主機。zabbix-setup 依 nodes.yml 的 target 將 `{$NODE_EXPORTER_HOST}` 設為新 FQDN（原本用短名或固定 IP 的設定則沿用該形式）。核對 hostid 和巨集值都正確後才將 setup 標為完成。
 5. Zabbix 驗證成功後才更新 known_hosts 和 known_hosts.old 的主機欄，涵蓋短名、完整網域名稱、NAS DNS 別名與 SSH 前綴名稱。也會改寫與檢查未雜湊的 `[名稱]:port`，保留埠號、金鑰與註解。各名稱、埠號和檔案分開核對，歷史金鑰不能用來信任現行連線。金鑰基準只取會移轉的舊名明文列。雜湊列原樣保留，舊名只有雜湊列也能完成改名。改寫後與有狀態檔的 check 都要求新名能查到全部基準金鑰，缺少任何一把都會停下。新名多出的列（含雜湊列）若帶有任何標記，例如 `@revoked` 或 `@cert-authority`，就會停下。
 
    只有新名多出未標記的金鑰時，才會將該檔案、名稱與埠號的基準金鑰寫入暫存的 known_hosts，以固定別名 `rename-host-baseline` 另開非互動 SSH 連線到 DHCP 保留 IP。探測沿用目標機帳號，只信任暫存檔中的基準金鑰。驗證成功後，才會透過這條連線讀取 `/etc/ssh/ssh_host_*_key.pub`，不需 sudo。每把額外金鑰的類型與公鑰都必須相符，註解不列入比對。沒有基準金鑰、探測失敗或任一把不符都會停下。
@@ -95,7 +95,7 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 
 改名後又改回舊名，再改成同一個新名時（例如 node-1 改 node-2、node-2 改回 node-1、再改 node-2），只要改回的完成紀錄比較新，且兩份紀錄和目前 DHCP、Zabbix 的 hostid、MAC 都相同，就會在預檢與確認通過後，用新的進度取代舊的完成紀錄並重新改名。預檢失敗或取消時保留舊紀錄；預演不動紀錄。
 
-要放棄改名，先停止流程，核對各系統並還原已套用的修改。再將下方的 `BACKUP_DIR` 設成設定檔裡的實際目錄，僅刪除這一組名稱的狀態檔。刪檔本身不會回復任何設定，也會失去續跑與完成驗證所需的身分資料。
+要放棄改名，先停止流程，核對各系統並還原已套用的修改。Zabbix 的 `{$NODE_EXPORTER_HOST}` 這時可能是保留 IP，還原後再執行一次 zabbix-setup 就會改回舊名。再將下方的 `BACKUP_DIR` 設成設定檔裡的實際目錄，僅刪除這一組名稱的狀態檔。刪檔本身不會回復任何設定，也會失去續跑與完成驗證所需的身分資料。
 
 ```bash
 rm -- "${BACKUP_DIR:?}/rename-host/node-1-node-2.state"
