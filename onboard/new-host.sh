@@ -23,6 +23,7 @@ usage() {
   bash onboard/new-host.sh --class CLASS [選項] <名稱> <MAC> [<名稱> <MAC> ...]
 
 選項:
+  --jobs N                 多台時同時執行的主機數上限，1 到 50，預設 10
   --class CLASS            機器類別(onboard.conf 的 CLASS_<類別>_*),一次執行的主機都用同一個類別
                            auto 依 NVIDIA 顯示卡選 AUTO_CLASS_NVIDIA 或 AUTO_CLASS_OTHER，限一台，
                            要給 --login，確認開始前會登入偵測，不能搭配 --dry-run
@@ -78,15 +79,18 @@ REPO="$(dirname "$(dirname "$SELF")")"
 ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
 CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; NAS_USER=""; LOGIN_PW=""; ADMIN_PW=""; SESSION_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
-DRY=0; YES=0; WAIT=180; REBOOT_MODE=""; REBOOT_WAIT=600
+JOBS=10; DRY=0; YES=0; WAIT=180; REBOOT_MODE=""; REBOOT_WAIT=600
 NAMES=(); MACS=(); KEEP=()
-declare -A CUR=() RIP=() A=() HFP=()
+declare -A MAC=() CUR=() RIP=() A=() HFP=()
 HFP_ONE=""
 
 pos=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help)         usage 0 ;;
+        --jobs)            JOBS="${2:-}"
+                           [[ $JOBS =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
+                           KEEP+=("$1" "$2"); shift 2 ;;
         --class)           CLASS="${2:?--class 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --login)           LOGIN="${2:?--login 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --from)            FROM="${2:?--from 要給值}"; shift 2 ;;
@@ -126,7 +130,7 @@ for ((i=0; i<${#pos[@]}; i+=2)); do
     [[ "$n" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "名稱不合規則(小寫英數字與 -):$n"
     [[ "$m" =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || die "MAC 格式不對(例如 02:00:00:00:00:01):${pos[i+1]}"
     for x in "${NAMES[@]}"; do [ "$x" != "$n" ] || die "名稱重複:$n"; done
-    NAMES+=("$n"); MACS+=("$m")
+    NAMES+=("$n"); MACS+=("$m"); MAC[$n]="$m"
 done
 if [ "$CLASS" = auto ]; then
     [ "$DRY" = 0 ] || die "--dry-run 不登入主機，請直接指定類別"
@@ -245,8 +249,43 @@ ask_key() {
 
 field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
 
+match_key() {
+    local n="$1" ip="$2" kh known="" scan h key fp
+    matched=""
+    kh="$(ssh -G "$n" 2>/dev/null | awk '$1=="userknownhostsfile"{print $2; exit}' || true)"
+    [[ "$kh" != \~/* ]] || kh="$HOME/${kh#\~/}"
+    if [ -f "$kh" ]; then
+        known="$(ssh-keygen -F "$(key_alias "$n")" -f "$kh" 2>/dev/null | grep -v '^#' || true)"
+    fi
+    if [ -z "${HFP[$n]:-}" ] && [ -z "$known" ]; then
+        [ "$CLASS" = auto ] || die "$n 沒有可比對的主機金鑰"
+        { exec 4<>/dev/tty; } 2>/dev/null || die "--class auto 需要 --hostkey-fp $n"
+        ask_key 0
+        exec 4>&-
+    fi
+    scan="$(ssh-keyscan -T 10 "$ip" 2>/dev/null)" || scan=""
+    if [ -z "$scan" ]; then
+        [ "$CLASS" != auto ] || die "掃不到 $n 的主機金鑰"
+        warn "掃不到 $n 的主機金鑰"
+        return 69
+    fi
+    while read -r h t key; do
+        [ -n "$key" ] && [[ "$h" != \#* ]] || continue
+        fp="$(ssh-keygen -lf - <<< "$t $key" 2>/dev/null | awk '{print $2}')" || continue
+        [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || continue
+        [ -z "${HFP[$n]:-}" ] || [ "${HFP[$n]}" = "$fp" ] || continue
+        if [ -n "$known" ]; then
+            awk -v t="$t" -v k="$key" '$2==t && $3==k{ok=1} END{exit !ok}' <<< "$known" || continue
+        fi
+        matched="$key"
+        HFP[$n]="$fp"
+        break
+    done <<< "$scan"
+    [ -n "$matched" ] || die "$n 的主機金鑰指紋不符，沒有登入"
+}
+
 detect_class() {
-    local n="${NAMES[0]}" mac="${MACS[0]}" ip kh known="" scan h t key fp result k matched=""
+    local n="${NAMES[0]}" mac="${MACS[0]}" ip result k t matched
     local -A classes=()
     for k in AUTO_CLASS_NVIDIA AUTO_CLASS_OTHER; do
         classes[$k]="$(awk -F= -v k="$k" '$1==k{v=$2} END{print v}' "$CONFIG")"
@@ -264,30 +303,7 @@ detect_class() {
     [ -n "$ip" ] || ip="$(reserved_ip "$n")"
     [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "找不到 $n 的 IP，請用 --current-ip 指定"
     at_ip "$ip" "$mac" || die "$ip 上看不到 $n 的 MAC $mac，沒有登入"
-    kh="$(ssh -G "$n" 2>/dev/null | awk '$1=="userknownhostsfile"{print $2; exit}' || true)"
-    [[ "$kh" != \~/* ]] || kh="$HOME/${kh#\~/}"
-    if [ -f "$kh" ]; then
-        known="$(ssh-keygen -F "$(key_alias "$n")" -f "$kh" 2>/dev/null | grep -v '^#' || true)"
-    fi
-    if [ -z "${HFP[$n]:-}" ] && [ -z "$known" ]; then
-        { exec 4<>/dev/tty; } 2>/dev/null || die "--class auto 需要 --hostkey-fp $n"
-        ask_key 0
-        exec 4>&-
-    fi
-    scan="$(ssh-keyscan -T 10 "$ip" 2>/dev/null)" || die "掃不到 $n 的主機金鑰"
-    while read -r h t key; do
-        [ -n "$key" ] && [[ "$h" != \#* ]] || continue
-        fp="$(ssh-keygen -lf - <<< "$t $key" 2>/dev/null | awk '{print $2}')" || continue
-        [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || continue
-        [ -z "${HFP[$n]:-}" ] || [ "${HFP[$n]}" = "$fp" ] || continue
-        if [ -n "$known" ]; then
-            awk -v t="$t" -v k="$key" '$2==t && $3==k{ok=1} END{exit !ok}' <<< "$known" || continue
-        fi
-        matched="$key"
-        HFP[$n]="$fp"
-        break
-    done <<< "$scan"
-    [ -n "$matched" ] || die "$n 的主機金鑰指紋不符，沒有登入"
+    match_key "$n" "$ip"
     result="$(probe_display "$ip" "$t" "$matched")" || die "無法登入 $n 或讀取 PCI 裝置"
     case "$result" in
         nvidia) CLASS="${classes[AUTO_CLASS_NVIDIA]}"; log "偵測到 NVIDIA 顯示卡，類別用 $CLASS" ;;
@@ -296,25 +312,30 @@ detect_class() {
     esac
 }
 
-probe_display() (
-    local dir
+probe_ssh() (
+    local dir user="$4" opts=() identity
     dir="$(mktemp -d)" || exit 1
     trap 'rm -rf -- "$dir"' EXIT
-    printf '%s %s %s\n' "$@" > "$dir/known_hosts" || exit 1
-    local auth=() identity
-    if [ "$LOGIN" = "$(field admin)" ]; then
-        auth=(-o BatchMode=yes -o PreferredAuthentications=publickey -o IdentitiesOnly=no)
-        identity="$(field identity)"
-        [ -z "$identity" ] || auth+=(-i "$identity")
-    else
+    printf '%s %s %s\n' "$1" "$2" "$3" > "$dir/known_hosts" || exit 1
+    if [ "$user" = "$LOGIN" ] && [ "$LOGIN" != "$(field admin)" ]; then
         printf '%s\n' '#!/bin/sh' 'exec head -n1 "$ONBOARD_SSH_PW"' > "$dir/askpass" || exit 1
         chmod 700 "$dir/askpass" || exit 1
         export SSH_ASKPASS="$dir/askpass" SSH_ASKPASS_REQUIRE=force ONBOARD_SSH_PW="$LOGIN_PW"
-        auth=(-o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password -o PasswordAuthentication=yes)
+        opts=(-o PreferredAuthentications=password -o PasswordAuthentication=yes)
+    else
+        opts=(-o BatchMode=yes -o PreferredAuthentications=publickey)
+        identity="$(field identity)"
+        if [ "$user" = "$LOGIN" ]; then opts+=(-o IdentitiesOnly=no)
+        elif [ -n "$identity" ]; then opts+=(-o IdentitiesOnly=yes); fi
+        [ -z "$identity" ] || opts+=(-i "$identity")
     fi
-    ssh -F /dev/null "${auth[@]}" \
+    LC_ALL=C ssh -F /dev/null -o NumberOfPasswordPrompts=1 "${opts[@]}" \
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-        -o ConnectTimeout=10 "$LOGIN@$1" '
+        -o ConnectTimeout=10 -- "$user@$1" "$5"
+)
+
+probe_display() {
+    probe_ssh "$@" "$LOGIN" '
             set -e
             [ -r /sys/bus/pci/devices ] && [ -x /sys/bus/pci/devices ] || exit 1
             for d in /sys/bus/pci/devices/*; do
@@ -329,7 +350,7 @@ probe_display() (
                 esac
             done
             echo other' </dev/null
-)
+}
 
 [ "$CLASS" != auto ] || detect_class
 
@@ -390,7 +411,12 @@ resume() {
     done
     echo "  bash onboard/new-host.sh $(printf '%q ' "${a[@]}")--from ${step}$([ "$YES" = 0 ] || echo ' --yes')" >&2
 }
-stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1" "${@:4}"; exit "${3:-1}"; }
+stop_at() {
+    echo "錯誤:$2" >&2
+    echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2
+    resume "$1"
+    exit 1
+}
 
 EXPORTS=""
 exported() {
@@ -474,9 +500,13 @@ use_login() {
     [ -n "$LOGIN" ] && [ -n "$s1" ] && [ "$(idx "$s1")" -le "$(idx "$last")" ]
 }
 
+MULTI=0
+[ "${#NAMES[@]}" -eq 1 ] || MULTI=1
+DO_REBOOT=0
+if in_range reboot && ! skipped reboot; then DO_REBOOT=1; fi
 ADMIN_PW_NAS=""
 if [ -z "$ADMIN_PW" ] && in_range admin && ! skipped admin && { [ -n "$LOGIN_PW" ] || use_login; }; then
-    ADMIN_PW_NAS="$(field admin-pw-nas)"
+    if [[ $MULTI == 0 || $DO_REBOOT == 0 || $SESSION_USER ]]; then ADMIN_PW_NAS="$(field admin-pw-nas)"; fi
 fi
 
 prepare_inputs() {
@@ -564,23 +594,145 @@ if [ "$YES" = 0 ]; then
     [[ "${ans:-}" =~ ^[Yy]$ ]] || die "已取消,沒有修改"
 fi
 
-if in_range add-host; then
+source "$ROOT/multi-host/multi-host.sh"
+: "${MH_NAME:=new-host}"
+declare -A STATUS=() RETRY=()
+active=("${NAMES[@]}")
+interrupted=0
+
+current_ip() {
+    local n="$1" m="${MAC[$1]}" ip="$2" cur
+    if at_ip "$ip" "$m"; then echo "$ip"; return; fi
+    cur="${CUR[$n]:-$(lease_ip "$m")}"
+    [ -n "$cur" ] || { echo "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"; return 69; }
+    at_ip "$cur" "$m" || { echo "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"; return 69; }
+    echo "$cur"
+}
+
+check_login() {
+    local n="$1" ip t matched user pw cmd=true msg rc=0
+    ip="$(current_ip "$n" "$(reserved_ip "$n")")" || { warn "$ip"; return 69; }
+    match_key "$n" "$ip" || return $?
+    if use_login; then
+        user="$LOGIN"; pw="$LOGIN_PW"
+    elif [ -n "$SESSION_USER" ]; then
+        user="$SESSION_USER"; pw="$SESSION_PW"
+    else
+        user="$ADMIN"; pw="$ADMIN_PW"
+        if [ "$LOGIN" = "$ADMIN" ] && [ -n "$LOGIN_PW" ]; then pw="$LOGIN_PW"; fi
+    fi
+    [ -z "$pw" ] || cmd="sudo -S -p '' -v"
+    msg="$(probe_ssh "$ip" "$t" "$matched" "$user" "$cmd" 2>&1 < <(
+        if [ -n "$pw" ]; then awk 'NR==1{print; exit}' < "$pw"; fi
+    ))" || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        255) if [[ $msg != *"Permission denied"* ]]; then warn "$n 連不上"; return 69; fi
+             if ! use_login || [ "$LOGIN" = "$ADMIN" ]; then warn "$n 不接受 $user 的金鑰"; return 1; fi ;;
+        1|77) ;;
+        *) warn "$n 登入檢查失敗（結束碼 $rc）"; return 1 ;;
+    esac
+    warn "$n 登入或 sudo 密碼錯誤"
+    return 77
+}
+
+record_failure() {
+    local n="$1" step="$2" label
+    case "${MH_STATE[$n]}" in
+        auth) label=密碼錯誤 ;;
+        unreachable) label=連不上 ;;
+        skipped) label=未執行 ;;
+        stopped) label=已中斷 ;;
+        *) label="失敗（${3:-$step}）" ;;
+    esac
+    if [[ ${MH_STATE[$n]} != skipped && -n ${MH_LOG_DIR:-} ]]; then label+=" $MH_LOG_DIR/$n.log"; fi
+    STATUS[$n]="$label"
+    RETRY[$n]="$step"
+}
+
+preflight() {
+    local n rc auth=0 pending=("${NAMES[@]}") retry=()
+    active=(); pos=()
+    while (( ${#pending[@]} )); do
+        rc=0
+        mh_run --first-alone --jobs "$JOBS" -- check_login "${pending[@]}" || rc=$?
+        case "$rc" in 130|143|129) interrupted=$rc ;; esac
+        retry=()
+        for n in "${pending[@]}"; do
+            case "${MH_STATE[$n]}" in
+                ok) active+=("$n"); pos+=("$n" "${MAC[$n]}"); continue ;;
+                auth) auth=1 ;;
+                skipped) retry+=("$n"); continue ;;
+            esac
+            record_failure "$n" "${ALL[FI]}" 登入檢查
+        done
+        if (( auth || interrupted || ${#retry[@]} == ${#pending[@]} )); then
+            for n in "${retry[@]}"; do record_failure "$n" "${ALL[FI]}"; done
+            break
+        fi
+        pending=("${retry[@]}")
+    done
+    if (( auth || interrupted )); then
+        if (( auth )); then warn "登入或 sudo 密碼錯誤，尚未修改設定。已停止派工，其餘未執行的主機沒有試，請修正後整批重跑"; fi
+        for n in "${active[@]}"; do STATUS[$n]=未執行; RETRY[$n]="${ALL[FI]}"; done
+        active=(); pos=()
+    fi
+}
+
+single_write() { "$@" 2>&3; }
+shared_write() {
+    local rc=0
+    if (( MULTI )); then
+        mh_shared "$@" || rc=$?
+    else
+        mh_shared single_write "$@" 3>&2 2> >(grep -vx '正在寫共用設定，寫完才會停' >&2) || rc=$?
+    fi
+    case "$rc" in
+        130|143|129) interrupted=$rc; warn "共用設定已寫完，收到中斷要求，請依下方指令接著做" ;;
+        75) warn "有別的工作在寫共用設定，請稍後再試" ;;
+    esac
+    return "$rc"
+}
+
+if (( MULTI )) && [ -n "$s1" ]; then preflight; fi
+
+stop_batch() {
+    local n step="$1" label="失敗（$1）"
+    if (( interrupted )); then
+        label=已中斷
+        if (( !MH_SHARED_RC )); then step="$2"; fi
+    elif (( MULTI )); then
+        echo "錯誤：$3" >&2
+    else
+        stop_at "$step" "$3"
+    fi
+    for n in "${active[@]}"; do STATUS[$n]="$label"; RETRY[$n]="$step"; done
+    active=()
+}
+
+if (( ${#active[@]} )) && in_range add-host; then
     log "【add-host】DHCP 保留、DNS、ssh 設定"
-    rc=0; bash "$ROOT/network/add-host.sh" add "${pos[@]}" --config "$AH_CONF" --yes || rc=$?
-    [ "$rc" -eq 0 ] || stop_at add-host "add-host 失敗(結束碼 $rc),看上面的訊息"
+    rc=0; shared_write bash "$ROOT/network/add-host.sh" add "${pos[@]}" --config "$AH_CONF" --yes || rc=$?
+    [ "$rc" -eq 0 ] || stop_batch add-host nfs "add-host 失敗(結束碼 $rc),看上面的訊息"
 fi
 
-for n in "${NAMES[@]}"; do
-    if [ "$FROM" = zabbix ]; then RIP[$n]="-"; continue; fi
+named=()
+for n in "${active[@]}"; do
+    if [ "$FROM" = zabbix ]; then RIP[$n]="-"; named+=("$n"); continue; fi
     RIP[$n]="$(reserved_ip "$n")"
-    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(NAS DNS 要剛好有一個 IP);add-host 做完了嗎?"
+    if [ -n "${RIP[$n]}" ]; then named+=("$n"); continue; fi
+    msg="查不到 $n 的保留 IP(NAS DNS 要剛好有一個 IP);add-host 做完了嗎?"
+    (( MULTI )) || stop_at add-host "$msg"
+    echo "錯誤:$msg" >&2
+    STATUS[$n]="查不到保留 IP"; RETRY[$n]="${ALL[FI]}"
 done
+active=("${named[@]}")
 
-if in_range nfs; then
+if (( ${#active[@]} )) && in_range nfs; then
     if [ -z "$SHARES" ]; then
         log "【nfs】類別 $CLASS 不掛 NAS 資料夾,不用改 NFS 允許名單"
     else
-        ips=(); for n in "${NAMES[@]}"; do ips+=("${RIP[$n]}"); done
+        ips=(); for n in "${active[@]}"; do ips+=("${RIP[$n]}"); done
         EXPORTS="$(rssh 'cat /etc/exports' 2>/dev/null)" || { warn "讀不到 NAS 的 /etc/exports,當作名單裡都還沒有"; EXPORTS=""; }
         mapfile -t miss < <(nfs_missing "${ips[@]}" | grep . || true)
         if [ ${#miss[@]} -eq 0 ]; then
@@ -592,10 +744,13 @@ if in_range nfs; then
             [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
             [ -z "$NAS_USER" ] || a+=(--user "$NAS_USER" --no-user-prompt)
             a+=(--yes)
-            rc=0; bash "$ROOT/ldap/nas-nfs-access.sh" "${a[@]}" || rc=$?
-            [ "$rc" -eq 0 ] || stop_at nfs "NAS 的 NFS 允許名單沒有改成功(結束碼 $rc),看上面的訊息"
-            EXPORTS="$(rssh 'cat /etc/exports' 2>/dev/null)" || EXPORTS=""
-            [ -z "$(nfs_missing "${miss[@]}" | grep . || true)" ] || warn "NAS 的 /etc/exports 還沒看到新的 IP;folders 掛載失敗時用 bash ldap/nas-nfs-access.sh list --config $AH_CONF 檢查"
+            rc=0; shared_write bash "$ROOT/ldap/nas-nfs-access.sh" "${a[@]}" || rc=$?
+            if (( rc )); then
+                stop_batch nfs "${s1:-zabbix}" "NAS 的 NFS 允許名單沒有改成功(結束碼 $rc),看上面的訊息"
+            else
+                EXPORTS="$(rssh 'cat /etc/exports' 2>/dev/null)" || EXPORTS=""
+                [ -z "$(nfs_missing "${miss[@]}" | grep . || true)" ] || warn "NAS 的 /etc/exports 還沒看到新的 IP;folders 掛載失敗時用 bash ldap/nas-nfs-access.sh list --config $AH_CONF 檢查"
+            fi
         fi
     fi
 fi
@@ -613,58 +768,105 @@ resume_reboot() {
     resume reboot "${REBOOT[@]}"
 }
 stop_onboard() {
-    resume_reboot
-    if [ ${#NODOCKER[@]} -gt 0 ]; then
-        echo "${NODOCKER[*]} 還在等 docker,裝好後再接著做:" >&2
-        resume "$DOCKER_STEP" "${NODOCKER[@]}"
-    fi
-    if [ ${#NG[@]} -gt 0 ]; then
-        echo "${NG[*]} 的驗證有 NG,處理後再驗證:" >&2
-        resume verify "${NG[@]}"
-    fi
-    if [ ${#DONE[@]} -gt 0 ] && in_range zabbix && ! skipped monitor; then
-        echo "${DONE[*]} 上線完成,還沒加進 Zabbix,接著做:" >&2
-        resume zabbix "${DONE[@]}"
-    fi
     if [ -n "$LOGIN" ] && [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]]; then
-        if [ $(($1+1)) -lt ${#NAMES[@]} ]; then
-            echo "還沒開始的主機(${NAMES[*]:$(($1+1))}):" >&2
-            resume "$s1" "${NAMES[@]:$(($1+1))}"
-        fi
-        echo "${NAMES[$1]} 的 $LOGIN 如果已經併入 LDAP(uid 那一步做完了),下面指令的 --from $s1 要改成 onboard 說的那一步;沒改會用安裝時的密碼登入,登不進去" >&2
-        stop_at "$s1" "$2" 1 "${NAMES[$1]}"
+        echo "${NAMES[0]} 的 $LOGIN 如果已經併入 LDAP(uid 那一步做完了),下面指令的 --from $s1 要改成 onboard 說的那一步;沒改會用安裝時的密碼登入,登不進去" >&2
     fi
-    stop_at "$s1" "$2" 1 "${NAMES[@]:$1}"
+    stop_at "$s1" "$1"
 }
-if [ -n "$s1" ]; then
-    hint=""; [ ${#NAMES[@]} -gt 1 ] || hint=";onboard 說的那一步也可以直接給 --from"
-    for i in "${!NAMES[@]}"; do
-        n="${NAMES[i]}"; m="${MACS[i]}"; ip="${RIP[$n]}"
-        a=(--one-session)
-        [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
-        if use_login || { [ -z "$SESSION_USER" ] && [ "$LOGIN" = "$ADMIN" ]; } || { [ "$s1" = reboot ] && [ -n "$LOGIN" ]; }; then a+=(--login "$LOGIN"); fi
-        if [ -n "$DOCKER_STEP" ]; then a+=(--stop-without-docker); fi
-        [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
-        if at_ip "$ip" "$m"; then
-            log "【onboard】$n 已經在保留的 IP $ip"
-        else
-            cur="${CUR[$n]:-$(lease_ip "$m")}"
-            [ -n "$cur" ] || stop_onboard "$i" "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
-            at_ip "$cur" "$m" || stop_onboard "$i" "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"
-            log "【onboard】$n 現在是 $cur,從這個 IP 連進去"
-            a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "$m" --renew-wait "$WAIT")
-        fi
-        if [ -n "${HFP[$n]:-}" ]; then kmsg="主機金鑰用 --hostkey-fp 比對"; else kmsg="主機金鑰已在 known_hosts"; fi
-        log "【onboard】$n:從 $s1 開始($kmsg)"
-        rc=0; ob "$n" "${a[@]}" || rc=$?
-        case "$rc" in
-            0) DONE+=("$n") ;;
-            2) NG+=("$n") ;;
-            3) NODOCKER+=("$n") ;;
-            4) REBOOT+=("$n") ;;
-            *) stop_onboard "$i" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息${hint}" ;;
-        esac
+
+host_first() {
+    local n="$1" ip="${RIP[$1]}" cur kmsg a=(--one-session)
+    [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
+    if use_login || { [ -z "$SESSION_USER" ] && [ "$LOGIN" = "$ADMIN" ]; } || { [ "$s1" = reboot ] && [ -n "$LOGIN" ]; }; then a+=(--login "$LOGIN"); fi
+    [ -z "$DOCKER_STEP" ] || a+=(--stop-without-docker)
+    [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
+    if ! cur="$(current_ip "$n" "$ip")"; then
+        if (( MULTI )); then warn "$cur"; return 69; fi
+        stop_onboard "$cur"
+    fi
+    if [ "$cur" = "$ip" ]; then
+        log "【onboard】$n 已經在保留的 IP $ip"
+    else
+        log "【onboard】$n 現在是 $cur,從這個 IP 連進去"
+        a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "${MAC[$n]}" --renew-wait "$WAIT")
+    fi
+    if [ -n "${HFP[$n]:-}" ]; then kmsg="主機金鑰用 --hostkey-fp 比對"; else kmsg="主機金鑰已在 known_hosts"; fi
+    log "【onboard】$n:從 $s1 開始($kmsg)"
+    if (( MULTI && DO_REBOOT )); then a+=(--until monitor); fi
+    ob "$n" "${a[@]}"
+}
+
+host_second() {
+    local n="$1" a=(--one-session --from reboot)
+    [ -z "$LOGIN" ] || a+=(--login "$LOGIN")
+    [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
+    ob "$n" "${a[@]}"
+}
+
+classify() {
+    case "$2" in
+        0) DONE+=("$1") ;;
+        2) NG+=("$1") ;;
+        3) NODOCKER+=("$1") ;;
+        4) REBOOT+=("$1") ;;
+        *) stop_onboard "$1 的 onboard 沒有完成(結束碼 $2),看上面 onboard 的訊息;onboard 說的那一步也可以直接給 --from" ;;
+    esac
+}
+
+run_hosts() {
+    local start="$1" worker="$2" n step last rc=0 next=()
+    local -A offset=()
+    shift 2
+    (( ${#active[@]} )) || return 0
+    for n in "${active[@]}"; do
+        offset[$n]="$(stat -c %s -- "$MH_LOG_DIR/$n.log" 2>/dev/null || echo 0)"
     done
+    mh_run --jobs "$JOBS" "$@" --progress '【' -- "$worker" "${active[@]}" || rc=$?
+    case "$rc" in 130|143|129) interrupted=$rc ;; esac
+    for n in "${active[@]}"; do
+        if [[ ${MH_STATE[$n]} == ok ]]; then
+            if [[ $worker == host_first && $DO_REBOOT == 1 && ${MH_RC[$n]} == 0 ]]; then
+                next+=("$n")
+            else
+                classify "$n" "${MH_RC[$n]}"
+            fi
+            continue
+        fi
+        if [[ $REBOOT_MODE == auto && $worker == host_second && ${MH_STATE[$n]} == fail && ${MH_RC[$n]} == 4 ]]; then
+            classify "$n" 4
+            continue
+        fi
+        step="$start"
+        if [[ ${MH_STATE[$n]} != skipped ]]; then
+            last="$(tail -c "+$((offset[$n]+1))" -- "$MH_LOG_DIR/$n.log" | sed -nE 's/.*【[0-9]+\/[0-9]+】[[:space:]]*([^:]+):.*/\1/p' | tail -1)" || last=""
+            if [ "$(idx "$last")" -ge 0 ]; then step="$last"; fi
+        fi
+        record_failure "$n" "$step"
+    done
+    active=("${next[@]}")
+}
+
+if [ -z "$s1" ]; then
+    DONE=("${active[@]}")
+elif (( !MULTI && ${#active[@]} )); then
+    n="${NAMES[0]}"
+    rc=0; host_first "$n" || rc=$?
+    classify "$n" "$rc"
+elif (( ${#active[@]} )); then
+    if [ "$(idx "$s1")" -gt "$(idx reboot)" ]; then
+        run_hosts "$s1" host_first --first-alone --ok-codes 0,2,4
+    elif (( !DO_REBOOT )); then
+        run_hosts "$s1" host_first --ok-codes 0,2,3,4
+    else
+        if [ "$s1" != reboot ]; then run_hosts "$s1" host_first --ok-codes 0,3; fi
+        if (( interrupted )); then
+            for n in "${active[@]}"; do STATUS[$n]=未執行; RETRY[$n]=reboot; done
+        else
+            mode=(--first-alone --ok-codes "0,2,4")
+            [ "$REBOOT_MODE" != auto ] || mode=(--disruptive --ok-codes "0,2")
+            run_hosts reboot host_second "${mode[@]}"
+        fi
+    fi
 fi
 
 zabbix_failed=0
@@ -674,18 +876,24 @@ elif in_range zabbix && ! skipped monitor; then
     hosts=(); ready=()
     for i in "${!NAMES[@]}"; do
         n="${NAMES[i]}"
-        [[ " ${NODOCKER[*]} ${REBOOT[*]} " != *" $n "* ]] || continue
+        [[ " ${DONE[*]} ${NG[*]} " == *" $n "* ]] || continue
         hosts+=(--host "$n"); ready+=("$n")
     done
-    if [ ${#hosts[@]} -gt 0 ]; then
+    if (( interrupted )); then
+        if (( ${#DONE[@]} )); then resume zabbix "${DONE[@]}"; fi
+    elif [ ${#hosts[@]} -gt 0 ]; then
         log "【zabbix】加入主機並確認最新資料與下線告警"
         a=(add --config "$AH_CONF" "${hosts[@]}" --groups "$(field allow)")
         if [ "$(field gpu)" = yes ] && ! skipped gpu-exporter; then a+=(--gpu auto); fi
         [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
         [ -z "$NAS_USER" ] || a+=(--user "$NAS_USER" --no-user-prompt)
-        if ! bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}"; then
-            zabbix_failed=1
-            echo "錯誤：加入 Zabbix 或檢查失敗，修好後從 zabbix 接著做" >&2
+        if ! shared_write bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}"; then
+            if (( interrupted )); then
+                for n in "${ready[@]}"; do STATUS[$n]=已中斷; done
+            else
+                zabbix_failed=1
+                echo "錯誤：加入 Zabbix 或檢查失敗，修好後從 zabbix 接著做" >&2
+            fi
             resume zabbix "${ready[@]}"
         fi
     fi
@@ -698,8 +906,18 @@ for n in "${NAMES[@]}"; do
     [[ " ${NG[*]} " != *" $n "* ]] || st="驗證有 NG"
     [[ " ${NODOCKER[*]} " != *" $n "* ]] || st="等 docker"
     [[ " ${REBOOT[*]} " != *" $n "* ]] || st="等重開機"
-    printf '  %-20s %-15s %s\n' "$n" "${RIP[$n]}" "$st"
+    printf '  %-20s %-15s %s\n' "$n" "${RIP[$n]:--}" "${STATUS[$n]:-$st}"
 done
+if (( ${#RETRY[@]} )); then
+    echo "修好後依步驟接著做" >&2
+    for s in "${ALL[@]}"; do
+        group=()
+        for n in "${NAMES[@]}"; do
+            if [[ ${RETRY[$n]:-} == "$s" ]]; then group+=("$n"); fi
+        done
+        if (( ${#group[@]} )); then resume "$s" "${group[@]}"; fi
+    done
+fi
 if [ ${#NODOCKER[@]} -gt 0 ]; then
     echo "還要做:在 ${NODOCKER[*]} 裝好 docker(見 onboard/README.md#docker),再接著做:" >&2
     resume "$DOCKER_STEP" "${NODOCKER[@]}"
@@ -709,6 +927,8 @@ if [ ${#NG[@]} -gt 0 ]; then
     resume verify "${NG[@]}"
 fi
 resume_reboot
+if (( interrupted )); then exit "$interrupted"; fi
+if (( ${#RETRY[@]} )); then exit 1; fi
 if [ ${#NODOCKER[@]} -gt 0 ]; then exit 3; fi
 if [ ${#REBOOT[@]} -gt 0 ]; then exit 4; fi
 if [ "$zabbix_failed" -eq 1 ]; then exit 1; fi

@@ -6,6 +6,7 @@ setup() {
     common_setup
     unset APT_CONFIG
     stub pgrep 'exit 1'
+    stub systemctl '[ "$1" = list-units ]'
     echo 00000000-0000-4000-8000-000000000001 > "$T/boot_id"
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh onboard/language.sh \
@@ -967,7 +968,7 @@ stub_early_systemd_exit() {
     ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
 }
 
-@test "onboard:--one-session 執行中管理端終端機被關掉、服務還在跑或查不到狀態時,不刪腳本目錄,只刪密碼檔" {
+@test "onboard:--one-session 執行中管理端終端機被關掉、服務還在跑或查不到狀態時,保留腳本目錄、刪密碼檔並請執行中的服務停止" {
     export HANGUP=1
     for st in active activating ""; do
         : > "$T/log/calls"
@@ -977,6 +978,10 @@ stub_early_systemd_exit() {
         [ "$status" -eq 129 ]
         calls | grep -qF 'sudo bash /tmp/onboard.rd/'
         calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+        if [ -n "$st" ]; then
+            calls | grep 'installer@node-01' | grep -qF 'touch /tmp/onboard.rd/stop'
+            [[ "$output" == *"已請 node-01 做完目前步驟就停"* ]]
+        fi
         ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
     done
 }
@@ -990,6 +995,7 @@ stub_early_systemd_exit() {
         echo "$output"
         [ "$status" -eq 129 ]
         calls | grep -qF 'rm -rf /tmp/onboard.rd'
+        [[ "$(calls)" != *"/tmp/onboard.rd/stop"* ]]
     done
 }
 
@@ -1014,7 +1020,7 @@ stub_early_systemd_exit() {
 
 one_host_stubs() {
     stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; [ "$1" = list-units ]'
     stub nmcli 'case "$*" in *"GENERAL.CON-UUID device show eth1") echo u-1 ;; *"ipv4.method connection show uuid u-1") cat "$T/method" 2>/dev/null || echo auto ;; "connection up uuid u-1 ifname eth1") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00"; echo "2: eth1: <BROADCAST> mtu 1500 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev eth1") if [ -f "$T/renewed" ]; then echo "2: eth1    inet 192.0.2.45/24 brd 192.0.2.255 scope global eth1"; else echo "2: eth1    inet 192.0.2.160/24 brd 192.0.2.255 scope global eth1"; fi ;; esac'
     printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
@@ -1122,7 +1128,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:--one-session 的網卡由 systemd-networkd 管理時,用 reconfigure 重新要 IP(renew 只續舊租約,換不到保留的 IP)" {
     one_host_stubs
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; [ "$1" = list-units ]'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
     stub networkctl 'case "$*" in --help) echo "  reconfigure DEVICES..." ;; "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
@@ -1138,7 +1144,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:--one-session 的 systemd-networkd 沒有 networkctl reconfigure 時,在任何步驟前就停止" {
     one_host_stubs
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; [ "$1" = list-units ]'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
     stub networkctl 'case "$*" in --help) echo "  status DEVICES..." ;; esac'
     mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
@@ -1157,7 +1163,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:--one-session 換到保留的 IP 後重新啟動執行中的 sssd,驗證時 LDAP 不會因為剛換 IP 而離線" {
     one_host_stubs
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; "is-active --quiet sssd") exit 0 ;; "try-restart sssd") echo sssd-restart >> "$T/log/steps"; exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; "is-active --quiet sssd") exit 0 ;; "try-restart sssd") echo sssd-restart >> "$T/log/steps"; exit 0 ;; esac; [ "$1" = list-units ]'
     run one_here --session-id t22 --bind-pw-file "$T/bind"
     echo "$output"
     rm -f /var/log/onboard/t22.*
@@ -1180,7 +1186,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 @test "onboard here:--one-session 的 systemd-run 沒有啟動成功時,密碼暫存目錄也會清掉" {
     one_host_stubs
     stub systemd-run 'exit 1'
-    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive; exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive; exit 0 ;; esac; [ "$1" = list-units ]'
     before="$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)"
     run one_here --session-id t24 --bind-pw-file "$T/bind"
     echo "$output"
@@ -1193,7 +1199,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemd-run 'exit 1'
     for st in activating ""; do
-        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t25\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo '$st'; [ -n '$st' ] || exit 1 ;; esac; exit 1"
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t25\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo '$st'; [ -n '$st' ] || exit 1 ;; esac; [ \"\$1\" = list-units ]"
         rm -f "$T/launched"
         before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         run one_here --session-id t25 --bind-pw-file "$T/bind"
@@ -1210,7 +1216,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemd-run 'exit 0'
     for st in active inactive; do
-        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; exit 1"
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; [ \"\$1\" = list-units ]"
         rm -f "$T/launched"
         before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         run one_here --session-id t32 --bind-pw-file "$T/bind"
@@ -1225,7 +1231,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 @test "onboard here:--one-session 查 unit 狀態的指令失敗時,就算有輸出也不刪密碼暫存目錄" {
     one_host_stubs
     stub systemd-run 'exit 1'
-    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t29") [ -f "$T/launched" ] || { echo inactive; touch "$T/launched"; exit 0; }; echo inactive; exit 1 ;; esac; exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t29") [ -f "$T/launched" ] || { echo inactive; touch "$T/launched"; exit 0; }; echo inactive; exit 1 ;; esac; [ "$1" = list-units ]'
     before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
     run one_here --session-id t29 --bind-pw-file "$T/bind"
     echo "$output"
@@ -1238,7 +1244,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:同一個 session 的 unit 還在跑時一開始就停,不建密碼暫存目錄" {
     one_host_stubs
-    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t26") echo active ;; esac; exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t26") echo active ;; esac; [ "$1" = list-units ]'
     before="$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)"
     run one_here --session-id t26 --bind-pw-file "$T/bind"
     echo "$output"
@@ -2253,6 +2259,209 @@ check_cleanup_session() {
     run one_remote --from timesync --until timesync --login installer --session-id waiting --renew-wait 5 --connect-ip 192.0.2.160
     [ "$status" -ne 0 ]
     [[ "$output" == *"ssh -t installer@192.0.2.160 sudo tail /var/log/onboard/waiting.log"* ]]
+}
+
+@test "onboard info:只在有設定 SSH_IDENTITY 時列出 identity" {
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class cluster
+    [ "$status" -eq 0 ]
+    ! grep -q '^identity' <<< "$output" || false
+    echo "SSH_IDENTITY=$T/key" >> "$T/onboard.conf"
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class cluster
+    [ "$status" -eq 0 ]
+    grep -Fxq "identity $T/key" <<< "$output"
+}
+
+@test "onboard here:別的 onboard 服務還在執行，請先等它結束，不啟動新工作" {
+    one_host_stubs
+    stub systemctl 'case "$1" in
+        show) echo inactive ;;
+        list-units) echo "onboard-previous.service loaded active running" ;;
+    esac'
+    ONBOARD_PREVIOUS_WAIT=0 run h --class cluster --one-session --session-id next --until timesync
+    [ "$status" -ne 0 ]
+    calls | grep -Fxq "systemctl list-units --no-legend --state=active,activating,deactivating onboard-*.service"
+    [[ "$output" == *上一次*等* ]]
+    [ -z "$(steps)" ]
+    [[ "$(calls)" != *systemd-run* ]]
+}
+
+@test "onboard here:從 reboot、cleanup 或 verify 續跑時，上一次的服務還在執行就停下" {
+    stub systemctl '[ "$1" != list-units ] || echo "onboard-previous.service loaded active running"'
+    for s in reboot cleanup verify; do
+        ONBOARD_PREVIOUS_WAIT=0 run h --class cluster --from "$s"
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *上一次*等* ]]
+        [ -z "$(steps)" ]
+    done
+}
+
+@test "onboard here:查不到上一次服務的狀態時停下，不續跑" {
+    stub systemctl '[ "$1" != list-units ] || exit 1'
+    for s in reboot verify; do
+        ONBOARD_PREVIOUS_WAIT=0 run h --class cluster --from "$s"
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *查不到*服務* ]]
+        [ -z "$(steps)" ]
+    done
+}
+
+@test "onboard here:上一次的服務正要結束時等它結束再做" {
+    stub sleep
+    stub systemctl 'if [ "$1" = list-units ] && [ "$(grep -c "^systemctl list-units" "$T/log/calls")" -le 2 ]; then echo "onboard-previous.service loaded active running"; fi'
+    run h --class cluster --from verify
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps)" = onboard/verify.sh ]
+    [ "$(calls | grep -c '^sleep 1$')" -eq 2 ]
+}
+
+abort_follow() {
+    hk_stubs
+    printf 'adm-s3cret\n' > "$T/apw"; chmod 600 "$T/apw"
+    mv "$T/bin/ssh" "$T/bin/plain"
+    stub ssh 'case "$*" in
+        *"sudo bash"*) exit 255 ;;
+        *"HostName=192.0.2.160"*"test -r"*|*"installer@node-01 "*systemctl*|*"installer@node-01 touch"*) exit 255 ;;
+        *"/tmp/onboard.rd/stop"*) cat > "$T/stop-input"; exit "${STOP_RC:-0}" ;;
+        *"test -r /var/log/onboard/"*) exit 0 ;;
+        *"tail -n"*) kill -TERM "$PPID"; exit 0 ;;
+        *"systemctl show"*) echo active; exit 0 ;;
+    esac
+    exec "$T/bin/plain" "$@"'
+    run timeout 60 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify,reboot \
+        --no-nfs-allow --one-session --session-id abort --from timesync --until folders --login installer --hostkey-fp "$FP" \
+        --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1 "$@"
+    echo "$output"
+    calls
+    [ "$status" -eq 143 ]
+}
+
+@test "onboard:換 IP 後重新連線看進度時被中斷，用管理帳號從新的連線請主機停下" {
+    abort_follow --admin-pw-file "$T/apw"
+    line="$(calls | grep '/tmp/onboard.rd/stop')"
+    [[ "$line" == *"opsadmin@node-01"*"sudo -S"* && "$line" != *HostName=192.0.2.160* ]]
+    [ "$(cat "$T/stop-input")" = adm-s3cret ]
+    [[ "$output" == *"已請 node-01 做完目前步驟就停"* ]]
+    [[ "$output$(calls)" != *adm-s3cret* ]]
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:中斷時通知不到主機就警告，沒有 sudo 密碼時不試 sudo" {
+    export STOP_RC=1
+    abort_follow
+    [[ "$output" == *"警告"*"無法通知 node-01 停止"* ]]
+    [[ "$(calls | grep '/tmp/onboard.rd/stop')" != *sudo* ]]
+}
+
+@test "onboard:準備映像檔途中被中斷，先改回原本的 tag 才放掉鎖" {
+    stage_monitor
+    stub_monitor_ssh "x86_64 none"
+    export XDG_RUNTIME_DIR="$T"
+    stub docker 'case "$1" in
+        image) [ -e "$T/tagged" ] && echo sha256:new || echo sha256:old ;;
+        tag) if [ "$2" = sha256:old ]; then
+                sleep 0.3
+                flock -n "$T/nas_setup-images-$UID.lock" true && touch "$T/unlocked"
+                rm "$T/tagged"
+            else touch "$T/tagged"; fi ;;
+        save) touch "$T/saving"; exec sleep 20 ;;
+    esac'
+    export T; export -f prepare_monitor
+    for sig in TERM INT HUP; do
+        rm -f "$T/saving"
+        python3 -c 'import os,signal,sys
+for s in (signal.SIGINT,signal.SIGHUP,signal.SIGTERM): signal.signal(s,signal.SIG_DFL)
+os.setsid(); os.execvp("bash",["bash","-c","prepare_monitor node-01"])' > "$T/out" 2>&1 &
+        p=$!
+        for i in {1..100}; do [ ! -e "$T/saving" ] || break; sleep 0.1; done
+        [ -e "$T/saving" ]
+        kill -"$sig" -- "-$p"
+        rc=0; wait "$p" || rc=$?
+        [ "$rc" -ne 0 ]
+        for i in {1..50}; do flock -n "$T/nas_setup-images-$UID.lock" true && break; sleep 0.1; done
+        flock -n "$T/nas_setup-images-$UID.lock" true
+        [ ! -e "$T/tagged" ]
+        [ ! -e "$T/unlocked" ]
+    done
+}
+
+stop_after_uid() {
+    one_host_stubs
+    local rd
+    rd="$(mktemp -d /tmp/onboard.XXXXXX)"
+    cp -r "$R/." "$rd/"
+    cp /repo/onboard/onboard.sh "$rd/onboard/"
+    echo 'touch "$ONBOARD_ROOT/stop"' >> "$rd/ldap/fix-local-uid.sh"
+    ONBOARD_ROOT="$rd" run bash "$rd/onboard/onboard.sh" here --config "$T/onboard.conf" --name node-01 --class cluster \
+        --one-session --session-id stoptest --bind-pw-file "$T/bind" --from uid --until folders "$@"
+    rm -rf "$rd"
+    echo "$output"
+    [ "$status" -eq 6 ]
+    [ "$(cat /var/log/onboard/stoptest.rc)" = 6 ]
+    rm -f /var/log/onboard/stoptest.{rc,log}
+}
+
+@test "onboard here:步驟中收到 stop，做完這一步才停，回傳 6" {
+    stop_after_uid --skip ldapca
+    [ "$(steps)" = $'unit-start\nldap/fix-local-uid.sh' ]
+    [[ "$output" == *"收到停止要求，從 ldap 接著做（--from ldap）"* ]]
+}
+
+@test "onboard here:設定個人帳號時 uid 之後收到 stop 仍做完 sessionkey" {
+    personal
+    stop_after_uid --session-pubkey "$T/personal.pub"
+    [ "$(steps)" = $'unit-start\nldap/fix-local-uid.sh\nldap/install-sssd-ldap.sh\nldap/install-home-perms.sh\nonboard/session-key.sh' ]
+    [[ "$output" == *"收到停止要求，從 language 接著做（--from language）"* ]]
+}
+
+prepare_monitor() {
+    bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host "$1" --class cluster --name "$1" --from monitor --until monitor
+}
+
+@test "onboard:兩台同時準備映像檔，從 pull 到還原 tag 都不重疊" {
+    stage_monitor
+    export XDG_RUNTIME_DIR="$T"
+    stub ssh 'case "${!#}" in
+        *uname*) echo "x86_64 none" ;;
+        *mktemp*) echo /tmp/onboard.rd ;;
+        *) cat >/dev/null ;;
+    esac'
+    stub docker '
+    if [[ "$1" != image ]] && flock -n "$T/nas_setup-images-$UID.lock" true; then
+        touch "$T/unlocked"
+        exit 1
+    fi
+    case "$1" in
+        image) [ -d "$T/pulling" ] && echo sha256:new || echo sha256:old ;;
+        pull) mkdir "$T/pulling" || exit 1; sleep 0.5 ;;
+        tag) if [ "$2" = sha256:old ]; then rmdir "$T/pulling"; fi ;;
+        save) cp "$T/image.tar" "$3" ;;
+    esac'
+    prepare_monitor node-01 > "$T/first" 2>&1 &
+    first=$!
+    prepare_monitor node-02 > "$T/second" 2>&1 &
+    second=$!
+    rc=0
+    wait "$first" || rc=$?
+    wait "$second" || rc=$?
+    [ "$rc" -eq 0 ]
+    [ -f "$T/nas_setup-images-$UID.lock" ]
+    [ ! -e "$T/unlocked" ]
+    [ ! -d "$T/pulling" ]
+    [ "$(calls | awk '/^docker pull / {print "pull"} /^docker tag sha256:old / {print "restore"}')" = $'pull\nrestore\npull\nrestore' ]
+}
+
+@test "onboard:映像檔鎖是符號連結時不執行 pull" {
+    stage_monitor
+    stub_monitor_ssh "x86_64 none"
+    export XDG_RUNTIME_DIR="$T"
+    touch "$T/other"
+    ln -s "$T/other" "$T/nas_setup-images-$UID.lock"
+    run prepare_monitor node-01
+    [ "$status" -ne 0 ]
+    [[ "$(calls)" != *"docker pull"* ]]
 }
 
 @test "onboard here:類別 ALLOW 含設備群組時停下" {

@@ -23,7 +23,7 @@ flag() {
     echo "$name=$v" >> "$GITHUB_OUTPUT"
     echo "$name=$v"
 }
-flag onboard onboard/test/run.sh onboard ldap syslog monitor/client tools/images-common.sh
+flag onboard onboard/test/run.sh onboard ldap syslog monitor/client tools/images-common.sh multi-host
 flag jump jump/test/run.sh jump gateway
 flag gateway gateway/test/run.sh gateway
 flag tools tools/test/run.sh tools

@@ -174,6 +174,7 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
 }
 
 @test "onboard nfs:here 模式不改 NAS" {
+    stub systemctl '[ "$1" = list-units ]'
     run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01 --skip verify
     echo "$output"
     [ "$status" -eq 0 ]

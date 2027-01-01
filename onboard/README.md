@@ -54,7 +54,14 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 執行前會依步驟範圍與跳過清單問完缺少的資料，核對清單後在「開始嗎」輸入 `y`。要全程無人操作，加 `--yes`、`--reboot manual` 或 `--reboot auto`，並依需要提供 `--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--session-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒有終端機時會一次列出所有缺少的參數並停止。只缺 `--reboot` 時採用 `manual`。
 
-腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
+單台照原有順序執行。多台會先檢查登入，再整批更新網路設定，接著並行設定主機。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
+
+**一次多台**時，預設最多同時處理 10 台。用 `--jobs N` 調整，範圍是 1 到 50。所有問題都在開始前問完。未設定 `SESSION_USER` 且要執行 `reboot` 時，請提供 `--admin-pw-file` 或在開始前輸入管理密碼，第二段的 sudo 需要它。
+
+1. 有主機端步驟時，先核對目前位址、MAC 與主機金鑰，再用第一步的帳號檢查 SSH 和 sudo。先試一台，通過後才並行。每台只試一次。密碼錯誤會停止派工，尚未修改設定，修正後照指令整批重跑。連不上、主機金鑰不符或不接受登入金鑰的主機會跳過。
+2. 通過檢查的主機整批做一次 `add-host`，查不到保留 IP 的主機會跳過，其餘整批做一次 `nfs`，接著並行做到 `monitor`。跳過 `reboot` 時直接做到最後。單台與多台寫入共用設定時都會排隊，鎖只涵蓋同一台管理電腦上的同一使用者。
+3. 第一段成功的主機從 `reboot` 接著做。先跑一台，通過後才並行。自動重開時同時最多處理這一批的一半，無條件捨去，至少一台，仍受 `--jobs` 限制。自動重開途中失敗或仍在等重開機就停止派工，已開始的工作會做完。從 `reboot` 之後續跑時只跑一段，也先試一台。
+4. 最後整批做一次 `zabbix`，只包含完成和驗證有 NG 的主機。失敗、未執行、等 Docker 或等重開機的主機各自依結果表下方的指令續跑。
 
 | 正式執行結束碼 | 下一步 |
 |---|---|
@@ -62,6 +69,8 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 | `2` | 步驟已完成，逐項處理[驗證](#驗證)的 NG。安裝帳號仍可用密碼登入時，見[移除舊的本機帳號](#移除舊的本機帳號) |
 | `3` | [補裝 Docker](#docker)，照提示從 `rootless` 或 `monitor` 續跑 |
 | `4` | 等[重開機](#重開機)的主機重開後，照提示從 `reboot` 續跑。若另有主機等 Docker，結束碼為 `3`，兩組指令分開列出 |
+| `1` | 有主機失敗、連不上或未執行時優先回傳。若只有 Zabbix 失敗，從 `zabbix` 續跑 |
+| `130`、`143`、`129` | 分別收到 INT、TERM、HUP，等主機端工作停止後再續跑 |
 | 其他 | 修正錯誤後照最後印出的指令[續跑](#主機設定與續跑) |
 
 若要讓 rootless Docker 使用 GPU，上線後另做 [Docker 的 GPU 設定](#docker)。
@@ -141,7 +150,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 要從 NAS 設定本機管理帳號的初始密碼，可在 onboard 設定檔填入 `ADMIN_PW_NAS=/private/admin.pw`，並設定能免互動登入 NAS 的 `NAS_SSH`。密碼檔只放一行，限制讀取權限。提供 `--admin-pw-file` 時優先用本機檔。
 
-執行 `admin` 且有安裝帳號密碼檔（含現場輸入產生的暫存檔）時，若使用 NAS 密碼，`new-host.sh` 會在修改前確認檔案可讀，不再詢問管理密碼。`onboard.sh` 在送出前才請 NAS 用 `openssl passwd -6 -stdin` 計算雜湊。明文留在 NAS，雜湊經 SSH 標準輸入交給 `admin-account.sh here --password-hash-stdin`，只在帳號還沒有密碼時用 `chpasswd -e` 設定。雜湊不能供後續 sudo 使用。未設定 `SESSION_USER` 時，後續用管理帳號執行 sudo 仍可能需要輸入密碼。
+執行 `admin` 且有安裝帳號密碼檔（含現場輸入產生的暫存檔）時，若使用 NAS 密碼，`new-host.sh` 會在修改前確認檔案可讀，不再詢問管理密碼。`onboard.sh` 在送出前才請 NAS 用 `openssl passwd -6 -stdin` 計算雜湊。明文留在 NAS，雜湊經 SSH 標準輸入交給 `admin-account.sh here --password-hash-stdin`，只在帳號還沒有密碼時用 `chpasswd -e` 設定。雜湊不能供後續 sudo 使用。未設定 `SESSION_USER` 時，單台後續用管理帳號執行 sudo 仍可能需要輸入密碼。多台要做 `reboot` 時，開始前就要備妥本機管理密碼，不能只用 `ADMIN_PW_NAS`。
 
 自行提供的密碼檔放在 repo 外，權限設為 600。當場輸入的密碼只寫入私人暫存目錄（優先使用 `$XDG_RUNTIME_DIR`，目錄 700、檔案 600）。完成、失敗或中斷時都會刪除。續跑指令只保留自行提供的密碼檔路徑，其他密碼續跑時再問。
 
@@ -163,8 +172,12 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 
 [new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式執行 `reboot` 前的步驟。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `sessionkey` 之後、`folders` 之前重新取得位址。換位址或改 UID 造成斷線時，管理端用 `SESSION_USER`（未設定時用 `ADMIN_USER`）的金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。查不到暫時服務的狀態時會保留目標機器的 `/tmp/onboard.*` 並印出路徑，確認服務結束後請手動刪除。
 
+多台時，管理端每台一份記錄，預設在 `${XDG_STATE_HOME:-$HOME/.local/state}/nas_setup/new-host-<時間>-<亂數>/<名稱>.log`。可用 `MH_LOG_DIR` 指定目錄，同名記錄會接著寫。失敗時結果表會列出路徑。
+
+中斷時，正在寫的共用設定會先寫完。主機端停止派工，略過尚未開始的 Zabbix。管理端會請仍在執行的暫時服務做完目前步驟再停。設定 `SESSION_USER` 時，越過 `uid` 後會先做完 `sessionkey`，保留遠端登入能力。請先確認主機端記錄，等上一次服務結束，再照分組指令續跑。若服務仍在執行，新工作最多等 15 秒，仍未結束或查不到服務狀態就停止。
+
 - 查不到租約時從主控台核對位址與網卡，再用 `--current-ip` 指定。換址失敗可能讓主機失去 IPv4，從主控台檢查 DHCP 和服務紀錄。
-- 單台可從失敗的步驟接續。多台用 `new-host.sh` 最後印出的整批指令，避免未處理的主機漏掉前置步驟。未設 `SESSION_USER` 時，從 `admin` 之後開始一律用本機管理帳號。
+- 單台可從失敗的步驟接續。多台依最後印出的分組指令續跑。同一步驟的主機用同一條指令。預檢失敗從原本起點重跑，主機端失敗從本段記錄最後顯示的步驟接續。沒有步驟記錄或尚未執行時，從該段起點接續。未設 `SESSION_USER` 時，從 `admin` 之後開始一律用本機管理帳號。
 - 設定 `SESSION_USER` 且保留 `--login` 時，從 `timesync`、`sessionkey` 等較早步驟續跑，第一段全程用安裝帳號。從 `folders` 起續跑或省略 `--login` 時，用個人帳號。直接執行 `onboard.sh` 且使用 `--login` 做 `admin` 時，請加 `--one-session` 或使用 `new-host.sh`。
 - `sessionkey` 會建立缺少的家目錄，以本人身分安裝公鑰。查無帳號、UID 小於 1000、本機帳號或 SSH 目錄與公鑰清單是符號連結時會停止。要在主機上檢查，可執行 `sudo bash onboard/session-key.sh check --user <個人帳號> --pubkey <個人公鑰檔>`。將 `check` 換成 `remove` 可只撤下該把公鑰，撤下前先確認有其他登入方式。
 - 網路與 NFS 已完成，要單獨套用某一步時，在管理端指定起訖。單獨跑 `onboard.sh` 不會自動處理 DHCP 保留。
@@ -179,7 +192,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 在目標機器執行 `bash onboard/reboot.sh check` 可以查看原因及套件。沒有 `/run/reboot-required` 時回傳 `0`，需要重開時回傳 `1`。`verify` 不檢查這個標記。已安裝 NVIDIA 驅動但下次開機的核心缺少 NVIDIA 模組時，兩種模式都會停止，請先修復驅動程式。
 
-- `manual` 會提醒手動重開。GPU 類別的非 Jetson 主機有 NVIDIA 顯示卡但尚未載入驅動時，該台停下等重開，其他主機繼續。手動重開後照提示加 `--from reboot` 續跑。
+- `manual` 會提醒手動重開。GPU 類別的非 Jetson 主機有 NVIDIA 顯示卡但尚未載入驅動時，該台停下等重開，其他主機繼續（`auto` 時不再開始新的主機）。手動重開後照提示加 `--from reboot` 續跑。
 - `auto` 會排定 5 秒後重開一次，計時器精度為 100 毫秒。只檢查登入類別以 `user` 開頭的工作階段，略過 root、本機與個人管理帳號、安裝帳號與待移除帳號。即使加了 `--skip cleanup`，從 `reboot` 續跑時仍會略過 `--login` 指定的安裝帳號。若還有其他人登入，會列出帳號並改用手動處理。
 
 管理端每 5 秒讀取 `boot_id`，預設最多等 600 秒。確認變更後，會用剩餘時間等 systemd 回報 `running` 或 `degraded`，最多等 120 秒。這段等待逾時只提醒一次，仍會重新執行第二段。若 `boot_id` 直到逾時仍未變更，或重開後仍需重開，請查看主控台，修好後加 `--from reboot` 續跑。
@@ -463,7 +476,7 @@ bash user-ssh-key.sh remove
 bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 ```
 
-`new-host.sh` 先做 `add-host` 和 `nfs`，再逐台執行到 `verify`，最後整批執行 `zabbix`。所有類別都在 `noise` 後執行 `sshdlog`，接著才是適用的 `mdns` 步驟。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
+`new-host.sh` 多台時先檢查登入，再做 `add-host` 和 `nfs`，接著分段並行執行到 `verify`，最後整批執行 `zabbix`。所有類別都在 `noise` 後執行 `sshdlog`，接著才是適用的 `mdns` 步驟。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
 
 | 步驟 | 做什麼 | 腳本 |
 |---|---|---|
@@ -509,6 +522,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 | new-host.sh 參數 | 用途 |
 |---|---|
+| `--jobs N` | 同時處理的主機數上限，預設 10，可設 1 到 50 |
 | `--class`、`--login` | 必填類別，選填首次登入帳號。選 `auto` 時限一台且必須給 `--login` |
 | `--config`、`--add-host-config` | 分別指定兩份設定檔。後者未給時先查 `ADD_HOST_CONF`，再用預設位置 |
 | `--bind-pw-file`、`--nas-pw-file` | LDAP 查詢、NAS 管理員密碼檔 |

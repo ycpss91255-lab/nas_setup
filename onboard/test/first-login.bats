@@ -42,10 +42,12 @@ Match originalhost node-01 user *,!opsadmin
     PubkeyAuthentication no
 CONF
     FP="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')"
+    printf '#!/bin/bash\n[ "$1" = list-units ]\n' > /usr/local/bin/systemctl; chmod +x /usr/local/bin/systemctl
     setup_done
 }
 teardown() {
     setup_ok || return 0
+    rm -f /usr/local/bin/systemctl
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     rm -f /etc/sudoers.d/90-test
     pkill -KILL -u installer 2>/dev/null || true

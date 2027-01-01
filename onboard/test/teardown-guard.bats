@@ -13,7 +13,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /etc/rsyslog.d/40-nas-audit-filter.conf /etc/rsyslog.d/10-sshd-log.conf
        /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf
-       /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /var/lib/onboard/apt-hold /var/lib/onboard/language /etc/default/locale /etc/locale.conf /home/langa /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
+       /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /var/lib/onboard/apt-hold /var/lib/onboard/language /etc/default/locale /etc/locale.conf /home/langa /home/alice /etc/audit /etc/profile.d/nas-history.sh /usr/local/bin/systemctl "/etc/guard.bak-$(date +%Y%m%d)")
 TARGETS=(access-sync admin-account admin-key admin-password admin-rename apt-hold apt-wait cleanup-orphans docker-engine docker-gc first-login fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd language ldap-ca mdns migrate-local-account new-host nfs-access onboard publish-guides reboot release-upgrade remove-account remove-tailscale server-mode session-key ssh-guide sshd-glob sshd-log sudo-variant time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
@@ -57,7 +57,7 @@ setup() {
              /etc/rsyslog.d/10-sshd-log.conf /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \
              /root/.ssh/config /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf \
-             /var/spool/cron/crontabs/old-admin /home/alice/guard "/etc/guard.bak-$(date +%Y%m%d)" \
+             /var/spool/cron/crontabs/old-admin /home/alice/guard /usr/local/bin/systemctl "/etc/guard.bak-$(date +%Y%m%d)" \
              /etc/sudoers.d/99-guard /root/backup-guard/guard /srv/old-admin/guard \
              /var/lib/systemd/linger/old-admin; do
         mkdir -p "$(dirname "$p")"

@@ -494,6 +494,21 @@ share_log() {
     done
 }
 
+wait_previous() {
+    local t=0 units msg
+    while :; do
+        msg="上一次上線還沒結束，請等它做完再執行"
+        if units="$(systemctl list-units --no-legend --state=active,activating,deactivating 'onboard-*.service' 2>/dev/null)"; then
+            [ -n "$units" ] || return 0
+        else
+            msg="查不到 onboard 服務的狀態，請確認 systemctl 正常再執行"
+        fi
+        [ "$t" -lt "${ONBOARD_PREVIOUS_WAIT:-15}" ] || die "$msg"
+        sleep 1
+        t=$((t + 1))
+    done
+}
+
 one_session_prepare() {
     local w v
     command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
@@ -598,6 +613,7 @@ here_main() {
     else
         [ "$SECRETS_STDIN" -eq 0 ] || read_secrets
         check_bind_file
+        [ "$DRY" -eq 1 ] || wait_previous
         [ "$ONE" -eq 0 ] || [ "$DRY" -eq 1 ] || one_session_prepare
         if [ -n "$BIND_FILE" ] && [ "$FG" -eq 0 ] && [ "$DRY" -eq 0 ]; then
             WORK="$(mktemp -d /run/onboard-work.XXXXXX)"; chmod 700 "$WORK"
@@ -617,6 +633,12 @@ here_main() {
         i=$((i+1))
         if [ "$FG" -eq 1 ] && [ "$(step_index "$s")" -gt "$(step_index admin)" ]; then one_session_launch; fi
         if [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -le "$(step_index admin)" ]; then continue; fi
+        if [[ $IN_UNIT == 1 && $ROOT =~ ^/tmp/onboard\.[A-Za-z0-9]+$ && -f $ROOT/stop ]]; then
+            if [[ ! $SESSION_USER ]] || (( $(step_index "$s") <= $(step_index uid) || $(step_index "$s") > $(step_index sessionkey) )); then
+                echo "收到停止要求，從 $s 接著做（--from $s）"
+                exit 6
+            fi
+        fi
         if [ -n "$RENEW_TO" ] && [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -ge "$(step_index folders)" ]; then renew_now; fi
         if [ "$STOP_NO_DOCKER" -eq 1 ] && [ "$s" = "$DOCKER_STEP" ] && ! command -v docker >/dev/null 2>&1; then
             echo "錯誤:這台還沒有 docker,${s} 需要它。裝好 docker 後從 ${s} 接著做(--from ${s})" >&2
@@ -708,6 +730,17 @@ refuse_tailscale() {
     echo "警告:這次 SSH 連線是走 tailscale(${ip}),這一段不會移除 tailscale,繼續執行" >&2
 }
 
+restore_tag() {
+    trap '' INT TERM HUP
+    [ -n "$tagged" ] || return 0
+    tagged=""
+    now="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
+    if [ -n "$prev" ] && [ "$prev" != "$now" ]; then
+        log "把這台電腦的 ${image} 改回原本的映像檔"
+        docker tag "$prev" "$image" || echo "警告:${image} 沒有改回原本的映像檔(${prev})" >&2
+    fi
+}
+
 stage_files() (
     local target="$1" mon="$2" gpu="$3" dir="$WORK/stage" arch kind image platform
     read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" '
@@ -721,7 +754,7 @@ stage_files() (
         fi
         printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
     case "$arch" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; *) die "不支援的架構:${arch:-<空白>}" ;; esac
-    local prev now lock pinned got saved=0
+    local prev now lock pinned got saved=0 tagged=""
     rm -rf "$dir"; mkdir -p "$dir"
     if [ "$mon" -eq 1 ]; then
         image="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' "$ROOT/monitor/client/install-node-exporter.sh" | head -1)"
@@ -734,15 +767,24 @@ stage_files() (
         pinned="$image@${LOCK_DIGESTS[0]}"
         command -v docker >/dev/null 2>&1 || die "這台電腦沒有 docker,無法準備 ${image}(或加 --skip monitor)"
         log "在這台電腦準備 ${image}(${platform})"
+        local path="${XDG_RUNTIME_DIR:-/tmp}/nas_setup-images-$UID.lock" fd
+        if [[ ! -e $path && ! -L $path ]]; then
+            (umask 077; set -C; : > "$path") 2>/dev/null || true
+        fi
+        [[ -f $path && -O $path && ! -L $path ]] || die "映像檔鎖不是自己的一般檔案"
+        exec {fd}< "$path" || die "無法開啟映像檔鎖"
+        [[ -O /proc/$BASHPID/fd/$fd && -f $path && ! -L $path && $path -ef /proc/$BASHPID/fd/$fd ]] || die "映像檔鎖已被替換"
+        flock "$fd" || die "無法取得映像檔鎖"
         prev="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
+        trap restore_tag EXIT
+        trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
         docker pull --platform "$platform" "$pinned" >/dev/null || die "docker pull ${pinned} 失敗"
+        tagged=1
         docker tag "$pinned" "$image" || die "docker tag ${pinned} 失敗"
         docker save -o "$dir/node-exporter.tar" "$image" && saved=1
-        now="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
-        if [ -n "$prev" ] && [ "$prev" != "$now" ]; then
-            log "把這台電腦的 ${image} 改回原本的映像檔"
-            docker tag "$prev" "$image" || echo "警告:${image} 沒有改回原本的映像檔(${prev})" >&2
-        fi
+        restore_tag
+        trap - EXIT INT TERM HUP
+        exec {fd}<&-
         [ "$saved" -eq 1 ] || die "docker save ${image} 失敗"
         got="$(tar_image_id "$dir/node-exporter.tar")" || die "無法讀取 ${image} 的 Image ID"
         [ "$got" = "${LOCK_IDS[0]}" ] || die "${image} 的 Image ID 不符，期望 ${LOCK_IDS[0]}，實際 ${got}"
@@ -885,9 +927,9 @@ SH
         ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
     fi
     if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
-        PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
         follow_session
+        PHASE_DIR=""
         rc="$FOLLOW_RC"
     else
         FOLLOW_RC="$rc"
@@ -958,6 +1000,7 @@ follow_session() {
     [ -z "$SESSION_USER" ] || o+=(-o PreferredAuthentications=publickey)
     local -a vias=("")
     [ -z "$CONNECT_IP" ] || vias+=("$CONNECT_IP")
+    LIVE_TARGET="${admin}@${HOST}"; LIVE_OPTS=("${o[@]}")
     lim=$((RENEW_WAIT + 180))
     log "和 ${HOST} 的連線中斷了(換 IP 或安裝帳號被登出時是預期的),步驟在主機上繼續跑;改用 ${admin} 的 key 重新連線看進度"
     if [ -n "$SESSION_USER" ]; then
@@ -971,7 +1014,7 @@ follow_session() {
         for via in "${vias[@]}"; do
             vo=()
             [ -z "$via" ] || { vo=(-o "HostName=$via"); [ -z "$KEY_ALIAS" ] || vo+=(-o "HostKeyAlias=$KEY_ALIAS"); }
-            if ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "test -r ${f}.log" </dev/null >/dev/null 2>&1; then via="ok:$via"; break; fi
+            if ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "test -r ${f}.log" </dev/null >/dev/null 2>&1; then via="ok:$via"; LIVE_OPTS=("${o[@]}" "${vo[@]}"); break; fi
         done
         if [[ "$via" != ok:* ]]; then
             t=$((t + 5))
@@ -993,21 +1036,30 @@ follow_session() {
 
 phase_cleanup() {
     [ -n "${PHASE_DIR:-}" ] || return 0
-    ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -rf $PHASE_DIR" </dev/null >/dev/null 2>&1 || true
-    ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
+    timeout -k 1 10 ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -rf $PHASE_DIR" </dev/null >/dev/null 2>&1 || true
+    timeout -k 1 2 ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
     PHASE_DIR=""
 }
 
 phase_abort() {
-    local st
+    local st target cmd pw="" o=()
     if [ "$ONE" -eq 1 ] && [ -n "${PHASE_DIR:-}" ]; then
-        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        target="${LIVE_TARGET:-$PHASE_TARGET}"; o=("${SSH_OPTS[@]}")
+        [ -z "${LIVE_TARGET:-}" ] || o=("${LIVE_OPTS[@]}")
+        st="$(timeout -k 1 6 ssh "${o[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
         st="${st%%$'\n'*}"
         case "$st" in
             inactive|failed) ;;
             *)
-                ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -f $PHASE_DIR/bind" </dev/null >/dev/null 2>&1 || true
-                ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
+                cmd="rm -f $PHASE_DIR/bind; touch $PHASE_DIR/stop"
+                [ "$target" = "$PHASE_TARGET" ] || pw="$(sudo_file "${target%@*}")"
+                [ -z "$pw" ] || cmd="sudo -S -p '' sh -c '$cmd'"
+                if timeout -k 1 10 ssh "${o[@]}" "$target" "$cmd" < <([ -z "$pw" ] || printf '%s\n' "$(head -n1 "$pw")") >/dev/null 2>&1; then
+                    log "已請 $HOST 做完目前步驟就停"
+                else
+                    echo "警告：無法通知 $HOST 停止，請先確認服務狀態" >&2
+                fi
+                timeout -k 1 2 ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
                 PHASE_DIR="" ;;
         esac
     fi
@@ -1030,7 +1082,9 @@ phase_end() {
     PHASE_DIR=""
     ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
     [ -n "$exec_start" ] || die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+    PHASE_DIR="$rd"
     follow_session
+    PHASE_DIR=""
 }
 
 boot_id() {
@@ -1191,7 +1245,7 @@ info_main() {
     echo "steps ${STEPS[*]}"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
-    echo "identity $(home_path "$(cfg SSH_IDENTITY)")"
+    [ -z "${C[SSH_IDENTITY]:-}" ] || echo "identity $(home_path "${C[SSH_IDENTITY]}")"
     if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
         echo "admin-pw-nas ${C[ADMIN_PW_NAS]}"
         echo "nas-ssh ${C[NAS_SSH]}"
