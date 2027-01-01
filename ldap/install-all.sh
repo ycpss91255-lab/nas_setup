@@ -29,7 +29,7 @@
 #
 # 參數(沒給的先用腳本最上面「預設值」區塊的值,那裡也空白才會問)
 #   --nas IP               NAS 位址(IP 或 ssh 設定名稱)
-#   --scan-user NAME       查詢用的 LDAP 帳號,預設 ldap-reader(不用再問)
+#   --scan-user NAME       查詢用的 LDAP 帳號,沒有預設值;第 1 步要用,沒給就問
 #   --domain DOMAIN        LDAP 網域
 #   --host [USER@]IP       目標機器與本機管理員,可重複或用逗號 a,b,c
 #   --ldap-admin NAME      第 2 步以後每一步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
@@ -49,7 +49,7 @@
 #   --no-docker-access     不做第 6 步(LDAP 帳號直接用 docker)
 #   --from N               從第 N 步開始(1-6),例如第 1 步做過了就 --from 2
 #   -y, --yes              所有確認都自動回答 y(這支開頭的確認也一樣)
-#   --password-stdin       密碼從標準輸入逐行讀，不用終端機(要搭配 -y),順序同互動:
+#   --password-stdin       密碼從標準輸入逐行讀，不用終端機(要搭配 -y，第 1 步須指定 --scan-user),順序同互動:
 #                          查詢帳號、每台機器(第二台起空行 = 沿用前一個輸入)、LDAP 帳號;
 #                          --from 2 以後只讀 LDAP 帳號
 #   -h, --help             顯示這份說明
@@ -63,7 +63,7 @@ set -euo pipefail
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_NAS=""                    # --nas,例如 192.168.1.10
-CFG_SCAN_USER="ldap-reader"    # --scan-user,查詢帳號
+CFG_SCAN_USER=""              # --scan-user,查詢帳號
 CFG_DOMAIN=""                 # --domain,例如 example.com
 CFG_HOSTS=""                  # --host,本機管理員@IP,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_LDAP_ADMIN=""             # --ldap-admin,第 2 步以後登入用、有 sudo 的 LDAP 帳號
@@ -175,6 +175,9 @@ MONITOR_SH="$(readlink -f "$DIR/../monitor/client/install-node-exporter.sh" 2>/d
 [ -n "$DOCKER_ACCESS" ] || DOCKER_ACCESS="$CFG_DOCKER_ACCESS"
 
 [[ "$FROM" =~ ^[1-6]$ ]] || die "--from 只能是 1、2、3、4、5、6"
+if [ "$FROM" -eq 1 ] && [ -z "$SCAN_USER" ]; then
+    [ -t 0 ] && [ "$PW_STDIN" != 1 ] || die "要給 --scan-user 指定查詢帳號"
+fi
 if [ "$PW_STDIN" = "1" ]; then
     [ ${#YES[@]} -gt 0 ] || die "--password-stdin 要搭配 -y"
     [ "$FROM" -gt 1 ] || { [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_SET" -eq 1 ]; } || die "--password-stdin 時 --allow-groups、--sudo-groups 要用參數給"
@@ -202,6 +205,8 @@ stop_at() { die "第 $1 步有機器失敗或被跳過${2:-},停止,後面的步
 ask() { local v; [ "$PW_STDIN" != "1" ] || die "--password-stdin 時 $2 要用參數給"; read -rp "$1" v; [ -n "$v" ] || die "$2 不能空白"; printf '%s' "$v"; }
 [ -n "$NAS" ]        || NAS="$(ask "NAS IP:" "NAS")"
 if [ "$FROM" -le 1 ]; then
+    [ -n "$SCAN_USER" ] || SCAN_USER="$(ask "查詢帳號:" "--scan-user")"
+    valid_name "$SCAN_USER" || die "查詢帳號名稱不正確:$SCAN_USER"
     [ -n "$DOMAIN" ] || DOMAIN="$(ask "LDAP 網域(例如 example.com):" "LDAP 網域")"
 fi
 if [ ${#HOSTS[@]} -eq 0 ]; then
@@ -273,7 +278,7 @@ SUB_IN=/dev/stdin; [ "$PW_STDIN" = "1" ] && SUB_IN=/dev/null
 
 if [ "$FROM" -le 1 ]; then
     echo; log "【第 1 步】LDAP 登入(install-sssd-ldap.sh)"
-    args=(--nas "${SCAN_USER:+${SCAN_USER}@}${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
+    args=(--nas "${SCAN_USER}@${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
     [ -z "$TLS_REQCERT" ] || args+=(--tls-reqcert "$TLS_REQCERT")
     [ -z "$ALLOW_GROUPS" ] || args+=(--allow-groups "$ALLOW_GROUPS")
     [ "$SUDO_SET" -eq 0 ] || args+=(--sudo-groups "$SUDO_GROUPS")
