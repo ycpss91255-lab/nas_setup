@@ -330,9 +330,18 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 ### 移除舊的本機帳號
 
-`new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用同一帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。
+用 `new-host.sh` 指定 `--login` 時，所有類別（含 DGX）都會在 `verify` 前的 `cleanup` 步驟移除安裝帳號和家目錄。`--remove-account` 只能指定同一個帳號。這一步只能從管理端用遠端模式執行，直接用 `here` 跑上線流程會停下。
 
-`dgx` 類別也一樣：用 `--login dgx` 上線時，廠商本機帳號 `dgx` 會在 `cleanup` 連同家目錄刪掉。下面是手動處理的做法（`--skip cleanup` 或要保留資料時）。
+管理端先確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用同一帳號登入執行 [remove-account.sh](remove-account.sh)。腳本會檢查管理帳號的 SSH 設定，確認 `getent` 查得到 `LDAP_CHECK_USER`，且沒有同名本機帳號，再檢查下列依賴。
+
+- 檢查 `/etc/systemd/system`、`/usr/lib/systemd/system`、`/lib/systemd/system`、`/run/systemd/system` 的服務單元與 drop-in，略過上線流程的 `onboard-*` 單元。`User=`、`Group=` 依完整名稱或數字 ID 比對，也檢查各設定值是否使用該帳號的家目錄或其下的路徑。
+- 檢查 `/etc/crontab` 和 `/etc/cron.d/*` 的使用者欄位是否為該帳號，以及個人 crontab 是否有排程。註解和環境設定不算排程。
+
+檢查沒過就停下，不結束程序也不刪除任何東西。有依賴時會列出檔案，處理後加 `--from cleanup` 接著做。全部通過後才結束該帳號的程序並執行 `userdel -r`。指令失敗或家目錄還在都算失敗。
+
+刪除成功或本機帳號已不存在時，若 `/etc/audit/rules.d/50-nas-audit.rules` 存在，腳本會重跑同目錄的 `host-audit.sh here`。若 `/etc/audit/plugins.d/syslog.conf` 設為 `active = no`，會加上 `--no-forward`。更新失敗會以非零結束碼停止，提示帳號已刪除並列出重跑指令。
+
+要保留資料時可加 `--skip cleanup`，改用以下手動流程。
 
 先確認管理帳號能用金鑰登入和 sudo、LDAP 帳號能登入，再取得本人同意。備份帳號檔及家目錄。同名同一人走[併入 LDAP](../ldap/README.md#併入-ldap--merge-to-ldap)，不同名依 [LDAP 搬移流程](../ldap/WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)搬移並比對檔案數與雜湊。尚不能刪除的帳號先停用。
 
@@ -610,7 +619,7 @@ sudo bash onboard/server-mode.sh remove
 
 `syslog` 設定完成後，`hostaudit` 用 auditd 監看 sudoers、SSH 設定、帳號檔案、systemd、cron 和其他 `/etc` 內容的寫入與屬性變更。一般路徑只監看安裝時已存在的項目。重要路徑只要父目錄存在就會加入規則，之後新建也會被監看。稽核事件透過 `audisp-syslog` 以 `authpriv.info` 送到本機 rsyslog。rsyslog 只將檔案異動相關紀錄（有鍵名的 `SYSCALL`、`PATH`、`CWD`、`PROCTITLE`）及稽核設定與服務事件（`CONFIG_CHANGE`、`DAEMON_*`）轉送到 NAS。核心會排除 `BPF` 紀錄，本機與 NAS 都不保留。其餘完整稽核紀錄保存在本機 `/var/log/audit/audit.log`。
 
-新增或刪除本機帳號後，請重跑 `sudo bash onboard/host-audit.sh here`，更新各帳號的 `~/.ssh/authorized_keys` 監看規則。若規則檔過期或不存在，`sudo bash onboard/host-audit.sh check` 會提示重跑 `here`。
+`remove-account.sh` 會自動更新已安裝的稽核規則。手動新增或刪除本機帳號後，請重跑 `sudo bash onboard/host-audit.sh here`，更新各帳號的 `~/.ssh/authorized_keys` 監看規則。若規則檔過期或不存在，`sudo bash onboard/host-audit.sh check` 會提示重跑 `here`。
 
 規則檔含 `-i`，載入時遇到不存在的路徑會略過並繼續，`audit-rules.service` 也會顯示成功。要知道有沒有少載入，請執行 `check`。
 

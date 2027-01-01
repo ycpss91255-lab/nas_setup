@@ -5,7 +5,9 @@ usage() {
     cat <<'TXT'
 上線完成後刪掉安裝系統時建立的本機帳號(連同家目錄),之後只用 LDAP 帳號和管理帳號。
 刪之前先確認:管理帳號只用 key 從實驗室網段登入的設定正確、LDAP 帳號用 getent 查得到;
-任何一項沒過就停下,不刪。刪之前先結束這個帳號的所有程序。
+再檢查 systemd 服務與 drop-in 的 User、Group（名稱或數字 ID）及家目錄路徑，略過 onboard-* 單元。
+也檢查系統 cron 的使用者欄位及個人排程（略過註解和環境設定）。
+有依賴就列出檔案並停下，不結束程序也不刪除。全部通過才結束該帳號的程序並刪除。
 
 用法(在目標機器上,用 root 執行):
   sudo bash remove-account.sh here --user NAME --admin ADMIN --subnet CIDR --ldap-user LDAP_USER
@@ -16,7 +18,9 @@ usage() {
   --ldap-user NAME   用來確認 LDAP 查得到的帳號(onboard.conf 的 LDAP_CHECK_USER)
   -h, --help         顯示這份說明
 
-帳號已經不在時不做事,結束碼 0。不刪 root、管理帳號、UID 小於 1000 的系統帳號,不在 /etc/passwd 的帳號(LDAP 帳號)不刪,結束碼 0。
+不刪管理帳號、UID 小於 1000 的系統帳號或 LDAP 帳號。
+刪除成功或本機帳號已不存在時，若已安裝稽核規則，會重跑同目錄的 host-audit.sh here。
+未啟用轉送時加 --no-forward。更新失敗會以非零結束碼停止，並列出重跑指令。
 TXT
     exit "${1:-1}"
 }
@@ -44,19 +48,98 @@ done
 [ -n "$SUBNET" ] || die "要給 --subnet"
 [ "$USER_NAME" != root ] && [ "$USER_NAME" != "$ADMIN" ] || die "不能刪 $USER_NAME"
 
+refresh_audit() {
+    [ -f /etc/audit/rules.d/50-nas-audit.rules ] || return 0
+    local args=(here)
+    local plugin=/etc/audit/plugins.d/syslog.conf
+    if [ -f "$plugin" ] && grep -Eiq '^[[:space:]]*active[[:space:]]*=[[:space:]]*no[[:space:]]*(#.*)?$' "$plugin"; then
+        args+=(--no-forward)
+    fi
+    bash "$DIR/host-audit.sh" "${args[@]}" ||
+        die "本機帳號 $USER_NAME 已刪除，稽核規則更新失敗，請重跑 sudo bash $DIR/host-audit.sh ${args[*]}"
+}
+
+dependencies() {
+    local dir file group personal="/var/spool/cron/crontabs/$USER_NAME"
+    local files=()
+    group="$(id -gn "$USER_NAME")" || return 1
+    for dir in /{etc,usr/lib,lib,run}/systemd/system; do
+        for file in "$dir"/*.service "$dir"/*.service.d/*.conf "$dir"/service.d/*.conf; do
+            [[ "$file" == "$dir"/onboard-* ]] && continue
+            [ -f "$file" ] && files+=("$file")
+        done
+    done
+    for file in /etc/crontab /etc/cron.d/* "$personal"; do
+        [ -f "$file" ] && files+=("$file")
+    done
+    awk -v user="$USER_NAME" -v uid="$uid" -v group="$group" -v gid="$gid" -v home="$home" -v personal="$personal" '
+        function uses_home(value, pos, before, after) {
+            if (home == "" || home == "/") return 0
+            while ((pos = index(value, home))) {
+                before = substr(value, 1, pos - 1)
+                value = substr(value, pos + length(home))
+                after = substr(value, 1, 1)
+                if (before ~ /(^|[[:space:]="\047:])-?$/ && (after == "" || after ~ /[\/[:space:]"\047:]/)) return 1
+            }
+            return 0
+        }
+        FNR == 1 { pending = "" }
+        /^[[:space:]]*($|[#;])/ || seen[FILENAME] { next }
+        FILENAME == personal || FILENAME ~ /^\/etc\/cron/ {
+            if (/^[[:space:]]*[[:alpha:]_][[:alnum:]_]*[[:space:]]*=/) next
+            if ($1 ~ /^@(reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)$/) field = 2
+            else if ($1 ~ /^[0-9*]/) field = 6
+            else next
+            if (FILENAME == personal ? NF >= field : (NF > field && $field == user)) {
+                print FILENAME
+                seen[FILENAME] = 1
+            }
+            next
+        }
+        {
+            $0 = pending $0
+            pending = ""
+            if (sub(/\\$/, " ")) {
+                pending = $0
+                next
+            }
+        }
+        /^[[:space:]]*[[:alnum:]]+[[:space:]]*=/ {
+            key = $1
+            sub(/=.*/, "", key)
+            sub(/^[^=]*=[[:space:]]*/, "")
+            sub(/[[:space:]]+$/, "")
+            if ((key == "User" && ($0 == user || $0 == uid)) ||
+                (key == "Group" && ($0 == user || $0 == group || $0 == gid)) || uses_home($0)) {
+                print FILENAME
+                seen[FILENAME] = 1
+            }
+        }
+    ' /dev/null "${files[@]}"
+}
+
 line="$(awk -F: -v u="$USER_NAME" '$1==u' /etc/passwd)"
 if [ -z "$line" ]; then
-    if getent passwd "$USER_NAME" >/dev/null 2>&1; then log "$USER_NAME 不是本機帳號(不在 /etc/passwd,例如已合併成 LDAP 帳號),不用刪"; exit 0; fi
-    log "已經沒有本機帳號 $USER_NAME,不用刪"
+    if getent passwd "$USER_NAME" >/dev/null 2>&1; then
+        log "$USER_NAME 不是本機帳號(不在 /etc/passwd,例如已合併成 LDAP 帳號),不用刪"
+    else
+        log "已經沒有本機帳號 $USER_NAME,不用刪"
+    fi
+    refresh_audit
     exit 0
 fi
-[ "$(cut -d: -f3 <<< "$line")" -ge 1000 ] || die "$USER_NAME 是系統帳號(UID 小於 1000),不刪"
+IFS=: read -r _ _ uid gid _ home _ <<< "$line"
+[ "$uid" -ge 1000 ] || die "$USER_NAME 是系統帳號(UID 小於 1000),不刪"
 
 bash "$DIR/admin-account.sh" check --user "$ADMIN" --subnet "$SUBNET" || die "管理帳號 $ADMIN 的檢查沒過,沒有刪 $USER_NAME"
 [ -n "$LDAP_USER" ] || die "沒有 LDAP 檢查帳號(onboard.conf 的 LDAP_CHECK_USER),沒有刪 $USER_NAME"
 getent passwd "$LDAP_USER" >/dev/null 2>&1 || die "getent 查不到 LDAP 帳號 $LDAP_USER,沒有刪 $USER_NAME"
 ! awk -F: -v u="$LDAP_USER" '$1==u{f=1} END{exit !f}' /etc/passwd || die "$LDAP_USER 是本機帳號,不能用來確認 LDAP,沒有刪 $USER_NAME"
 log "管理帳號 $ADMIN 檢查通過,LDAP 帳號 $LDAP_USER 查得到"
+
+deps="$(dependencies)" || die "無法檢查依賴，沒有刪 $USER_NAME"
+[ -z "$deps" ] || die "以下檔案仍依賴 $USER_NAME，沒有刪除帳號
+$deps"
 
 log "結束 $USER_NAME 的程序"
 pkill -KILL -u "$USER_NAME" 2>/dev/null || true
@@ -77,9 +160,9 @@ for d in /tmp/onboard.*; do
     rm -rf "$d"
 done
 log "刪除 $USER_NAME(連同家目錄)"
-home="$(cut -d: -f6 <<< "$line")"
 out="$(userdel -r "$USER_NAME" 2>&1)" || { printf '%s\n' "$out" >&2; die "userdel -r $USER_NAME 失敗,看上面的訊息"; }
 [ -z "$out" ] || grep -v 'mail spool' <<< "$out" >&2 || true
 ! awk -F: -v u="$USER_NAME" '$1==u{f=1} END{exit !f}' /etc/passwd || die "$USER_NAME 沒有刪掉(userdel 失敗)"
 [ -z "$home" ] || [ "$home" = / ] || [ ! -e "$home" ] || die "$USER_NAME 已刪除,但家目錄 $home 還在"
 log "已刪除 $USER_NAME"
+refresh_audit
