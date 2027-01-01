@@ -107,9 +107,7 @@ except FileNotFoundError:
 except (ValueError, AttributeError) as error:
     sys.exit(f"{path} 無法解析：{error}")
 if action == "remove":
-    keys = {"enabled", "defaultMaxUsedSpace", "defaultMinFreeSpace", "defaultReservedSpace"}
-    if isinstance(current, dict) and set(current) == keys and current["defaultReservedSpace"] == rest[0]:
-        del builder["gc"]
+    builder.pop("gc", None)
     if not builder:
         del config["builder"]
 else:
@@ -191,11 +189,15 @@ remove() {
     systemctl disable --now "$NAME.timer" 2>/dev/null || true
     rm -f "$SERVICE" "$TIMER" "$BIN"
     systemctl daemon-reload
-    if [ -e "$CONF" ]; then
-        write_conf remove "$RESERVED"
+    log "已移除定期清理"
+    [ -e "$CONF" ] || return 0
+    if limits && conf_py check "$MAX" "$FREE" "$RESERVED"; then
+        write_conf remove
         RESTORE=""
+        log "已移除建置快取上限"
+    else
+        log "$CONF 的內容不是本腳本寫的，或無法確認，保留不動"
     fi
-    log "已移除定期清理與建置快取上限"
 }
 
 [ $# -eq 1 ] || { [ $# -eq 0 ] && usage; die "不認得的參數：$2（請看 --help）"; }
