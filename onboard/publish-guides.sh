@@ -118,7 +118,7 @@ exit "$status"'
     for i in "${!KIT_PUBLISH[@]}"; do
         dest=${KIT_PUBLISH[i]%/}
         (
-            cd "$work/wifi"
+            cd "$1" || exit 1
             while read -r hash file; do
                 unsigned=0
                 if [[ $file == *.ps1 ]]; then
@@ -136,21 +136,29 @@ exit "$status"'
     done
 }
 
+resign=0
 if ((dry)); then
     step="Wi-Fi 比對"
-    resign=0
-    wifi_diff
+    wifi_diff "$work/wifi"
     step="SSH 比對"
     bash "$here/ssh-guide.sh" publish "${publish[@]}" --diff
     echo "預演完成，未寫入目的地"
     echo "預演不列出 Wi-Fi 發佈時會清掉的舊版檔案。"
-    if ((resign)); then
-        echo "有腳本要先重新簽章再發佈" >&2
-        exit 1
-    fi
 else
     step="SSH 檢查"
     bash "$here/ssh-guide.sh" publish "${publish[@]}" --diff >/dev/null
+    step="Wi-Fi 檢查"
+    wifi_diff "$CONF_OUT" > "$work/wifi.diff"
+    if ((resign)); then grep '^需重新簽章:' "$work/wifi.diff" >&2; fi
+fi
+
+if ((resign)); then
+    if ((dry)); then echo "預演未更新成品，請先正式執行一次產生成品。" >&2; fi
+    echo "有腳本要先重新簽章。請將 $CONF_OUT 裡的腳本簽章後放到目的地的相同位置，再執行一次。" >&2
+    exit 1
+fi
+
+if ((!dry)); then
     step="Wi-Fi 發佈"
     bash "$client/publish-kit.sh" --config "$wifi"
     step="SSH 發佈"
