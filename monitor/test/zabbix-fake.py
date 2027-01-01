@@ -76,6 +76,8 @@ def update(row, obj, params):
         for condition in params.get("filter", {}).get("conditions", []):
             if "value2" in condition and condition["conditiontype"] != "26":
                 raise mod.ApiError('unexpected parameter "value2"')
+            if "value" in condition and condition["conditiontype"] == "16":
+                raise mod.ApiError('unexpected parameter "value"')
     if obj == "trigger" and "triggerid" in row and row in seed["trigger"]:
         for _, name, key, _ in FUNCTION.findall(params.get("expression", "")):
             if not find_item(name, key):
@@ -222,6 +224,7 @@ def api(method, params):
             if obj == "action":
                 for condition in row.get("filter", {}).get("conditions", []):
                     condition.setdefault("value2", "")
+                    condition.setdefault("value", "")
             if obj == "trigger" and "selectTags" not in params:
                 row.pop("tags", None)
             if obj == "userdirectory":
