@@ -310,14 +310,22 @@ fi
 
     It '不認得的參數 <Bad> 停止' -ForEach @(
         @{ Bad = @('--lang') }, @{ Bad = @('--lang', 'fr') }, @{ Bad = @('setup', '--lang') }, @{ Bad = @('setup', 'extra') }
+        @{ Bad = @('--lang', 'en', 'remove') }
     ) {
         { & $source @Bad -Help *>&1 | Out-Null } | Should -Throw '*--lang en|zh*'
+    }
+
+    It '多餘參數不能當成動作，空白動作只顯示用法' {
+        { & $source -Rest remove -Guide $guide -User demo -Key $key -Yes *>&1 | Out-Null } | Should -Throw '*--lang en|zh*'
+        & $source -Action '' -Guide $guide -User demo -Key $key -Yes --lang en *>&1 | Out-String | Should -Match '^Usage'
+        $LASTEXITCODE | Should -Be 1
+        "$root/calls" | Should -Not -Exist
     }
 
     It '用 -File 執行時 <Arguments> 接受 --lang，並保留動作' -ForEach @(
         @{ Arguments = @('--lang', 'en'); Expected = 'Connection guide not found' }
         @{ Arguments = @('--lang', 'zh'); Expected = '找不到連線說明' }
-        @{ Arguments = @('setup', '--lang', 'en'); Expected = 'Connection guide not found' }
+        @{ Arguments = @('setup', '-User', 'demo', '-New', '~/.ssh/key one', '-Yes', '--lang', 'en'); HasGuide = $true; Expected = 'Error: Key already exists' }
         @{ Arguments = @('remove', '-New', 'x', '--lang', 'en'); HasGuide = $true; Expected = 'Error: remove requires -Key' }
         @{ Arguments = @('remove', '-New', 'x', '--lang', 'zh'); HasGuide = $true; Expected = '錯誤:remove 需要 -Key' }
     ) {
@@ -326,16 +334,14 @@ fi
         if ($HasGuide) { $path = "$root/README.md" }
         $previous = [Console]::OutputEncoding
         try {
-            [Console]::OutputEncoding = [Text.Encoding]::Default
+            [Console]::OutputEncoding = $LabUtf8
             $ErrorActionPreference = 'Continue'
             $text = & $shell -NoProfile -ExecutionPolicy Bypass -File $source -Guide $path @Arguments 2>&1 | Out-String
         } finally {
             [Console]::OutputEncoding = $previous
         }
         $LASTEXITCODE | Should -Be 1
-        if ($Expected -match '^[\x00-\x7f]+$' -or $env:OS -ne 'Windows_NT') {
-            $text | Should -Match ([regex]::Escape($Expected))
-        }
+        $text | Should -Match ([regex]::Escape($Expected))
     }
 
     It '英文模式的錯誤與提示沒有中文' {
