@@ -9,6 +9,7 @@
 - [檔案](#檔案)
 - [限制](#限制)
 - [一鍵部署](#一鍵部署)
+- [在現行服務旁邊測試](#在現行服務旁邊測試)
 - [部署(NAS 網頁)](#部署nas-網頁)
 - [維護](#維護)
 - [換上游 DNS](#換上游-dns)
@@ -102,7 +103,23 @@ bash dns/deploy.sh here --nas nas@192.0.2.2 --from ./backup/dns --replace
 bash dns/deploy.sh remove --nas nas@192.0.2.2
 ```
 
-一鍵部署尚未在 NAS 實機跑過。用指令建立的專案能否在 Container Station 網頁編輯 YAML 也尚未確認。
+2027-01-01 已在 NAS 上以[測試實例](#在現行服務旁邊測試)驗證部署、檢查、重跑、更新失敗、中斷還原和移除。還沒有用它接管現行的 DNS。用指令建立的專案能否在 Container Station 網頁編輯 YAML 也尚未確認。
+
+## 在現行服務旁邊測試
+
+四個動作都要一起指定 `--instance` 和 `--port`。名稱限 1 到 20 個小寫英文字母、數字或連字號，開頭不可用連字號。選擇 NAS 介面上 TCP 和 UDP 都未占用的埠（1024 到 65535），不用改 DHCP。
+
+以下範例建立專案與容器 `dns-test-1`，限制為 0.5 顆 CPU 和 128 MiB 記憶體。假設設定檔中的 NAS 位址為 `192.0.2.2`，主機清單有 `nas.lab.example.com`。
+
+```bash
+bash dns/deploy.sh plan --nas nas@192.0.2.2 --instance test-1 --port 1053 --conf dns/deploy.conf
+bash dns/deploy.sh here --nas nas@192.0.2.2 --instance test-1 --port 1053 --conf dns/deploy.conf
+bash dns/deploy.sh check --nas nas@192.0.2.2 --instance test-1 --port 1053
+dig +short @192.0.2.2 -p 1053 nas.lab.example.com
+bash dns/deploy.sh remove --nas nas@192.0.2.2 --instance test-1 --port 1053
+```
+
+移除後保留 `/share/Container/dns-test-1`。重用同名實例時，若要更新站點檔，在預覽與部署時加上 `--replace`。
 
 ## 部署(NAS 網頁)
 
