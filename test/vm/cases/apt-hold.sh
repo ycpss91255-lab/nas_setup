@@ -13,7 +13,8 @@ before() {
     chown root:adm "$F"
     apt_state > "$STATE/apt"
     check "套用前升級 timer" "$(timer_state)" "enabled active"
-    check "套用前 snap 沒有暫停" "$(snap_hold)" ""
+    snap_hold > "$STATE/snap"
+    check "套用前 snap 不是無限期暫停" "$(grep -cx forever "$STATE/snap")" 0
     bash "$REPO/onboard/apt-hold.sh" here >/dev/null
     check "apt-hold here 結束碼" "$?" 0
 }
@@ -28,5 +29,5 @@ after() {
     check "remove 結束碼" "$?" 0
     check "remove 後 apt.conf.d 和原本相同" "$(diff "$STATE/apt" <(apt_state) 2>&1)" ""
     check "remove 後升級 timer 恢復" "$(timer_state)" "enabled active"
-    check "remove 後 snap 不再暫停" "$(snap_hold)" ""
+    check "remove 後 snap 暫停期限和原本相同" "$(snap_hold)" "$(cat "$STATE/snap")"
 }
