@@ -1,0 +1,130 @@
+#!/usr/bin/env bats
+load helper
+
+@test "中斷只停止自己的群組，第二次中斷仍等 EXIT 清理並還原 trap" {
+    library <<'SH'
+task() {
+    trap 'sleep .4; echo done > cleaned' EXIT
+    echo "$BASHPID" > "$1"
+    while :; do sleep .1; done
+}
+trap 'echo original >> original' TERM INT HUP
+trap -p > before
+sleep 15 &
+other=$!
+parent=$BASHPID
+(
+    until [[ -s a ]]; do sleep .02; done
+    kill -TERM "$parent"
+    sleep .1
+    kill -INT "$parent"
+) &
+sender=$!
+rc=0
+mh_run --jobs 1 --grace 3 -- task a b || rc=$?
+[[ $rc == 143 && ${MH_STATE[a]} == stopped && ${MH_STATE[b]} == skipped ]]
+[[ ! -e b && ! -e original && $(cat cleaned) == done && ! -d /proc/$(cat a) ]]
+trap -p > after
+cmp before after
+wait "$sender"
+kill -0 "$other"
+kill "$other"
+wait "$other" || :
+SH
+}
+
+@test "忽略 TERM 的工作到寬限時間後才被強制結束" {
+    library <<'SH'
+task() {
+    trap '' TERM
+    echo "$BASHPID" > pid
+    exec sleep 30
+}
+parent=$BASHPID
+( until [[ -s pid ]]; do sleep .02; done; kill -HUP "$parent" ) &
+start=$SECONDS
+rc=0
+mh_run --grace 2 -- task a || rc=$?
+[[ $rc == 129 && ${MH_STATE[a]} == stopped && ! -d /proc/$(cat pid) ]]
+(( SECONDS - start >= 2 && SECONDS - start < 10 ))
+SH
+}
+
+@test "共用設定依序寫入，鎖逾時回傳 75，背景程序不持有鎖" {
+    library <<'SH'
+write() {
+    echo start >> order
+    until [[ -e release ]]; do sleep .05; done
+    sleep 6 </dev/null >/dev/null 2>&1 &
+    echo "$!" > child
+    echo end >> order
+}
+mh_shared write &
+first=$!
+until [[ -s order ]]; do sleep .02; done
+rc=0
+MH_LOCK_WAIT=1 mh_shared touch unexpected 2>err || rc=$?
+[[ $rc == 75 && ! -e unexpected && -s err ]]
+MH_LOCK_WAIT=2 mh_shared echo next >> order 2>waiting &
+second=$!
+until [[ -s waiting ]]; do sleep .02; done
+touch release
+wait "$first" "$second"
+[[ $(cat order) == $'start\nend\nnext' && $(wc -l < waiting) == 1 ]]
+kill "$(cat child)"
+SH
+}
+
+@test "十個共用設定命令同時讀改寫，十筆都保留" {
+    library <<'SH'
+update() {
+    local old
+    old=$(cat data)
+    sleep .05
+    printf '%s%s\n' "$old" "$1" > data
+}
+: > data
+pids=()
+for i in {0..9}; do
+    mh_shared update "$i" &
+    pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+[[ $(fold -w1 data | sort | tr -d '\n') == 0123456789 ]]
+SH
+}
+
+@test "共用設定保留 stdin，中斷時等待命令完成並保留原始結束碼" {
+    library <<'SH'
+write() {
+    read -r value
+    echo ready > ready
+    sleep .5
+    echo "$value" > done
+    return 9
+}
+parent=$BASHPID
+( until [[ -e ready ]]; do sleep .02; done; kill -INT "$parent" ) &
+rc=0
+mh_shared write <<<內容 2>err || rc=$?
+[[ $rc == 130 && $MH_SHARED_RC == 9 && $(cat done) == 內容 ]]
+grep -F '正在寫共用設定，寫完才會停' err
+SH
+}
+
+@test "拒絕其他使用者預先建立的共用鎖和符號連結" {
+    library <<'SH'
+unset XDG_RUNTIME_DIR
+lock=/tmp/nas_setup-shared-$UID.lock
+[[ ! -e $lock && ! -L $lock ]]
+trap 'rm -f "$lock"' EXIT
+touch target
+ln -s "$T/target" "$lock"
+if mh_shared touch unexpected; then exit 1; fi
+rm "$lock"
+touch "$lock"
+chown 65534 "$lock"
+if mh_shared touch unexpected; then exit 1; fi
+[[ ! -e unexpected ]]
+SH
+}
