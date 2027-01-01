@@ -1619,6 +1619,14 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     grep -q '^onboard/remove-account.sh here --user installer' "$T/log/steps"
 }
 
+@test "onboard here:dgx 類別用 --login dgx 時 cleanup 刪除 dgx" {
+    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nLDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    run h --class dgx --login dgx --from cleanup --remove-account dgx --admin-key-checked
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/remove-account.sh here --user dgx' "$T/log/steps"
+}
+
 @test "onboard here:--secrets-stdin 沒收到分隔行時停下,不做任何步驟" {
     run h --class cluster --until timesync --secrets-stdin < <(printf 'admin x\n')
     echo "$output"

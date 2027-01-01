@@ -7,6 +7,16 @@ setup() {
     mkdir -p "$T/onb"
     cp /repo/onboard/remove-account.sh "$T/onb/" 2>/dev/null || true
     printf '#!/bin/bash\necho "admin-account.sh $*" >> %s/log/calls\nexit "$(cat %s/admin-rc 2>/dev/null || echo 0)"\n' "$T" "$T" > "$T/onb/admin-account.sh"
+    rules=/etc/audit/rules.d/50-nas-audit.rules
+    plugin=/etc/audit/plugins.d/syslog.conf
+    unit=/etc/systemd/system/test-dgx.service
+    mkdir -p /etc/audit/{plugins.d,rules.d} /etc/systemd/system /etc/cron.d
+    for file in "$rules" "$plugin" /etc/crontab; do
+        if [ -f "$file" ]; then cp "$file" "$T/"; fi
+    done
+    rm -f "$rules"
+    stub host-audit.sh 'exit "$(cat "$T/audit-rc" 2>/dev/null || echo 0)"'
+    cp "$T/bin/host-audit.sh" "$T/onb/"
     stub pkill 'exit 1'
     useradd -m -s /bin/bash installer
     printf '#!/bin/bash\nif [ "$1 $2" = "passwd ldapuser" ]; then echo "ldapuser:*:20001:20001::/home/ldapuser:/bin/bash"; exit 0; fi\nexec /usr/bin/getent "$@"\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
@@ -16,6 +26,13 @@ teardown() {
     setup_ok || return 0
     userdel -r installer 2>/dev/null || true
     userdel localonly 2>/dev/null || true
+    userdel -r dgx 2>/dev/null || true
+    rm -f "$unit" "$unit.d/test.conf" /etc/cron.d/test-dgx /var/spool/cron/crontabs/installer
+    rmdir "$unit.d" 2>/dev/null || true
+    for file in "$rules" "$plugin" /etc/crontab; do
+        rm -f "$file"
+        if [ -f "$T/${file##*/}" ]; then restore "$T/${file##*/}" "$file"; fi
+    done
     common_teardown
 }
 r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
@@ -28,6 +45,7 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     [ ! -e /home/installer ]
     calls | grep -qx 'admin-account.sh check --user opsadmin --subnet 192.0.2.0/24'
     calls | grep -qx 'pkill -KILL -u installer'
+    ! calls | grep -q host-audit.sh || false
 }
 
 @test "remove-account:管理帳號檢查沒過時不刪,停下說明" {
@@ -128,4 +146,100 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     [ "$status" -eq 0 ]
     [ -d "$d" ]
     rm -rf "$d"
+}
+
+blocked() {
+    run r --user "$1" --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"沒有刪"* && "$output" == *"$2"* ]]
+    id "$1"
+    ! calls | grep -q pkill || false
+}
+
+@test "remove-account:服務使用 dgx 時列出單元,不結束程序也不刪" {
+    useradd -m dgx
+    printf '[Service]\nUser=dgx\n' > "$unit"
+    blocked dgx test-dgx.service
+}
+
+@test "remove-account:dgx-dashboard-service-user 和它的家目錄不影響刪除 dgx" {
+    useradd -m dgx
+    printf '[Service]\nUser=dgx-dashboard-service-user\nWorkingDirectory=/home/dgx-dashboard-service-user\n' > "$unit"
+    run r --user dgx --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    ! id dgx 2>/dev/null || false
+}
+
+@test "remove-account:服務 drop-in 指定帳號時不刪" {
+    mkdir -p "$unit.d"
+    printf '[Service]\nUser = installer\n' > "$unit.d/test.conf"
+    blocked installer test-dgx.service.d/test.conf
+}
+
+@test "remove-account:服務使用 UID、群組或家目錄時不刪" {
+    for setting in "User=$(id -u installer)" Group=installer "Group=$(id -g installer)" \
+        'ExecStartPre=/bin/sh /home/installer/start' WorkingDirectory=/home/installer EnvironmentFile=-/home/installer/env; do
+        printf '[Service]\n%s\n' "$setting" > "$unit"
+        blocked installer test-dgx.service
+    done
+}
+
+@test "remove-account:cron.d 和系統 crontab 指定帳號時不刪" {
+    echo '0 2 * * * installer /bin/true' > /etc/cron.d/test-dgx
+    blocked installer /etc/cron.d/test-dgx
+    rm /etc/cron.d/test-dgx
+    echo '@reboot installer /bin/true' > /etc/crontab
+    blocked installer /etc/crontab
+}
+
+@test "remove-account:個人 crontab 有排程時不刪,只有註解和環境設定時可刪" {
+    mkdir -p /var/spool/cron/crontabs
+    file=/var/spool/cron/crontabs/installer
+    echo '@daily /bin/true' > "$file"
+    blocked installer "$file"
+    printf '  # @daily /bin/true\nMAILTO=root\n' > "$file"
+    run r --user installer --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    ! id installer 2>/dev/null || false
+}
+
+enable_audit() {
+    touch "$rules"
+    echo "active = $1" > "$plugin"
+}
+
+@test "remove-account:刪除後才更新稽核規則" {
+    enable_audit yes
+    stub userdel 'exec /usr/sbin/userdel "$@"'
+    run r --user installer --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    [ "$(calls | tail -n 2)" = $'userdel -r installer\nhost-audit.sh here' ]
+}
+
+@test "remove-account:更新稽核規則時保留 --no-forward" {
+    enable_audit no
+    run r --user installer --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'host-audit.sh here --no-forward'
+}
+
+@test "remove-account:稽核更新失敗時說明帳號已刪,重跑時補更新" {
+    enable_audit yes
+    echo 1 > "$T/audit-rc"
+    run r --user installer --ldap-user ldapuser
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"已刪"* && "$output" == *"host-audit.sh here"* ]]
+    ! id installer 2>/dev/null || false
+    rm "$T/audit-rc"
+    run r --user installer --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -cx 'host-audit.sh here')" -eq 2 ]
+}
+
+@test "remove-account:只剩 LDAP 同名帳號時也更新稽核規則" {
+    enable_audit no
+    run r --user ldapuser --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'host-audit.sh here --no-forward'
 }
