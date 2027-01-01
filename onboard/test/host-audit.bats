@@ -724,6 +724,7 @@ ev() {
         ev f7 etc-change /usr/bin/dpkg | sed 's/comm=tool/comm=a exe=b/'
         ev f8 etc-change-x /usr/bin/dpkg
         ev f9 etc-change /usr/bin/dpkg docker-default
+        ev f12 etc-change /usr/bin/dpkg | sed 's/success=yes exit=3/success=no exit=EACCES(Permission denied)/'
         ev f10 etc-change /usr/bin/dpkg runc
         ev f11 etc-change /usr/bin/dpkg | sed 's/subj=unconfined //'
     } > "$T/want"
