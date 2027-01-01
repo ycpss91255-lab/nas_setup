@@ -313,6 +313,7 @@ remove() {
         if systemctl is-active --quiet auditd; then restart_auditd; settle_rules; fi
     fi
     rm -f "$DROPIN"
+    rmdir "${DROPIN%/*}" 2>/dev/null || true
     systemctl daemon-reload
     if [ -f "$FILTER" ]; then
         rm -f "$FILTER"

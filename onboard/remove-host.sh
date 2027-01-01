@@ -39,7 +39,7 @@ CONFDIR="$(dirname "$REPO")/conf"
 CONFIG="$CONFDIR/onboard.conf"
 AH_CONF="${ADD_HOST_CONF:-$CONFDIR/add-host.conf}"
 NAME="" ADMIN="" PROTECT="" IP_ARG="" NAS_USER="" NAS_PW="" SUDO_PW="" GUIDE_CONF=""
-APPLY=0 OFFLINE=0 DONE_HOST=0
+APPLY=0 OFFLINE=0 DONE_HOST=0 HERE=0
 WORK="" REMOTE="" TEMP=""
 HOST_SSH=()
 
@@ -52,7 +52,7 @@ cleanup() {
     fi
     if [[ -n $TEMP ]]; then rm -f -- "$TEMP" || rc=1; fi
     if [[ -n $WORK ]]; then rm -rf -- "$WORK" || rc=1; fi
-    if ((rc == 1 || rc == 3)); then echo "修好後再跑一次同一個指令會接著做" >&2; fi
+    if ((rc == 1 || (rc == 3 && !HERE))); then echo "修好後再跑一次同一個指令會接著做" >&2; fi
     exit "$rc"
 }
 trap 'cleanup "$?" unexpected' EXIT
@@ -67,6 +67,21 @@ check_name() {
         [[ $account =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]] || die "管理帳號不正確"
         case "$account" in nas-gpu-exporter|malcontent-webd|malcontent-timer-ext-agent|malcontent-timerd) die "管理帳號與服務帳號同名" ;; esac
     done
+}
+
+check_protected_account() {
+    local account=$1 role=$2 name linger=/etc/rootless-docker/auto-linger
+    if [[ -f $linger ]]; then
+        while read -r name || [[ -n $name ]]; do
+            [[ $name == "$account" ]] || continue
+            echo "${role}列在 rootless Docker 的自動 linger 名單，請先從 $linger 移除該帳號" >&2
+            exit 3
+        done < "$linger"
+    fi
+    if [[ " $(id -Gn "$account" 2>/dev/null) " == *" nas-gpu-exporter "* ]]; then
+        echo "${role}是 nas-gpu-exporter 群組成員，停止移除" >&2
+        exit 3
+    fi
 }
 
 check_sudo_rules() {
@@ -175,6 +190,8 @@ here() {
     done
     check_name
     check_host here
+    check_protected_account "$ADMIN" 登入管理帳號
+    if [[ -n $PROTECT ]]; then check_protected_account "$PROTECT" 備援管理帳號; fi
     if ((check_only)); then return 0; fi
     check_sudo_rules
     module monitor/client/remove-gpu-exporter.sh here
@@ -204,6 +221,7 @@ here() {
 }
 
 if [[ ${1:-} == here && ( ${2:-} == --name || ${2:-} == --admin || ${2:-} == --check-only ) ]]; then
+    HERE=1
     shift
     here "$@"
     exit 0
@@ -476,6 +494,7 @@ if [[ -z $IP && $network_status == 已經沒有 && $st_exists == 0 ]]; then
     if [[ $guide_status == 未涵蓋 || ! -f $ROOT/monitor/zabbix/add-node.sh ]]; then gone_rc=2; fi
     if ((APPLY && gone_rc == 0)); then clean_known "$ALIAS"; fi
     echo "已移除 $NAME：DHCP、DNS、SSH 設定、主機清單都沒有這台，也沒有未完成的狀態檔"
+    echo "查不到 IP，未核對 NFS 允許名單與 Zabbix"
     if [[ $guide_status == 未涵蓋 ]]; then echo "未涵蓋　SSH 連線說明清單（沒有設定檔，無法核對）"; fi
     if [[ ! -f $ROOT/monitor/zabbix/add-node.sh ]]; then echo "未涵蓋　Zabbix 與 nodes.yml（缺少 add-node.sh，無法核對）"; fi
     cleanup "$gone_rc"
@@ -607,13 +626,22 @@ probe_host() {
     fi
     if [[ -n $identity ]]; then
         if [[ $identity == \~/* ]]; then identity="$HOME/${identity:2}"; fi
-        HOST_SSH+=(-i "$identity" -o IdentitiesOnly=yes)
+        HOST_SSH+=(-i "$identity")
+    fi
+    if [[ $ADMIN == "${C[ADMIN_USER]:-}" ]]; then
+        HOST_SSH+=(-o IdentitiesOnly=no)
+    elif [[ -n $identity ]]; then
+        HOST_SSH+=(-o IdentitiesOnly=yes)
     fi
     HOST_SSH+=("$ADMIN@$target")
     {
         echo 'set -euo pipefail'
         declare -f homes check_host
-        printf 'NAME=%q ADMIN=%q\ncheck_host preview\n' "$NAME" "$ADMIN"
+        printf 'NAME=%q ADMIN=%q\n' "$NAME" "$ADMIN"
+        if ((!APPLY)); then
+            echo 'getent -s files passwd "$ADMIN" >/dev/null || echo "登入帳號不是本機帳號，--apply 會因此停下，要改用本機管理帳號" >&2'
+        fi
+        echo 'check_host preview'
     } | "${HOST_SSH[@]}" 'bash -s' || rc=$?
     case $rc in
         0|3) blocked=$rc ;;
@@ -787,7 +815,10 @@ if [[ $host_status == 沒有清到* || $z_status == 未涵蓋 || $guide_status =
     final_rc=2
 fi
 if ((final_rc)); then
-    [[ ! -f $HOME/.ssh/known_hosts ]] || echo "還有沒完成的項目，保留 $HOME/.ssh/known_hosts 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
+    if [[ -f $HOME/.ssh/known_hosts ]]; then
+        echo "還有沒完成的項目，保留 $HOME/.ssh/known_hosts 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
+        echo "主機重裝後若要用同名重新上線，請先執行 ssh-keygen -R $ALIAS"
+    fi
 else
     clean_known "$ALIAS" "$IP"
 fi
