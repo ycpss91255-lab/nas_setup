@@ -44,7 +44,7 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
-    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
+    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/local/bin/docker-clean /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
     rm -rf /run/rootless-docker
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
     rm -rf /var/lib/rootless-docker /run/user/1000005 /etc/nvidia-container-runtime /etc/rootless-docker
