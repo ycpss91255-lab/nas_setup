@@ -1067,6 +1067,9 @@ remote_main() {
         if [ "$restoring" = 1 ]; then echo "  不用還原  $i(沒有還原記錄)"; else echo "  不用改  $i(沒有撞號的本機帳號)"; fi
     done
     for i in "${bad[@]}";  do echo "  跳過    $i"; done
+    if [ "$restoring" = 1 ] && [ "$DRY_RUN" = 0 ] && [ "$ALLOW_BIND_MOUNTS" = 0 ] && [ ${#bad[@]} -gt 0 ]; then
+        die "有機器未通過檢查，整批停止還原，沒有修改任何東西。請修好問題、從 --host 移除未通過的機器，或加上 --allow-bind-mounts 後重跑"
+    fi
     if [ ${#ok[@]} -eq 0 ]; then
         [ ${#bad[@]} -eq 0 ] && { [ "$restoring" = 1 ] || log "都不需要改號"; exit 0; }
         die "沒有可以修改的機器,沒有修改任何東西"
