@@ -4,7 +4,7 @@ load helper
 @test "中斷只停止自己的群組，第二次中斷仍等 EXIT 清理並還原 trap" {
     library <<'SH'
 task() {
-    trap 'sleep .4; echo done > cleaned' EXIT
+    trap 'echo start > cleaning; while [[ ! -e second && -d /proc/$parent ]]; do sleep .02; done; sleep .4; echo done > cleaned' EXIT
     echo "$BASHPID" > "$1"
     while :; do sleep .1; done
 }
@@ -16,17 +16,16 @@ parent=$BASHPID
 (
     until [[ -s a ]]; do sleep .02; done
     kill -TERM "$parent"
-    sleep .1
+    until [[ -s cleaning ]]; do kill -0 "$parent"; sleep .02; done
     kill -INT "$parent"
+    touch second
 ) &
-sender=$!
 rc=0
 mh_run --jobs 1 --grace 3 -- task a b || rc=$?
 [[ $rc == 143 && ${MH_STATE[a]} == stopped && ${MH_STATE[b]} == skipped ]]
 [[ ! -e b && ! -e original && $(cat cleaned) == done && ! -d /proc/$(cat a) ]]
 trap -p > after
 cmp before after
-wait "$sender"
 kill -0 "$other"
 kill "$other"
 wait "$other" || :

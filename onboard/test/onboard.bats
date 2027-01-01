@@ -580,6 +580,14 @@ stage_monitor() {
     [[ "$output" == *"install-docker-access.sh remove"* ]]
 }
 
+@test "onboard:範例設定的 jump 類別掛個人與共用資料夾" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-nas-folders.sh install' <<< "$output" | grep -q -- '--personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share '
+    grep 'onboard/verify.sh here' <<< "$output" | grep -Evq -- '--no-shared|--no-folders'
+}
+
 @test "onboard:範例設定的 dgx 類別也裝 rootless docker,拿掉 LDAP 群組的 rootful 權限" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class dgx --name node-01 --dry-run
     echo "$output"
