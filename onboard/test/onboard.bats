@@ -6,6 +6,7 @@ setup() {
     common_setup
     unset APT_CONFIG
     stub pgrep 'exit 1'
+    stub systemctl '[ "$1" = list-units ]'
     echo 00000000-0000-4000-8000-000000000001 > "$T/boot_id"
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
@@ -981,7 +982,7 @@ stub_early_systemd_exit() {
 
 one_host_stubs() {
     stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; [ "$1" = list-units ]'
     stub nmcli 'case "$*" in *"GENERAL.CON-UUID device show eth1") echo u-1 ;; *"ipv4.method connection show uuid u-1") cat "$T/method" 2>/dev/null || echo auto ;; "connection up uuid u-1 ifname eth1") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00"; echo "2: eth1: <BROADCAST> mtu 1500 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev eth1") if [ -f "$T/renewed" ]; then echo "2: eth1    inet 192.0.2.45/24 brd 192.0.2.255 scope global eth1"; else echo "2: eth1    inet 192.0.2.160/24 brd 192.0.2.255 scope global eth1"; fi ;; esac'
     printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
@@ -1089,7 +1090,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:--one-session 的網卡由 systemd-networkd 管理時,用 reconfigure 重新要 IP(renew 只續舊租約,換不到保留的 IP)" {
     one_host_stubs
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; [ "$1" = list-units ]'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
     stub networkctl 'case "$*" in --help) echo "  reconfigure DEVICES..." ;; "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
@@ -1105,7 +1106,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:--one-session 的 systemd-networkd 沒有 networkctl reconfigure 時,在任何步驟前就停止" {
     one_host_stubs
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; [ "$1" = list-units ]'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
     stub networkctl 'case "$*" in --help) echo "  status DEVICES..." ;; esac'
     mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
@@ -1124,7 +1125,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:--one-session 換到保留的 IP 後重新啟動執行中的 sssd,驗證時 LDAP 不會因為剛換 IP 而離線" {
     one_host_stubs
-    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; "is-active --quiet sssd") exit 0 ;; "try-restart sssd") echo sssd-restart >> "$T/log/steps"; exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; "is-active --quiet sssd") exit 0 ;; "try-restart sssd") echo sssd-restart >> "$T/log/steps"; exit 0 ;; esac; [ "$1" = list-units ]'
     run one_here --session-id t22 --bind-pw-file "$T/bind"
     echo "$output"
     rm -f /var/log/onboard/t22.*
@@ -1147,7 +1148,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 @test "onboard here:--one-session 的 systemd-run 沒有啟動成功時,密碼暫存目錄也會清掉" {
     one_host_stubs
     stub systemd-run 'exit 1'
-    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive; exit 0 ;; esac; exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive; exit 0 ;; esac; [ "$1" = list-units ]'
     before="$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)"
     run one_here --session-id t24 --bind-pw-file "$T/bind"
     echo "$output"
@@ -1160,7 +1161,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemd-run 'exit 1'
     for st in activating ""; do
-        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t25\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo '$st'; [ -n '$st' ] || exit 1 ;; esac; exit 1"
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t25\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo '$st'; [ -n '$st' ] || exit 1 ;; esac; [ \"\$1\" = list-units ]"
         rm -f "$T/launched"
         before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         run one_here --session-id t25 --bind-pw-file "$T/bind"
@@ -1177,7 +1178,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemd-run 'exit 0'
     for st in active inactive; do
-        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; exit 1"
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; [ \"\$1\" = list-units ]"
         rm -f "$T/launched"
         before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         run one_here --session-id t32 --bind-pw-file "$T/bind"
@@ -1192,7 +1193,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 @test "onboard here:--one-session 查 unit 狀態的指令失敗時,就算有輸出也不刪密碼暫存目錄" {
     one_host_stubs
     stub systemd-run 'exit 1'
-    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t29") [ -f "$T/launched" ] || { echo inactive; touch "$T/launched"; exit 0; }; echo inactive; exit 1 ;; esac; exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t29") [ -f "$T/launched" ] || { echo inactive; touch "$T/launched"; exit 0; }; echo inactive; exit 1 ;; esac; [ "$1" = list-units ]'
     before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
     run one_here --session-id t29 --bind-pw-file "$T/bind"
     echo "$output"
@@ -1205,7 +1206,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:同一個 session 的 unit 還在跑時一開始就停,不建密碼暫存目錄" {
     one_host_stubs
-    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t26") echo active ;; esac; exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t26") echo active ;; esac; [ "$1" = list-units ]'
     before="$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)"
     run one_here --session-id t26 --bind-pw-file "$T/bind"
     echo "$output"
