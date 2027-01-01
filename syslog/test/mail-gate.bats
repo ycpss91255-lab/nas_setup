@@ -172,6 +172,36 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     [ "$(pri_of MARK-ALL-01)" = 11 ]
 }
 
+@test "執行中才斷線後停止 rsyslog，重新啟動後每次最多漏一筆" {
+    local round got
+    install_syslog
+    for round in $(seq 6); do
+        systemctl stop rsyslog
+        rm -f /var/spool/rsyslog/nas_fwd*
+        receiver_stop
+        receiver_start
+        systemctl start rsyslog
+        logger -t lab-uplink -p user.err "MARK-READY-$round"
+        wait_mark "MARK-READY-$round"
+        receiver_stop
+        sleep 0.3
+        seq -f "MARK-DROP-$round-%03g" 300 > "$S/drop"
+        logger -t lab-uplink -p user.err -f "$S/drop"
+        sleep 2
+        systemctl stop rsyslog
+        receiver_start
+        systemctl start rsyslog
+        logger -t lab-uplink -p user.err "MARK-END-$round"
+        wait_mark "MARK-END-$round"
+        sleep 2
+        got="$(grep -ao "MARK-DROP-$round-[0-9]*" "$S/received" | sort -u | wc -l)"
+        echo "第 $round 輪收到 $got 筆"
+        [ "$got" -ge 299 ] || bad=1
+        [ "$(grep -ac "MARK-DROP-$round-" "$S/received")" = "$got" ]
+    done
+    [ -z "${bad:-}" ]
+}
+
 write_legacy_conf() {
     cat > /etc/rsyslog.d/90-nas-syslog.conf <<'EOF'
 if ($syslogfacility-text == "auth" or $syslogfacility-text == "authpriv" or $syslogseverity <= 4) then {

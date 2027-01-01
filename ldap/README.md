@@ -869,6 +869,7 @@ sudo bash install-rootless-docker.sh remove
 | cgroup 委派 | `/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf`:`Delegate=cpu cpuset io memory pids`,新的 user manager 才生效 | #64 決定 3、#203 沒有 cpuset/io |
 | `DOCKER_HOST` | `/etc/profile.d/rootless-docker.sh` 對 rootless 帳號設成 `unix:///run/user/<uid>/docker.sock`;已經有 `DOCKER_HOST` 時不動 | |
 | `docker` 指令 | `/usr/local/bin/docker` 連到 `/usr/local/sbin/lab-rootless-docker`:rootless 帳號沒設 `DOCKER_HOST`/`DOCKER_CONTEXT` 時指向自己的 socket,socket 不在就 `systemctl --user enable --now docker` 再等 socket;其他帳號(root、管理帳號)直接執行 `/usr/bin/docker` | |
+| `docker-clean` 指令 | [`docker-clean.sh`](docker-clean.sh)：使用者清理自己的 rootless docker，用法見 [USAGE.md](../USAGE.md#清理-docker-空間)。不接受 root，不會自動執行，也不會連到系統 docker。預設裝系統一份 `/usr/local/bin/docker-clean`，由 `here` 一起裝；已部署的主機可以只執行 `sudo bash docker-clean.sh install`。移除用 `sudo docker-clean remove`。使用者也能自己裝在 `~/.local/bin`，兩種的程式相同 | #752 決定 |
 | GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86、Jetson 實機 OK |
 | AppArmor | 不改。Ubuntu 26.04 的 `apparmor` 套件內建 `/etc/apparmor.d/rootlesskit`(路徑 `/usr/bin/rootlesskit`),`kernel.apparmor_restrict_unprivileged_userns=1` 時不用調整就能啟動;`check` 只回報狀態 | #64 實測 |
 
