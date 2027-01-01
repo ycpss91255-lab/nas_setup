@@ -88,7 +88,7 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
 @test "server-mode:csv 包含必刪的桌面套件與 snap,保留伺服器套件" {
     local csv=/repo/onboard/server-mode.csv name patterns
     for name in ubuntu-desktop ubuntu-desktop-minimal gdm3 gnome-mines aisleriot gnome-sudoku gnome-mahjongg \
-                thunderbird rhythmbox shotwell cheese remmina; do
+                firefox thunderbird rhythmbox shotwell cheese remmina; do
         grep -Fxq "remove-apt,$name" "$csv"
     done
     grep -q '^remove-apt,libreoffice-' "$csv"
