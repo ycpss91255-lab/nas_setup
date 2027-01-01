@@ -1248,7 +1248,7 @@ case "${!#}" in
         echo probe >> "$T/log/probes"
         [[ "$*" == *StrictHostKeyChecking=yes* ]] || exit 1
         if [[ "$*" == *opsadmin@* ]]; then
-            [[ "$*" == *PreferredAuthentications=publickey* && "$*" == *"-i $T/key"* ]] || exit 1
+            [[ "$*" == *PreferredAuthentications=publickey* && "$*" == *IdentitiesOnly=no* && "$*" == *"-i $T/key"* ]] || exit 1
             [[ "$*" != *IdentitiesOnly=yes* && "$*" != *PubkeyAuthentication=no* && -z "${ONBOARD_SSH_PW:-}" ]] || exit 1
         else
             [[ "$*" == *NumberOfPasswordPrompts=1* ]] || exit 1

@@ -2072,6 +2072,7 @@ personal() {
     [ "$status" -eq 0 ]
     calls | grep -q 'PreferredAuthentications=publickey.*opsadmin@.*sudo -S.*--until admin'
     [[ "$(calls)" != *IdentitiesOnly=yes* && "$(calls)" != *PubkeyAuthentication=no* ]]
+    [ "$(calls | grep opsadmin@ | grep -Fvc -- '-o IdentitiesOnly=no')" -eq 0 ]
     [ ! -f "$T/askpass-out" ]
     [ "$(cat "$T/stdin-0")" = $'login-s3cret\n--onboard-secrets--\nadmin admin-s3cret' ]
 }

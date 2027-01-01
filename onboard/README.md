@@ -39,7 +39,7 @@
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC>
 ```
 
-重新上線時，將 `--login` 設為 onboard 設定檔中 `ADMIN_USER` 的值。可先用 `ssh-add <備援私鑰路徑>` 把金鑰載入 ssh-agent，或使用 `SSH_IDENTITY` 指定的金鑰。這個帳號只用金鑰登入，`--login-pw-file` 或開始前輸入的登入密碼只給 sudo。已有帳號仍會執行 `admin`，`cleanup` 會保留帳號和家目錄，不要求 `LDAP_CHECK_USER`。設定了 `SESSION_USER` 時，從 `reboot` 起照常改用個人帳號。
+重新上線時，將 `--login` 設為 onboard 設定檔中 `ADMIN_USER` 的值。先用 `ssh-add <備援私鑰路徑>` 把它的金鑰載入 ssh-agent。沒設定 `SESSION_USER` 時，也可以用 `SSH_IDENTITY` 指定的金鑰；有設定時那是個人金鑰，不能登入這個帳號。這個帳號只用金鑰登入，`--login-pw-file` 或開始前輸入的登入密碼只給 sudo。已有帳號仍會執行 `admin`，`cleanup` 會保留帳號和家目錄，不要求 `LDAP_CHECK_USER`。設定了 `SESSION_USER` 時，從 `reboot` 起照常改用個人帳號。
 
 單台主機可把類別填成 `auto`，必須提供 `--login`。請先把 `AUTO_CLASS_NVIDIA` 和 `AUTO_CLASS_OTHER` 設成已有的類別。`--dry-run` 不登入主機，請直接指定類別。
 
