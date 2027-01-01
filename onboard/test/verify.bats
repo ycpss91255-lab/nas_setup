@@ -229,13 +229,12 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 
 folders_here() {
     stub findmnt 'while [ $# -gt 0 ] && [ "$1" != -M ]; do shift; done; grep "^$2 " "$T/live" | cut -d" " -f2- | grep .'
-    stub getent 'case "$2" in nas|nas-old) echo "192.0.2.10 STREAM $2" ;; other) echo "192.0.2.99 STREAM $2" ;; *) exit 2 ;; esac'
+    stub getent 'case "$2" in nas|nas-old) echo "192.0.2.10 STREAM $2" ;; other) echo "192.0.2.99 STREAM $2" ;; multi) printf "192.0.2.10 STREAM multi\n192.0.2.99 STREAM multi\n" ;; *) exit 2 ;; esac'
     cp -a /etc/fstab "$T/fstab.orig"
     printf '# BEGIN nas-folders\n' > /etc/fstab
     for f in "$@"; do printf '%s:/%s /mnt/nas/%s nfs4 nofail 0 0\n' "${FROM:-nas}" "${f%=*}" "${f#*=}" >> /etc/fstab; done
     printf '# END nas-folders\n' >> /etc/fstab
     [ -e "$T/live" ] || sed -n 's|^\([^ ]*\) \(/mnt/nas/[^ ]*\) .*|\2 \1 rw,addr=192.0.2.10|p' /etc/fstab > "$T/live"
-    export T
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --nas nas --folders homes,lab-share,public-share \
         --skip hostname,admin,tailscale,timesync,apthold,ldap,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
     cat "$T/fstab.orig" > /etc/fstab
@@ -293,6 +292,20 @@ folders_here() {
     [[ "$output" == *"NG   /mnt/nas/homes 實際掛載的是 nas:/homes(192.0.2.99)"* ]]
     [[ "$output" == *"NG   /mnt/nas/lab-share 實際掛載的是 nas:/old-share(192.0.2.10)"* ]]
     [[ "$output" == *"OK   已掛載 /mnt/nas/public-share"* ]]
+}
+
+@test "verify:fstab 來源有多個位址,實際掛在設定以外的 NAS 時列為問題" {
+    for f in homes lab-share public-share; do echo "/mnt/nas/$f multi:/$f rw,addr=192.0.2.99"; done > "$T/live"
+    FROM=multi folders_here homes lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   /mnt/nas/homes 實際掛載的是 multi:/homes(192.0.2.99)"* ]]
+}
+
+@test "verify:查不到 fstab 來源的位址時說明無法核對" {
+    FROM=nas-gone folders_here homes lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   查不到 nas-gone 的位址,無法核對 /mnt/nas/homes 的來源"* ]]
+    [[ "$output" != *"不是設定的 NAS"* ]]
 }
 
 @test "verify:fstab 有列但沒有掛載時列為問題" {
