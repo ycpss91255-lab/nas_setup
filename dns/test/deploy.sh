@@ -294,6 +294,7 @@ case " $* " in
             exit 1
         fi ;;
     *" compose "*" up "*)
+        if [ "$(cat /home/nas/fault)" = manual ] && grep -q manual /share/Container/dns/lab.hosts; then exit 1; fi
         if cmp -s /home/nas/changed/lab.hosts /share/Container/dns/lab.hosts; then
             case "$(cat /home/nas/fault)" in
                 kill) kill -KILL "$(cat /home/nas/deploy.pid)" ;;
@@ -338,6 +339,15 @@ check "還原原始權限" 604 "$(nas stat -c %a "$dir/lab.hosts")"
 answers
 finished
 nas chmod 644 "$dir/lab.hosts"
+interrupt_up
+nas bash -c "echo manual > fault; echo '198.51.100.24 manual.lab.example.com' >> '$dir/lab.hosts'"
+run_case "中斷後有人改過主機清單，重跑失敗時先備份" 1 deploy here --from changed -y
+nas cmp good/lab.hosts "$dir/lab.hosts"
+backup="$(nas bash -c "grep -l manual '$dir'/lab.hosts.bak-*")"
+check "人工修改的備份權限" 600 "$(nas stat -c %a "$backup")"
+mentions "$backup"
+answers
+finished
 nas bash -c 'echo verify > fault'
 run_case "還原後無法驗證映像檔時保留快照" 1 deploy here --from changed --replace -y
 mentions 還原失敗
