@@ -446,7 +446,7 @@ bash radius/wifi-allow.sh list
 
 ### 管理白名單
 
-收到使用者交回的 `mac-<hostname>.txt` 後，用 `import-file` 匯入。名稱取自 `Hostname`，只讀取行尾有 `<== Wi-Fi` 的網卡，優先用 `Permanent MAC`，沒有這一欄才用 `MAC`。有多張 Wi-Fi 網卡時，從列出的網卡中選一張，用 `add` 手動指定。永久 MAC 是 `unknown` 或讀到本機管理位址時，請使用者關閉隨機 MAC 後重跑腳本，或查到硬體位址後用 `add` 新增。
+收到使用者交回的 `mac-<hostname>.txt` 後，用 `import-file` 匯入。名稱取自 `Hostname`，只讀取行尾有 `<== Wi-Fi` 的網卡，優先用 `Permanent MAC`，沒有這一欄才用 `MAC`。有多張 Wi-Fi 網卡時，從列出的網卡中選一張，用 `add` 手動指定；都沒有標記時，先問使用者要用哪一張。永久 MAC 是 `unknown` 或讀到本機管理位址時，請使用者關閉隨機 MAC 後重跑腳本，或查到硬體位址後用 `add` 新增。
 
 在自己的電腦安裝 Bash 及 Python 3，先完成[初始設定](#第一次使用-wifi-allowsh)。新增或修改見[新成員連 Wi-Fi](#新成員連-wi-fi)。使用者可省略，新裝置預設為個人裝置，可加 `--category 網路孔`。重複新增同一 MAC 會更新名稱，未指定的使用者與類別沿用舊值，使用者填 `-` 才會清空。
 

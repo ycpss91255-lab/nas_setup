@@ -125,7 +125,8 @@ clean_name() {
 import_file() {
     local file="$1" line host raw mac
     local pattern='^(.+) \(Wi-Fi\) MAC: ([^[:space:]]+)(  Permanent MAC: ([^[:space:]]+))?  <== Wi-Fi$'
-    local adapters=()
+    local unmarked='^(.+) \(Wi-Fi\) MAC: ([^[:space:]]+)(  Permanent MAC: ([^[:space:]]+))?$'
+    local adapters=() others=()
     [ -f "$file" ] && [ -r "$file" ] || die "$file 不存在、不是一般檔案或無法讀取"
     python3 -c 'import sys, unicodedata as u; t = open(sys.argv[1], "rb").read().decode(); sys.exit(any(u.category(c) == "Cc" and c not in "\t\r\n" for c in t))' "$file" 2>/dev/null ||
         die "$file 不是 UTF-8 文字檔或含有控制字元，請使用者重跑 MAC 腳本再交一次"
@@ -138,12 +139,17 @@ import_file() {
         [ "$host" != - ] || die "Hostname 不能是空的"
         while IFS= read -r line || [ -n "$line" ]; do
             line="${line%$'\r'}"
+            if [[ "$line" =~ $unmarked ]]; then others+=("${BASH_REMATCH[1]} ${BASH_REMATCH[4]:-${BASH_REMATCH[2]}}"); fi
             [[ "$line" == *'<== Wi-Fi' ]] || continue
             [[ "$line" =~ $pattern ]] || die "Wi-Fi 網卡的 MAC 格式不合法:$line"
             raw="${BASH_REMATCH[4]:-${BASH_REMATCH[2]}}"
             adapters+=("${BASH_REMATCH[1]} $raw")
         done
     } < "$file"
+    if [ ${#adapters[@]} -eq 0 ] && [ ${#others[@]} -gt 0 ]; then
+        printf '  %s\n' "${others[@]}" >&2
+        die "有 Wi-Fi 網卡但都沒有標記，請問使用者要用哪一張，再用 add 指定 MAC"
+    fi
     [ ${#adapters[@]} -gt 0 ] || die "沒有 Wi-Fi 網卡"
     if [ ${#adapters[@]} -gt 1 ]; then
         printf '  %s\n' "${adapters[@]}" >&2
