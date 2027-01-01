@@ -63,7 +63,7 @@ if [[ $action == add || $action == remove || $action == deploy ]]; then
     exec {table_lock}>> "$table.lock"
     limited flock -x "$table_lock"
 fi
-declare -A targets=() selected=()
+declare -A targets=()
 while read -r key target extra || [[ $key ]]; do
     [[ $key ]] || continue
     [[ $key =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && ! $extra &&
@@ -72,7 +72,9 @@ while read -r key target extra || [[ $key ]]; do
 done < "$hosts_list"
 if [[ $host ]]; then
     [[ $host =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && ${targets[$host]:-} ]] || fail '未知主機'
-    selected[$host]=1
+    selected=("$host")
+else
+    selected=("${!targets[@]}")
 fi
 
 work=$(limited mktemp -d -- "$table.tmp.XXXXXXXX")
@@ -111,18 +113,14 @@ limited "$dir/lab-device" validate --table "$work/table" --config "$work/config"
 if [[ $action == add || $action == remove ]]; then
     limited chmod --reference="$table" -- "$work/table"
 fi
-count=0
 {
     IFS= read -r header
     printf '%s\n' "$header"
     while IFS= read -r line; do
         key=${line%%,*}
         [[ ${targets[$key]:-} ]] || fail "未知主機 $key"
-        if [[ ! $host ]]; then
-            selected[$key]=1
-        elif [[ $host == "$key" ]]; then
+        if [[ $host == "$key" ]]; then
             printf '%s\n' "$line"
-            count=$((count + 1))
         fi
     done
 } < "$work/table" > "$work/devices.csv"
@@ -144,10 +142,6 @@ privileged() {
 
 binary=/usr/local/bin/lab-device
 deploy() {
-    if ((count == 0)); then
-        privileged "$binary remove-all$kill"
-        return
-    fi
     local tmp
     tmp=$(limited ssh "$target" 'timeout 20 mktemp -d /tmp/lab-device.XXXXXXXX' </dev/null)
     [[ ${tmp##*/} =~ ^lab-device\.[[:alnum:]]{8}$ ]] || fail '遠端暫存目錄錯誤'
@@ -157,14 +151,14 @@ deploy() {
     privileged "$binary install --table $remote/devices.csv --config $remote/config$kill"
 }
 
-status=0
-for key in "${!selected[@]}"; do
+failed=()
+for key in "${selected[@]}"; do
     target=${targets[$key]}
     if [[ $login ]]; then
         target=$login@${target#*@}
     fi
     case $action in
-        check) printf '%s\n' "$key"; privileged "$binary check" || status=1 ;;
+        check) printf '%s\n' "$key"; privileged "$binary check" || failed+=("$key") ;;
         sync) privileged "$binary sync$kill" ;;
         *)
             trap 'printf "派送失敗，請確認主機狀態並重跑 deploy。\n" >&2' ERR
@@ -177,4 +171,7 @@ for key in "${!selected[@]}"; do
             trap - ERR ;;
     esac
 done
-exit "$status"
+if [[ $action == check ]]; then
+    printf '共檢查 %d 台，失敗主機：%s\n' "${#selected[@]}" "${failed[*]:-無}"
+    exit "$(( ${#failed[@]} > 0 ))"
+fi
