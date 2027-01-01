@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 root = Path(os.environ["S"])
 remote = root / "remote"
@@ -95,8 +96,31 @@ if cmd == "lab-device":
             data = option(flag).read_bytes()
             inspect(data)
             (root / name).write_bytes(data)
-    sys.exit(int((root / "failure").exists()))
+            (root / f"{name}.{os.environ['TARGET']}").write_bytes(data)
+    target = os.environ["TARGET"]
+    if (root / "barrier").exists():
+        (root / f"arrived.{target}").touch()
+        for _ in range(200):
+            if len(list(root.glob("arrived.*"))) >= int((root / "barrier").read_text()):
+                break
+            time.sleep(0.05)
+        else:
+            log("沒有重疊 " + target)
+            sys.exit(1)
+    if (root / f"hold.{target}").exists():
+        time.sleep(40)
+        log("中斷後仍在執行 " + target)
+    log("結束 " + target)
+    sys.exit(int((root / "failure").exists() or (root / f"failure.{target}").exists()))
 if cmd == "sudo":
+    if args[:3] == ["-S", "-k", "-p"] and args[4:] == ["true"]:
+        log("驗證 " + os.environ["TARGET"])
+        if os.environ["TARGET"] in os.environ.get("NO_PASSWORD", "").split():
+            sys.exit(0)
+        print(args[3], end="", file=sys.stderr)
+        if sys.stdin.buffer.readline().rstrip(b"\n") != secret:
+            reject("標準輸入密碼錯誤")
+        sys.exit(int(os.environ["TARGET"] in os.environ.get("WRONG_PASSWORD", "").split()))
     if args[:3] != ["-S", "-p", ""] or "-n" in args:
         reject("sudo 選項錯誤")
     if sys.stdin.buffer.readline().rstrip(b"\n") != secret:
