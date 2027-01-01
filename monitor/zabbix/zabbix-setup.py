@@ -765,16 +765,17 @@ def run():
             and found[0].get("bind_dn") != BIND_DN):
         die("LDAP bind_dn differs. The API cannot read the old bind password and remove cannot restore it. "
             "Set the existing bind_dn to the configured value or rename the directory first.")
-    if (found and found[0]["userdirectoryid"] not in state.data["before"].get("userdirectory", {})
-            and any(u["userdirectoryid"] == found[0]["userdirectoryid"] for u in
-                    call("user.get", {"output": ["userid", "userdirectoryid"]}, auth))):
+    if found and found[0]["userdirectoryid"] not in state.data["before"].get("userdirectory", {}):
         if found[0].get("provision_status") == "0":
-            die("The existing LDAP directory has users but provisioning is off. remove cannot restore their roles and "
-                "groups. Enable provisioning or rename the directory first.")
-        group_filter = found[0].get("group_filter") or ""
-        if found[0].get("group_membership") or "%{ref}" in group_filter or "%{user}" not in group_filter:
-            die("The existing LDAP directory has users but does not use a group filter with %{user} only. remove cannot "
-                "check LDAP before restoring their roles and groups. Change the group filter or rename the directory first.")
+            if any(u["userdirectoryid"] == found[0]["userdirectoryid"] for u in
+                   call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)):
+                die("Provisioning is off for the existing LDAP directory. remove cannot restore user roles and "
+                    "groups. Enable provisioning or rename the directory first.")
+        else:
+            group_filter = found[0].get("group_filter") or ""
+            if found[0].get("group_membership") or "%{ref}" in group_filter or "%{user}" not in group_filter:
+                die("remove cannot check LDAP before restoring roles and groups. Clear the group membership attribute "
+                    "and use a group filter containing %{user} but no %{ref}, or rename the directory first.")
     state.save()
     if password:
         auth = change_admin_password(auth, password)
