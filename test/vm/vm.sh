@@ -43,7 +43,7 @@ boot() {
         -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0 \
         -display none -serial file:console.log -daemonize -pidfile vm.pid
     wait_ssh
-    vm 'cloud-init status --wait >/dev/null || [ $? = 2 ]'
+    vm 'timeout 300 cloud-init status --wait >/dev/null || [ $? = 2 ]'
 }
 reboot_vm() {
     local old new i
@@ -63,7 +63,7 @@ phase() {
     local c
     for c in "$@"; do
         say "$c:$stage"
-        if ! vm "timeout 900 bash /root/repo/test/vm/case.sh $c $stage"; then failed=1; echo "FAIL - $c:$stage"; fi
+        if ! vm "timeout -k 10 300 bash /root/repo/test/vm/case.sh $c $stage"; then failed=1; echo "FAIL - $c:$stage"; fi
     done
 }
 say "準備 $IMG"
@@ -76,7 +76,7 @@ stage=before phase "$@"
 say 重開機
 reboot_vm
 stage=after phase "$@"
-state="$(vm 'systemctl is-system-running --wait' || true)"
+state="$(vm 'timeout 120 systemctl is-system-running --wait' || true)"
 echo "系統狀態:$state"
 if [ "$state" != running ]; then vm 'systemctl --failed --no-pager' || true; failed=1; fi
 say 結束

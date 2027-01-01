@@ -76,10 +76,12 @@ wait_container() {
     done
     echo stopped
 }
+show_log() { [ "$FAILED" = 0 ] || tail -n 20 "$1"; }
 logins() {
     check "允許的帳號用密碼登入" "$(login alice alicepw)" alice
     check "密碼錯誤被拒" "$(login alice wrong | grep -c 'Permission denied')" 1
-    check "不在允許群組的帳號被拒" "$(login bob bobpw | grep -c '^bob$')" 0
+    check "不在允許群組的帳號不能登入" "$(login bob bobpw | grep -c '^bob$')" 0
+    check "不在允許群組的帳號是被登入權限擋下" "$(journalctl -b --no-pager | grep -c 'Access denied for user bob' | sed 's/[1-9][0-9]*/1/')" 1
     check "允許的帳號可以 sudo" "$(login alice alicepw 'echo alicepw | sudo -S -p "" id -un')" root
 }
 before() {
@@ -89,22 +91,22 @@ before() {
     systemctl restart ssh
     install_sssd
     check "install-sssd-ldap 結束碼" "$?" 0
-    [ "$FAILED" = 0 ] || tail -n 20 "$STATE/install.log"
+    show_log "$STATE/install.log"
     logins
     bash "$REPO/onboard/docker-engine.sh" here > "$STATE/engine.log" 2>&1
     check "docker-engine here 結束碼" "$?" 0
-    [ "$FAILED" = 0 ] || tail -n 20 "$STATE/engine.log"
+    show_log "$STATE/engine.log"
     bash "$REPO/ldap/install-rootless-docker.sh" here > "$STATE/rootless.log" 2>&1
     check "install-rootless-docker here 結束碼" "$?" 0
-    [ "$FAILED" = 0 ] || tail -n 20 "$STATE/rootless.log"
+    show_log "$STATE/rootless.log"
     login alice alicepw 'docker run -d --name web --restart=always busybox:1.37 sleep 1d' > "$STATE/run.log"
     check "使用者的 rootless 容器有在跑" "$(wait_container)" running
-    [ "$FAILED" = 0 ] || cat "$STATE/run.log"
+    show_log "$STATE/run.log"
 }
 after() {
     check "重開機後沒有登入，使用者服務與容器自己起來" "$(wait_container)" running
     bash "$REPO/ldap/install-rootless-docker.sh" check --user alice > "$STATE/check.log" 2>&1
     check "rootless check 結束碼" "$?" 0
-    [ "$FAILED" = 0 ] || tail -n 20 "$STATE/check.log"
+    show_log "$STATE/check.log"
     logins
 }

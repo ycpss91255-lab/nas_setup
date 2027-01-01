@@ -10,10 +10,11 @@ if [ $# -eq 0 ]; then
 else
     cases=("$@")
 fi
+[ ${#cases[@]} -gt 0 ] || { echo "沒有任何虛擬機案例" >&2; exit 1; }
 for c in "${cases[@]}"; do
     [ -f "test/vm/cases/$c.sh" ] || { echo "沒有這個測試:$c" >&2; exit 1; }
 done
 mkdir -p "$CACHE"
 docker build -q -t "$IMAGE" test/vm >/dev/null
 docker run --rm --device /dev/kvm --tmpfs /run -v "$PWD:/repo:ro" -v "$CACHE:/cache" -e "UBUNTU=$UBUNTU" "$IMAGE" \
-    bash /repo/test/vm/vm.sh "${cases[@]}"
+    timeout -k 10 1080 bash /repo/test/vm/vm.sh "${cases[@]}"
