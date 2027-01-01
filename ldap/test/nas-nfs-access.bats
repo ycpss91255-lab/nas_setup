@@ -36,13 +36,14 @@ if [[ "$cmd" == *"' nfsapi" ]]; then
     FAKE_ON_NAS=1 exec sh -c "$cmd"
 fi
 if [[ "$cmd" == *"/tmp/nas-nfs-access.lock"* ]]; then
-    had=0; [ ! -L "$N/lock" ] || had=1
-    rc=0; sh -c "${cmd//\/tmp\/nas-nfs-access.lock/$N/lock}" || rc=$?
-    now=0; [ ! -L "$N/lock" ] || now=1
-    [ "$had$now" != 01 ] || echo lock >> "$N/order"
-    [ "$had$now" != 10 ] || echo unlock >> "$N/order"
-    if [ "$had$now" = 01 ] && [ -e "$N/lock-drop" ]; then exit 255; fi
-    if [ "$had$now" = 01 ] && [ -e "$N/lock-hang" ]; then touch "$N/lock-hung"; exec sleep 30; fi
+    got=0; mine=0; rc=0
+    owner="$(readlink "$N/lock")" || owner=""
+    [ -z "$owner" ] || [[ "$cmd" != *"$owner"* ]] || mine=1
+    sh -c "${cmd//\/tmp\/nas-nfs-access.lock/$N/lock}" || rc=$?
+    if [[ "$cmd" == "ln "* ]] && [ "$rc" = 0 ]; then got=1; echo lock >> "$N/order"; fi
+    if [ "$mine" = 1 ] && [[ "$cmd" != "ln "* ]] && [ "$rc" = 0 ]; then echo unlock >> "$N/order"; fi
+    if [ "$got" = 1 ] && [ -e "$N/lock-drop" ]; then exit 255; fi
+    if [ "$got" = 1 ] && [ -e "$N/lock-hang" ]; then touch "$N/lock-hung"; exec sleep 30; fi
     exit "$rc"
 fi
 [ ! -e "$N/ssh-down" ] || exit 255
