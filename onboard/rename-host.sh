@@ -43,7 +43,7 @@ sys.path.insert(0, str(here.parent / "network"))
 import rename_state
 
 checking = args.mode == "check"
-token = re.compile(r"(?<![A-Za-z0-9_-])" + old + r"(?![A-Za-z0-9_-])")
+token = re.compile(r"(?<![A-Za-z0-9_-])(?<!" + old + r"\.)(?<!" + new + r"\.)" + old + r"(?![A-Za-z0-9_-])")
 errors = []
 
 
@@ -551,7 +551,7 @@ def repo_files(root, preflight=False):
         excluded = any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
         dest = Path(*(new if part == old else part for part in Path(name).parts))
         if path.name.startswith(old + "."):
-            dest = dest.with_name(token.sub(new, path.name))
+            dest = dest.with_name(new + path.name[len(old):])
         moved = str(dest) != name
         if moved:
             reject_links((root / dest).parent)
@@ -809,7 +809,7 @@ def apply():
         raise ValueError(f"{new} 已存在，缺少改名狀態檔")
     if state and (mac, address) != (state["mac"], state["ip"]):
         raise ValueError("DHCP MAC/IP 與狀態檔不符")
-    if superseded and (mac, address, hostid) != (superseded["mac"], superseded["ip"], superseded["hostid"]):
+    if superseded and (mac, hostid) != (superseded["mac"], superseded["hostid"]):
         raise ValueError("DHCP 或 Zabbix 身分與舊的完成紀錄不符")
     if any(r not in rows and (r["MAC_address"].lower() == mac or r["IP_address"] == ip) for r in records):
         raise ValueError("DHCP MAC/IP 已被其他名稱使用")
@@ -956,17 +956,20 @@ try:
     try:
         dns_wait = float(c.get("DNS_WAIT") or 310)
     except ValueError:
+        dns_wait = -1
+    if not 0 <= dns_wait < float("inf"):
         raise ValueError("DNS_WAIT 必須是秒數")
     superseded = None
     if not checking and state and state["hostid"] and state.get("status") == "done":
         reverse_path = directory / "rename-host" / f"{new}-{old}.state"
         try:
             reverse = rename_state.load(reverse_path, new, old)
+            replaced = (reverse and reverse.get("status") == "done"
+                        and (reverse.get("hostid"), reverse.get("mac")) == (state["hostid"], state["mac"])
+                        and reverse_path.stat().st_mtime_ns > state_path.stat().st_mtime_ns)
         except Exception:
-            reverse = None
-        if (reverse and reverse.get("status") == "done"
-                and (reverse["hostid"], reverse["mac"], reverse["ip"]) == (state["hostid"], state["mac"], state["ip"])
-                and reverse_path.stat().st_mtime_ns > state_path.stat().st_mtime_ns):
+            replaced = False
+        if replaced:
             print("已改回舊名，預檢和確認通過後才清除舊的完成紀錄", state_path)
             superseded, state = state, None
     if state and state["hostid"] and state.get("status") == "done":
