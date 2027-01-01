@@ -2312,6 +2312,26 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     ! calls | grep -q s3cret || false
 }
 
+@test "onboard:port 限制的設定放在腳本資料夾底下時,也不會把其他主機的設定傳出去" {
+    local d
+    ports_conf; ports_ssh
+    for d in port-policy onboard/ports 'onboard/a[1]' onboard; do
+        mkdir -p "$R/$d" "$R/onboard/keep"
+        touch "$R/onboard/keep/other.conf"
+        cp "$T/ports/"*.conf "$R/$d/"
+        sed -i "s|^PORT_POLICY=.*|PORT_POLICY=$R/$d|" "$T/onboard.conf"
+        run ports_remote --class cluster
+        echo "$output"
+        [ "$status" -eq 0 ]
+        cat "$T/tarlist"
+        [ "$(grep -c '[.]conf$' "$T/tarlist")" -eq 1 ]
+        grep -qx 'onboard/keep/other.conf' "$T/tarlist"
+        [ "$(grep '^port-policy' "$T/tarlist")" = port-policy/port-policy.sh ]
+        [ "$(sort "$T/portlist" | tr '\n' ' ')" = "default.conf node-01.conf " ]
+        rm "$R/$d/"*.conf
+    done
+}
+
 @test "onboard:--one-session 也在服務外面用新的連線確認" {
     ports_conf; ports_ssh
     run ports_remote --class cluster --one-session
