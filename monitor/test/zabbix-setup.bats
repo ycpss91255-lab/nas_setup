@@ -75,6 +75,82 @@ m=[x for x in find('userdirectory.create')[0]['provision_groups'] if x['name']==
 assert m and m[0]['user_groups']==[{'usrgrpid': d['usergroups']['LDAP team']}], m"
 }
 
+@test "一般使用者的唯讀角色關閉 Monitoring → Problems" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+ui={u['name']:u['status'] for u in rules['ui']}
+assert ui['monitoring.problems']=='0', ui
+for name in ('monitoring.dashboard','monitoring.hosts','monitoring.latest_data'):
+    assert ui[name]=='1', ui"
+}
+
+@test "一般使用者的唯讀角色只停用 Problems、Top triggers 區塊,其他照舊" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+mods={m['moduleid']:m['status'] for m in rules['modules']}
+for mid in ('1','7'):
+    assert mods.get(mid)=='0', mods
+for mid in ('2','3','4','5','6','8','9','10','11','12','13','14','15','16','17','18'):
+    assert mods.get(mid,'1')=='1', mods
+assert rules['modules.default_access']=='1', rules"
+}
+
+@test "一般使用者的唯讀角色不能建立或編輯儀表板" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+acts={a['name']:a['status'] for a in rules['actions']}
+assert acts.get('edit_dashboards')=='0', acts
+assert rules['actions.default_access']=='0', rules"
+}
+
+@test "唯讀角色已存在時更新也關閉 edit_dashboards" {
+    write_team
+    export FAKE_ROLES='{"Read-only user": "50"}'
+    run_setup
+    q "rules=find('role.update', roleid='50')[0]['rules']
+acts={a['name']:a['status'] for a in rules['actions']}
+assert acts.get('edit_dashboards')=='0', acts"
+}
+
+@test "共用儀表板沒有任何會顯示 problem 的元素" {
+    write_team
+    run_setup
+    q "denied={'problems','problemsbysv','problemhosts','trigover','toptriggers','hostcard','hostnavigator','itemnavigator','topitems','itemcard','geomap','navtree','map'}
+boards=find('dashboard.create')+find('dashboard.update')
+assert boards, calls
+for b in boards:
+    for p in b['pages']:
+        for w in p['widgets']:
+            assert w['type'] not in denied, w
+            if w['type']=='svggraph':
+                assert not [f for f in w['fields'] if f['name']=='show_problems' and str(f['value'])!='0'], w"
+}
+
+@test "唯讀角色已存在時更新也只停用 Problems、Top triggers 區塊" {
+    write_team
+    export FAKE_ROLES='{"Read-only user": "50"}'
+    run_setup
+    q "assert not find('role.create', name='Read-only user')
+rules=find('role.update', roleid='50')[0]['rules']
+mods={m['moduleid']:m['status'] for m in rules['modules']}
+for mid in ('1','7'):
+    assert mods.get(mid)=='0', mods
+for mid in ('2','3','4','5','6','8','9','10','11','12','13','14','15','16','17','18'):
+    assert mods.get(mid,'1')=='1', mods"
+}
+
+@test "管理員仍對應 Super admin 角色,不改內建角色" {
+    write_team
+    run_setup
+    q "m=[x for x in find('userdirectory.create')[0]['provision_groups'] if x['name']=='lab-admins']
+assert m and m[0]['roleid']=='3', m
+for role in find('role.update')+find('role.create'):
+    assert role.get('roleid')!='3' and role.get('name') not in ('Super admin','Super admin role'), role"
+}
+
 @test "dashboard 欄位建立該群組專屬、只分享唯讀給該 user group 的儀表板" {
     write_team
     run_setup
@@ -85,7 +161,7 @@ b=ds[0]
 assert b['private']=='1' and b['users']==[], b
 assert b['userGroups']==[{'usrgrpid': d['usergroups']['LDAP team'], 'permission': '2'}], b['userGroups']
 ws=b['pages'][0]['widgets']
-assert {w['type'] for w in ws}=={'tophosts','problems'}, ws
+assert {w['type'] for w in ws}=={'tophosts'}, ws
 for w in ws:
     assert fields(w, 'groupids.')==[g['Nodes/team']], w['fields']
 top=[w for w in ws if w['type']=='tophosts'][0]
@@ -115,7 +191,9 @@ assert len(u)==1 and u[0]['userGroups']==[{'usrgrpid': d['usergroups']['LDAP tea
     run_setup
     q "g=d['groups']
 b=find('dashboard.update', dashboardid='1')[0]
-for w in b['pages'][0]['widgets']:
+ws=b['pages'][0]['widgets']
+assert {w['type'] for w in ws}=={'tophosts'}, ws
+for w in ws:
     assert sorted(fields(w, 'groupids.'))==sorted([g['Nodes/lab'], g['Nodes/team']]), w['fields']"
 }
 
