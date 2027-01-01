@@ -246,6 +246,7 @@ many() {
       echo 'change=read; [[ "$*" != *"bash -s -- "* ]] || change=change'
       echo 'if [ -e "$T/hang-$meet" ] && [ ! -e "$T/started" ] && grep -q " $meet change$" "$T/log/order"; then : > "$T/started"; exec sleep 60; fi'
       printf 'echo "$(date +%%s%%N) $meet $change" >> "$T/log/order"\n'
+      echo 'if [ -e "$T/lost-$meet" ] && [[ "$*" == *"-i $T/old "* ]] && [ "$(grep -c " $meet change$" "$T/log/order")" -ge 2 ]; then echo "Connection timed out" >&2; exit 255; fi'
       echo 'if [ -e "$T/refuse-$meet" ] && [[ "$*" == *"-i $T/new "* ]]; then echo "Permission denied (publickey)." >&2; exit 255; fi'
       echo 'if [ "$change" = change ] && [ "$meet" != h1 ]; then'; meet_code; echo fi
       echo 'exec /usr/bin/ssh "$@"'; } > "$T/bin/ssh"
@@ -308,6 +309,16 @@ m() { s rotate --user alice --old-key "$T/old" --new-key "$T/new" "$@"; }
     echo "$output"
     [ "$status" -eq 1 ]
     for i in 2 3 4 5; do cmp "/home/alice/h$i/.ssh/authorized_keys" "$AK"; done
+}
+
+@test "admin-key 多台:確認舊 key 失效時斷線不算通過,其他台不動" {
+    many 1 2
+    touch "$T/lost-h1"
+    run m --host h1,h2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"無法確認舊 key 已失效"* ]]
+    cmp /home/alice/h2/.ssh/authorized_keys "$AK"
 }
 
 @test "admin-key 多台:清單的 SSH 目標可以帳號@主機" {

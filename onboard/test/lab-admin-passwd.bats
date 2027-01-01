@@ -38,6 +38,13 @@ if [[ "\$cmd" == *"LAP ASK"* ]]; then
 fi
 if [ -e "$T/break-verify-\$host" ] && [[ "\$cmd" == *SUDO_RC* ]]; then cat > /dev/null; echo "SUDO_RC=1 BADPW=0"; exit 0; fi
 id "\$host" >/dev/null 2>&1 || { echo "ssh: Could not resolve hostname \$host" >&2; exit 255; }
+if [ -e "$T/slow-\$host" ] && [[ "\$cmd" == *"LAP ASK"* ]]; then
+    runuser -u "\$host" -- bash -c "\$cmd" | while IFS= read -r l; do
+        printf '%s\n' "\$l"
+        if [ "\$l" = "LAP COMMITTED" ]; then : > "$T/started"; sleep 5; fi
+    done
+    exit 0
+fi
 if [ -e "$T/drop-\$host" ] && [[ "\$cmd" == *"LAP ASK"* ]]; then
     d="\$(mktemp -d)"; mkfifo "\$d/i" "\$d/o"
     exec 3<&0
@@ -342,6 +349,21 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     grep -q '還原舊密碼' "$T/out"
     not pgrep -f '^sleep 50$'
     not pgrep -u h1
+}
+
+@test "lab-admin-passwd 多台:已經換好才被中斷時算完成,不列入重跑" {
+    touch "$T/slow-h1"
+    printf '%s\n' "$(three)" > "$T/in"
+    bash -c 'feed() { sleep 1; while IFS= read -r l; do printf "%s\n" "$l"; sleep 0.4; done < "$T/in"; sleep 20; }; feed | script -qec "bash /repo/onboard/lab-admin-passwd.sh h1 h2; echo rc=\$? > $T/rc" /dev/null' > "$T/out" 2>&1 3>&- &
+    await "$T/started"
+    sleep 1
+    pkill -TERM -o -f '^bash /repo/onboard/lab-admin-passwd.sh h1 h2$'
+    await "$T/rc"
+    cat "$T/out"
+    sudo_ok h1 "$NEW"
+    sudo_ok h2 "$OLD"
+    grep -q '已完成:h1' "$T/out"
+    [ "$(cat "$(retry_list "$(cat "$T/out")")")" = h2 ]
 }
 
 @test "lab-admin-passwd:主機重複時不連" {
