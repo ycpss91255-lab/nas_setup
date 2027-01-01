@@ -169,9 +169,9 @@ add() {
     install -m 0644 "$1" "$NEW.next/conf"
     install -m 0755 "$(readlink -f "${BASH_SOURCE[0]}")" "$NEW.next/lab-ports"
     echo "$NO_SESSION" > "$NEW.next/session"
-    trap rollback EXIT
+    if [ -d "$NEW" ]; then rollback; fi
+    trap 'rollback; rm -rf "$NEW.next"' EXIT
     stop_timer
-    rm -rf "$NEW"
     mv "$NEW.next" "$NEW"
     systemd-run --quiet --collect --unit=lab-ports-rollback -p Restart=on-failure -p RestartSec=10 --on-active="${CONFIRM_MIN}min" bash "$NEW/lab-ports" rollback || die "排不到自動退回,沒有套用"
     nft -f "$NEW/rules.nft" || die "載入規則失敗"
@@ -214,7 +214,7 @@ unload() {
     local tables
     tables=$(nft list tables) || die "查不到目前的規則"
     if grep -qx "table $TABLE" <<<"$tables"; then nft delete table $TABLE || die "移除規則失敗"; fi
-    rm -rf "$NEW" "$NEW.next"
+    rm -rf "$NEW"
 }
 
 rollback() {
@@ -228,7 +228,7 @@ rollback() {
         log "已退回,目前沒有限制"
         return 0
     elif nft -f "$RULES"; then
-        rm -rf "$NEW" "$NEW.next" "$RULES.new" "$CONF.new" "$BIN.new"
+        rm -rf "$NEW" "$RULES.new" "$CONF.new" "$BIN.new"
     else
         unload
         stop_timer
