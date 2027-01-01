@@ -8,7 +8,7 @@
 - [逐步處理](#逐步處理)
   - [網路與 NFS](#網路與-nfs)
   - [主機設定與續跑](#主機設定與續跑)
-  - [APT 自動更新](#apt-自動更新)
+  - [停止自動更新](#停止自動更新)
   - [mDNS](#mdns)
   - [Docker](#docker)
   - [Syslog 與 Zabbix](#syslog-與-zabbix)
@@ -23,11 +23,14 @@
   - [機器類別](#機器類別)
 - [維護](#維護)
   - [升級 Docker](#升級-docker-engine)
+  - [升級 Ubuntu 版本](#升級-ubuntu-版本)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
+  - [一次更新兩份使用說明](#一次更新兩份使用說明)
   - [測試](#測試)
 - [主機降噪](#主機降噪)
+- [記錄被拒絕的 SSH 公鑰](#記錄被拒絕的-ssh-公鑰)
 
 ## 一個指令上線
 
@@ -70,7 +73,7 @@ cp -n network/add-host.conf.example ../conf/add-host.conf
 ```
 
 - [onboard.conf](#設定檔) 填 NAS、LDAP、管理帳號、公私鑰與類別。核對掛載和跳過的步驟，跳板機先看[類別限制](#機器類別)。
-- [add-host.conf](../network/add-host.md) 填 NAS SSH、DHCP 介面、位址池、DNS、hosts、SSH 與私有清單路徑。使用 `DHCP_MODE=helper`，先確認 [DHCP 小幫手](../network/nas-dhcp-helper.md) 已安裝。
+- [add-host.conf](../network/add-host.md) 填 NAS SSH、DHCP 介面、位址池、DNS、SSH 與私有清單路徑。使用 `DHCP_MODE=helper`，先確認 [DHCP 小幫手](../network/nas-dhcp-helper.md) 已安裝。
 
 ```bash
 bash network/nas-dhcp-helper.sh status
@@ -122,7 +125,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 網路與 NFS
 
-`add-host` 交給 [add-host.sh](../network/add-host.sh) 更新 DHCP、DNS、管理端 hosts 和 SSH 設定。`nfs` 透過 NAS SSH 查 `/etc/exports`，只為類別要掛載的資料夾批次加入缺少的保留位址，最多登入一次 NAS 網頁 API。不要放行整個網段。
+`add-host` 交給 [add-host.sh](../network/add-host.sh) 更新 DHCP、DNS 和管理端 SSH 設定。`nfs` 透過 NAS SSH 查 `/etc/exports`，只為類別要掛載的資料夾批次加入缺少的保留位址，最多登入一次 NAS 網頁 API。不要放行整個網段。
 
 修改前的名單預設備份在管理端 `~/.local/state/nas-nfs-access/`，設定 `XDG_STATE_HOME` 時改用其下的 `nas-nfs-access/`。
 
@@ -144,11 +147,27 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from <步驟> --until <步驟>
 ```
 
-### APT 自動更新
+### 停止自動更新
 
-只有 `dgx` 類別會執行 `apthold`，其他類別略過。APT 每天更新套件清單並執行自動升級，排除 NVIDIA、CUDA、Linux 核心、Docker 和 containerd 相關套件。
+所有類別都在 `timesync` 後執行 `apthold`。主機改成每季手動更新一次，先更新一台，沒問題再更新其他台。APT 停用 `apt-daily-upgrade.timer`，保留 `apt-daily.timer`，每天更新套件清單，不自動安裝更新。有裝 snap 時無限期暫停自動更新，仍可手動執行 `snap refresh`，見 [snap 官方文件](https://snapcraft.io/docs/how-to-guides/manage-snaps/manage-updates/)。
 
-在目標機器上用 `bash onboard/apt-hold.sh check` 檢查設定檔內容，用 `sudo bash onboard/apt-hold.sh remove` 還原套用前的狀態。
+在目標機器上用一般帳號檢查 APT 設定檔、生效值、升級 timer 和 snap 暫停狀態。
+
+```bash
+bash onboard/apt-hold.sh check
+```
+
+還原 APT 設定檔，只重新啟用這一步停用的升級 timer、解除這一步設的 snap 暫停。
+
+```bash
+sudo bash onboard/apt-hold.sh remove
+```
+
+在管理端單獨重跑這一步
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from apthold --until apthold
+```
 
 ### mDNS
 
@@ -255,6 +274,7 @@ id <管理帳號>
 
 - 主機名稱、管理帳號(含 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 不會擋到它;比對和 sshd 一樣分大小寫,`帳號@位址` 會比對網段內的位址)、tailscale 已移除
 - 校時來源只有 NAS(timesyncd 會檢查實際生效的來源、備用來源、DHCP 給的來源)
+- `apthold` 確認 APT 和 snap 已[停止自動更新](#停止自動更新)，可用 `--skip apthold` 跳過
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker:rootful socket 沒有 LDAP 群組的 ACL;rootless 用 `install-rootless-docker.sh check` 檢查(有 `LDAP_CHECK_USER` 時也確認該帳號碰不到 rootful socket、自己的 daemon 有回應),`--rootless no` 的類別確認沒有 rootless 設定
@@ -311,31 +331,24 @@ sudo visudo -c
 bash user-ssh-key.sh
 ```
 
-不帶參數時會執行 `setup`。指定其他參數時須寫明 `setup` 或 `remove`。兩者省略 `--guide` 時都會讀取腳本旁的 `README.md`，省略 `--user` 時會詢問登入帳號。腳本會依表格的「完整名稱」欄逐台安裝公鑰，並讓你用第一欄的短名稱連線。
+預設執行 `setup`，讀取腳本旁 `README.md` 的「完整名稱」欄。確認主機、帳號和公鑰路徑後，腳本會逐台試用金鑰登入，只為需要的主機安裝公鑰。完成後可用 `ssh <短名稱>` 連線。
 
-以下範例從專案根目錄執行，請把 `user-a` 換成你的登入帳號，`--guide` 指向下載的 `README.md`。已有金鑰時，`--key` 填私鑰路徑，腳本只會傳送對應的 `.pub` 公鑰。
+- `~/.ssh/config.d/lab-hosts.conf` 只有一個登入帳號時會沿用，否則會詢問。直接按 Enter 採用本機帳號。
+- 優先沿用這份說明中主機共用的唯一金鑰，須有對應的 `.pub`。沒有重疊主機時，`setup` 會查看整份設定。若無法沿用，會從 `~/.ssh` 選取成對的金鑰。只有一組就直接用，多組時列出選單，沒有時建立 `~/.ssh/id_ed25519`，不覆寫既有檔案。
+- 腳本會用說明旁的 `known_hosts` 驗證主機，設定成功後將缺少的行加入本機 `~/.ssh/known_hosts`。兩處都沒有紀錄時，請先向管理員核對指紋再接受。主機金鑰不符時請找管理員。
+- OpenSSH 8.4 起可輸入一次共用登入密碼。直接按 Enter、讀不到密碼或版本較舊時，由 SSH 逐台詢問。共用密碼在首次密碼登入成功前遭拒時，腳本會立即停止，不更新連線設定，結束碼為 1。其他主機失敗時會繼續，結束碼為 3，可排除問題後重跑。
+
+從專案根目錄執行時可明確指定帳號、說明與私鑰路徑。只會傳送對應的 `.pub`。要另建金鑰，將 `--key` 換成 `--new`。加上 `--yes` 略過操作確認時，須指定帳號與金鑰。
 
 ```bash
 bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
 ```
 
-要建立新的金鑰，改用 `--new`，依照 `ssh-keygen` 提示設定通關密語。
+在下載的資料夾執行以下指令可移除遠端完全相同的公鑰行和這份說明的本機主機設定。若無法從對應主機確定唯一金鑰，須加上 `--key ~/.ssh/key-a`。`remove` 直接使用密碼登入，保留本機金鑰、`Include` 和既有主機金鑰。即使部分主機失敗，也會移除本機主機設定，重跑時須加上 `--key`。
 
 ```bash
-bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --new ~/.ssh/key-a
+bash user-ssh-key.sh remove
 ```
-
-省略 `--key` 和 `--new` 可用編號選擇金鑰或建立新的。加上 `--yes` 可略過操作確認，這時必須指定 `--user` 和金鑰路徑，SSH 仍可能詢問登入密碼。
-
-重跑 `setup` 會跳過已能用金鑰登入的主機，不會重複加入相同的公鑰。腳本會依完整名稱（不分大小寫）更新 `~/.ssh/config.d/lab-hosts.conf` 中這份說明列出的主機，保留其他主機的設定，並確保 `~/.ssh/config` 第一行載入 `config.d/*.conf`。若有主機失敗，腳本會繼續處理其他主機，最後以結束碼 3 結束。排除問題後可重跑原指令。
-
-要移除公鑰，請使用相同的主機清單和金鑰路徑。
-
-```bash
-bash onboard/user-ssh-key.sh remove --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
-```
-
-`remove` 只刪除遠端 `authorized_keys` 中與公鑰完全相同的行。即使部分主機失敗，也會從本機的 `lab-hosts.conf` 移除這份說明列出的主機，沒有主機區塊剩下時才刪除檔案。`Include` 行和本機金鑰會保留。
 
 ## 參考
 
@@ -347,7 +360,7 @@ bash onboard/user-ssh-key.sh remove --user user-a --guide lab-info/ssh/site-a/RE
 bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 ```
 
-`new-host.sh` 先做 `add-host` 和 `nfs`，再按下表執行。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
+`new-host.sh` 先做 `add-host` 和 `nfs`，再按下表執行。所有類別都在 `noise` 後執行 `sshdlog`，接著才是適用的 `mdns` 步驟。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
 
 | 步驟 | 做什麼 | 腳本 |
 |---|---|---|
@@ -355,7 +368,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `admin` | 本機管理帳號：只能用 key、只接受實驗室網段，有 sudo | [`admin-account.sh`](admin-account.sh) |
 | `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
-| `apthold` | 設定 APT 自動更新與排除清單 | [`apt-hold.sh`](apt-hold.sh) |
+| `apthold` | [停止自動更新](#停止自動更新)，保留 APT 套件清單更新 | [`apt-hold.sh`](apt-hold.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
@@ -368,6 +381,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
+| `sshdlog` | [記錄被拒絕的 SSH 公鑰](#記錄被拒絕的-ssh-公鑰) | [`sshd-log.sh`](sshd-log.sh) |
 | `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
@@ -504,6 +518,30 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 在目標機器上執行 `sudo bash onboard/host-audit.sh here --no-forward` 可先量測本機紀錄量。此時 `check` 會回報轉送未啟用。執行 `sudo bash onboard/host-audit.sh here` 開啟轉送，再用 `sudo bash onboard/host-audit.sh check` 檢查。`sudo bash onboard/host-audit.sh remove` 會移除本步驟的規則、上述 systemd 設定檔與 Bash 設定、停用稽核轉送，保留套件與原始外掛設定備份 `/etc/audit/syslog.conf.bak-nas`。
 
+#### 不送 NAS 的重複紀錄
+
+下列事件只留在主機的 journal 和 `/var/log/audit`，不送 NAS。`crit-` 類不受影響，紀錄和寄信都照舊。
+
+| 不送的事件 | 判斷條件 |
+| --- | --- |
+| 套件安裝或移除時的逐檔異動 | 執行檔是 `/usr/bin/dpkg`，AppArmor 標記是 `unconfined`，規則是 `etc-change`，而且修改成功，或失敗原因是目標不存在、不是目錄、目錄不空 |
+| rootless Docker 修改自己的網路規則 | 執行檔是 `iptables`、`nft` 或 `dockerd`，AppArmor 標記是 `rootlesskit` 或 `runc`，且執行者不是 root |
+| `sshd` 沒有規則名稱的事件 | 執行檔是 `sshd` 或 `sshd-session`，內容與登入紀錄重複 |
+
+systemd、cron、SSH 設定的異動由 `dpkg` 造成時仍照送。同一秒內若有其他應保留的事件，上列事件的附屬行（`CWD`、`PATH`、`PROCTITLE`）也會照送，寧可多送也不漏。
+
+套件異動改送摘要，等級是 `authpriv.info`，不會寄信：
+
+- `dpkg`：`/var/log/dpkg.log` 的安裝、升級、移除與清除，一個套件一行。
+- `apt`：`/var/log/apt/history.log` 的執行指令（`Commandline`）與執行者（`Requested-By`）。
+
+限制：
+
+- 套件安裝腳本呼叫的 `deb-systemd-helper`、`tar`、`rm` 等程式，紀錄照送。稽核紀錄只有父程序編號，無法證明它們由 `dpkg` 啟動。
+- 直接執行 `dpkg` 時沒有 apt 的執行者紀錄，請對照同一時間的 `sudo` 紀錄。摘要只讀系統預設的紀錄檔，其餘請查主機本機的稽核紀錄。
+- 附屬行依事件時間判斷。主機短時間積壓數萬筆紀錄時，少數附屬行可能漏送，`SYSCALL` 不受影響。
+- `/var/log/audit` 約保留 40 MB，異動多時不到一天就輪替。需要較早的逐檔紀錄時，用 `journalctl -t audispd` 查看（程式名稱依版本可能是 `audisp-syslog`）。
+
 #### 會寄信的重要異動
 
 NAS 只為嚴重度 ≤ 3 的訊息寄信。開啟轉送後，rsyslog 收到符合下表的 `SYSCALL`（`success=yes` 且鍵名以 `crit-` 開頭）時，會另送一筆 `nas-crit-change`（`authpriv.err`）。原本的 `authpriv.info` 紀錄照常轉送。
@@ -527,6 +565,8 @@ SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 sh
 `by` 後的帳號是登入帳號（`auid`）。`auid` 缺少或為 `unset` 時，改用程序的 `uid`。帳號只有數字，或已刪除而顯示為 `unknown(N)` 時，都寫成 `uid N`。沒有任何帳號欄位時寫成 `unknown user`。
 
 若信中顯示受監看的目錄路徑，表示該目錄內有異動。實際檔名請查 NAS 上同一時間、同一主機的 `PATH` 紀錄。auditd 將 `SYSCALL` 和 `PATH` 分成兩筆 syslog 訊息傳送，rsyslog 範本一次只能讀取一筆訊息，而 interpreted 格式沒有事件序號可供配對，因此信中無法列出實際檔名。
+
+Ubuntu 26.04 的 sssd 每次啟動都會由 systemd 對 `/etc/sssd` 執行 `chown` 和 `chmod`。這類事件只記錄不寄信，也不佔用下述的 5 分鐘限流。判斷條件是 `ppid=1`、沒有登入帳號（`auid`），且程式是系統內建的 `chown` 或 `chmod`。紀錄中沒有服務名稱，因此其他 systemd 服務直接以這兩個程式修改 `/etc/sssd` 時，也只記錄不寄信。`/etc/sssd` 的其他異動仍會寄信。
 
 第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
 
@@ -562,6 +602,76 @@ Pin-Priority: 700
 ```
 
 Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源會移除 `nvidia-jetpack`。
+
+### 升級 Ubuntu 版本
+
+[release-upgrade.sh](release-upgrade.sh) 把主機升到下一個 Ubuntu LTS。腳本不會自己重開機，要重開時由管理者執行。整個流程在目標主機的 repo 根目錄用管理帳號操作。
+
+- 升級會中斷服務，先確認沒有人登入，也沒有使用者的容器在跑。
+- 主機下線超過 3 分鐘，監控會寄一封 `Host down`，恢復時再寄一封 `Host up`。
+- 更新到新核心後，Ubuntu 的升級工具要求先重開一次。升級完再重開一次。
+
+1. 備份並更新目前的版本。備份在 `/var/lib/onboard/release-upgrade/`，含密碼與主機金鑰，要複製到 NAS 的私密備份區。備份超過 24 小時要重新備份。下次再升級前先執行 `sudo bash onboard/release-upgrade.sh backup --force` 更新基準。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh backup
+   sudo bash onboard/release-upgrade.sh update
+   ```
+
+2. 顯示需要重開機時，先檢查再重開。有任何 `NG` 就不要重開。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh precheck --stage update && sudo reboot
+   ```
+
+3. 檢查並開始升級。升級在 systemd 服務裡執行，SSH 斷線不受影響。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh check
+   sudo bash onboard/release-upgrade.sh start
+   ```
+
+4. 升級中途 `sudo` 會暫時不能用，SSH 也可能有幾分鐘連不上，都會自己恢復。用管理帳號查進度，等服務不再是 `active` 後再執行 `status`。
+
+   ```bash
+   systemctl is-active onboard-release-upgrade
+   ```
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh status
+   ```
+
+   `status` 回傳 `3` 表示仍在執行。回傳 `1` 時不要重開機，也不要執行 `finish`，先查看 `/var/lib/onboard/release-upgrade/upgrade.log` 和 `/var/log/dist-upgrade/`。
+
+5. 只有 `status` 回傳 `0` 才執行 `finish`。升級工具會停用第三方來源，`finish` 只恢復 Docker 來源，其他來源要自行恢復。先在等號後填入 LDAP 帳號，檢查通過才重開機。
+
+   ```bash
+   LDAP_ACCOUNT=
+   sudo bash onboard/release-upgrade.sh finish &&
+   sudo bash onboard/release-upgrade.sh precheck --ldap-user "$LDAP_ACCOUNT" && sudo reboot
+   ```
+
+6. 重開後驗證，通過才清掉舊套件。最後再跑一次[驗證](#驗證)。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh postcheck
+   sudo bash onboard/release-upgrade.sh cleanup
+   ```
+
+改過的設定檔一律保留，新版的預設檔存成 `*.dpkg-dist` 或 `*.ucf-dist`，`finish` 會列出來。升級工具不會移除過時套件，避免 Docker 這類第三方套件被刪，清理由 `cleanup` 負責。
+
+重開後連不回來時，到現場接螢幕和鍵盤。依情況處理
+
+- 系統開不起來：GRUB 選單預設隱藏，開機失敗後再開一次，選單會停 30 秒。從 `Advanced options` 選舊核心，再查 `journalctl -b -1`。
+- 系統開得起來但沒有網路：用管理帳號在主控台登入，先查 `ip -br link` 和 `nmcli device`。這時 GRUB 不會顯示選單，要換舊核心得先在 `/etc/default/grub` 調高 `GRUB_TIMEOUT`、把 `GRUB_TIMEOUT_STYLE` 改成 `menu`，執行 `sudo update-grub` 再重開。
+
+升級失敗又決定不再升級時，`finish` 不會執行，要手動還原暫時設定。
+
+```bash
+sudo rm -f /etc/update-manager/release-upgrades.d/99-onboard.cfg /etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
+sudo systemctl unmask --runtime apt-daily.timer apt-daily-upgrade.timer
+sudo systemctl start apt-daily.timer apt-daily-upgrade.timer
+```
 
 ### 管理帳號的維護
 
@@ -689,21 +799,22 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet <實驗室網段
 
 - `hosts` 每行填主機名稱和 SSH 目的地，例如 `host-a admin-host-a`。空行和以 `#` 開頭的行會略過。
 - `map` 每行填一組對照，例如 `team-1=grp-a`。代號只能用小寫英文字母、數字和連字號，不能重複。
-- `template.md` 只放一個 Markdown 表格，第一欄填主機名稱。資料行須以 `|` 開頭，表格與後續文字之間須留空行。指南沿用範本順序，表格外的文字會保留給所有群組。
+- `template.md` 只放一個 Markdown 表格，第一欄填主機名稱，「完整名稱」欄用反引號包住完整網域名稱，例如 `host-a.example.org`。資料行須以 `|` 開頭，表格與後續文字之間須留空行。指南沿用範本順序，表格外的文字會保留給所有群組。
 
-收集時以標準輸入傳送 sudo 密碼。能直接讀取設定時省略 `--password-file`。主機必須能讀取 `sssd.conf` 和 `conf.d` 下所有 `*.conf`，後者可以沒有檔案。結束碼為 `3` 時，先檢查略過的主機，輸出只包含成功的資料。
+先核對每個 SSH 目的地的主機金鑰並存入管理端的 `known_hosts`。`hostkeys` 只透過已驗證的連線讀取主機公鑰，請將 `example.org` 換成實際網域。`collect` 以標準輸入傳送 sudo 密碼。能直接讀取設定時省略 `--password-file`。主機必須能讀取 `sssd.conf` 和 `conf.d` 下所有 `*.conf`，後者可以沒有檔案。結束碼為 `3` 時，先檢查略過的主機，輸出只包含成功的資料。
 
 ```bash
 bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > access.tsv
+bash onboard/ssh-guide.sh hostkeys --hosts hosts --domain example.org > known_hosts
 ```
 
-每個代號會重建 `out/<代號>/README.md`，並將 `ssh-guide.sh` 旁的 `user-ssh-key.sh` 複製到同一個輸出資料夾。將 `convert-guide` 換成自己的轉檔指令。標準輸入的 tar 只包含對照檔中各代號的 `<代號>/README.md`，標準輸出須回傳含對應 `<代號>/README.pdf` 的 tar。省略 `--pdf-cmd` 時只產生 Markdown 和腳本，並移除該代號舊的 `README.pdf`。其他檔案會保留。
+`build` 必須指定 `--known-hosts`，不接受雜湊、標記或逗號分隔的主機清單。每組的 `known_hosts` 只保留該組「完整名稱」欄列出的主機，缺少公鑰時會警告。每個代號會重建 `out/<代號>/README.md`，並將 `ssh-guide.sh` 旁的 `user-ssh-key.sh` 複製到同一個輸出資料夾。將 `convert-guide` 換成自己的轉檔指令。標準輸入的 tar 只包含對照檔中各代號的 `<代號>/README.md`，標準輸出須回傳含對應 `<代號>/README.pdf` 的 tar。省略 `--pdf-cmd` 時只產生 Markdown、腳本和 `known_hosts`，並移除該代號舊的 `README.pdf`。其他檔案會保留。
 
 ```bash
-bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --out out --pdf-cmd convert-guide
+bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --known-hosts known_hosts --out out --pdf-cmd convert-guide
 ```
 
-發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md`、`README.pdf` 和 `user-ssh-key.sh`。更新時先關閉該代號子資料夾的群組存取權，三份檔案的 ACL 都設定成功後才重新開放。
+發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md`、`README.pdf`、`known_hosts` 和 `user-ssh-key.sh`。更新時先關閉該代號子資料夾的群組存取權，四份檔案的 ACL 都設定成功後才重新開放。
 
 發布和預覽都須用 `--gid-host` 指定與 NAS 使用相同 GID 的 SSSD 主機。工作站會透過 SSH 一次查詢所有群組，缺少群組或 GID 非純數字時會在連線 NAS 前停止。先用 `--dry-run` 預覽查詢指令與使用 `<gid:代號>` 佔位的 NAS 指令，確認後移除 `--dry-run` 才會連線。
 
@@ -711,13 +822,35 @@ bash onboard/ssh-guide.sh build --template template.md --map map --access access
 bash onboard/ssh-guide.sh publish --out out --map map --nas host-nas --gid-host host-gid --dest /guides --admin-group grp-admin --dry-run
 ```
 
+### 一次更新兩份使用說明
+
+將 [publish-guides.conf.example](publish-guides.conf.example) 複製到 repo 外，每行填一個 `KEY=值`。空行和以 `#` 開頭的行會略過。相對路徑從設定檔所在資料夾算起，`~/` 代表家目錄。
+
+- `WIFI_CONFIG` 指向 Wi-Fi 的 [kit.conf](../radius/client/kit.conf.example)，須設定 `GUIDE`、`OUT` 和至少一個發佈目的地。
+- `SSH_HOSTS`、`SSH_TEMPLATE`、`SSH_MAP` 分別指向上一節的主機清單、範本和群組對照檔。
+- `SSH_KNOWN_HOSTS` 必填，指向管理端保管、已核對過的主機公鑰檔，由 `ssh-guide.sh hostkeys` 產生。主機重灌後，請先核對指紋再更新這個檔案。`publish-guides.sh` 不會自動更新它。
+- `SSH_NAS` 填 NAS 的 SSH 目的地，`SSH_DEST` 填 NAS 上既有資料夾的絕對路徑，`SSH_GID_HOST` 填查詢群組 GID 的主機。
+- 需要 sudo 時才填 `SSH_PASSWORD_FILE`。管理群組 `SSH_ADMIN_GROUP` 預設為 `administrators`。不用的選填欄位請整行刪除。
+
+先預演，再正式執行。兩次都會連線收集資料並用 Docker 建置 PDF。預演只在暫存資料夾建置，唯讀比對各目的地，列出差異，不改正式 `OUT`。預演不列出 Wi-Fi 發佈時會清掉的舊版檔案。
+
+```bash
+bash onboard/publish-guides.sh --config ~/publish-guides.conf --dry-run
+bash onboard/publish-guides.sh --config ~/publish-guides.conf
+```
+
+範本與主機清單不一致時，會列出只出現在其中一方的主機名稱並停止。有主機略過（結束碼 `3`）、任一份建置失敗或 SSH 發佈前檢查失敗，兩邊都不發佈。檢查通過後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號資料夾與四份檔案的擁有者、權限及資料夾的預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
+
+#### 已簽章的 Windows 腳本
+
+目的地的 Windows 腳本內容沒變時會保留簽章。若已簽章的腳本有更新，正式執行會列出需重新簽章的檔案並停止，所有 Wi-Fi 目的地和 SSH 都不會變動。若只跑過預演，請先正式執行一次產生成品。將 Wi-Fi 設定檔 `OUT` 裡對應的腳本簽章後，複製到各目的地的相同位置，再正式執行一次。比對時會確認內容相同，保留簽章，其他檔案照常更新。
+
 ### 測試
 
 ```bash
 onboard/test/run.sh
 onboard/test/run.sh onboard/test/time-sync.bats
 UBUNTU=22.04 onboard/test/run.sh
-UBUNTU=26.04 SUDO_PKG=sudo-rs onboard/test/run.sh onboard/test/lab-admin-passwd.bats
 onboard/test/fleet-run.sh
 ```
 
@@ -742,3 +875,17 @@ systemctl enable --now systemd-networkd.socket systemd-networkd.service systemd-
 若 `check` 列出 `systemd-networkd-varlink.socket` 或 `systemd-networkd-resolve-hook.socket`，`noise` 也會停止、停用並遮罩它們。還原時將本次新增遮罩的 socket 名稱加到 `systemctl unmask`，只將原本已啟用的加到 `systemctl enable`。原本未執行的單元請分開啟用並省略 `--now`。
 
 要還原輪替設定，將腳本列出的備份檔用 `mv` 放回 `/etc/logrotate.d/cloud-init`。若新版設定仍在，可能再次出現重複規則，請重跑上述 logrotate 檢查。
+
+## 記錄被拒絕的 SSH 公鑰
+
+`sshdlog` 在 `/etc/ssh/sshd_config.d/10-sshd-log.conf` 設定 `LogLevel VERBOSE`，讓管理者能從 `Failed publickey` 的指紋查出哪把公鑰被拒絕。sshd 先讀到的設定優先，若有其他檔案先設定記錄等級，腳本會指出位置並還原本次修改。設定通過檢查後只重新載入 sshd，現有 SSH 連線不會中斷。已啟用 `host-audit` 時，`sshd_config.d` 的異動會觸發一封重要設定變更信。
+
+在目標主機上用 `here` 套用、`check` 唯讀檢查、`remove` 移除兩個設定檔。若 `sshd -T` 需要 root 權限，請在檢查指令前加上 `sudo`。
+
+```bash
+sudo bash onboard/sshd-log.sh here
+bash onboard/sshd-log.sh check
+sudo bash onboard/sshd-log.sh remove
+```
+
+每次 SSH 連線會在 journal 多出數行連線、驗證與工作階段紀錄，增加量取決於連線次數、嘗試的金鑰數和開啟的工作階段數。若有 rsyslog，腳本會先安裝過濾規則並在規則變更時重啟 rsyslog。例行的 info 和 debug 訊息經過濾後不寫入本機日誌檔，也不送往 NAS。登入成功、失敗與斷線紀錄仍保留，每次被拒絕的公鑰嘗試也會增加紀錄。沒有 rsyslog 時只調整 sshd。

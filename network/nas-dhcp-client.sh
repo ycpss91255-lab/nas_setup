@@ -55,7 +55,7 @@ else
     die() { echo "$1" >&2; exit 1; }
     [ "$#" = 3 ] || die "請提供 NAS_SSH、HELPER_DIR 和租期秒數"
     [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "NAS_SSH 格式錯誤"
-    [[ "$2" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "HELPER_DIR 格式錯誤"
+    [[ "$2" =~ ^/[A-Za-z0-9._/-]+$ && "/$2/" != */../* ]] || die "HELPER_DIR 格式錯誤"
     [[ "$3" =~ ^[1-9][0-9]{2,5}$ ]] && (( $3 >= 600 && $3 <= 604800 )) || die "租期須為 600 到 604800 秒"
     ssh_cmd=(ssh -o BatchMode=yes -o ConnectTimeout=10 "$1")
     PENDING=""

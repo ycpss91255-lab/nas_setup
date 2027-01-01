@@ -141,6 +141,8 @@ source_container provision zabbix \
     "   123:20261223:084444.000 got [ERROR] in the middle MARK-MID-ERR" \
     "   123:20261223:084444.000 NO_ERROR: MARK-NO-ERROR"
 source_container wifi wifi "E:[ERROR] MARK-EXCLUDED"
+LONG="$(printf '%09000d' 0)"
+source_container long zabbix "MARK-LONG-LINE $LONG"
 
 check "接收端沒開時來源容器照常啟動" "true true true true true" \
     "$(running "$PFX-dns") $(running "$PFX-db") $(running "$PFX-web") $(running "$PFX-server") $(running "$PFX-wifi")"
@@ -211,6 +213,10 @@ check "路由器紀錄的控制字元換成空白" yes "$(line_of MARK-RTR-CTRL 
 check "路由器紀錄只送一次" 1 "$(count_of MARK-RTR-EMERG)"
 check "路由器多行訊息合成一行送出" yes "$(line_of MARK-RTR-NL | grep -q 'MARK-RTR-NL first second line$' && echo yes || echo no)"
 check "路由器多行訊息的等級也改成 Info" 14 "$(pri_of MARK-RTR-NL)"
+router_send "$ROUTER_IP" "<13>Dec 29 11:44:19 GT-TEST kernel: MARK-RTR-LONG ${LONG:0:4000}"
+check "超過 2 KB 的紀錄有送到" yes "$(wait_for MARK-LONG-LINE MARK-RTR-LONG && echo yes || echo no)"
+check "容器的長紀錄截到剛好 2048 bytes(含換行)" 2048 "$(line_of MARK-LONG-LINE | wc -c)"
+check "路由器的長紀錄截到剛好 2048 bytes(含換行)" 2048 "$(line_of MARK-RTR-LONG | wc -c)"
 sleep 3
 check "不是 ROUTER_IP 送來的紀錄不轉送" 0 "$(count_of MARK-RTR-SPOOF)"
 
