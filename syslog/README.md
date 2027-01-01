@@ -13,7 +13,10 @@
 - kern 只送 warning 以上：跑 k3s/Docker 的節點，容器每次啟動、結束都會產生好幾行網路介面訊息(`veth… entered promiscuous mode` 等),全送會灌爆 NAS。
 
 - 用 TCP 傳送。
-- NAS 連不上時，先暫存在節點的 `/var/spool/rsyslog`(最多 200 MB),連回來後自動補送。
+- NAS 連不上時，先暫存在節點的 `/var/spool/rsyslog`(每段最多 200 MB),連回來後自動補送。
+  - 分兩段暫存：`nas_fwd` 收進紀錄並決定等級，`nas_fwd.out` 負責轉送和重試。`nas_fwd.out` 滿了之後，新的紀錄可能被丟掉。只用一段時，斷線期間每次停止或重啟 rsyslog，正在重試的那一批(實測 1～2 筆)會被丟掉，不會補送。
+  - 從舊設定升級時如果中途被中斷，會還原舊設定。腳本顯示還有紀錄暫存在 `nas_fwd.out` 時，重跑一次安裝就會補送。手動改回舊設定時不會提醒，也要重跑安裝。
+  - 限制：NAS 恢復後、正在補送大量紀錄時不要重啟 rsyslog，可能漏掉一批(最多約 128 筆，升級時重啟看過約 260 筆)。在 22.04、24.04 實測過。
 - 斷線期間每 60 秒重試一次。每次重試失敗的錯誤(`cannot connect to ...`)只記在節點本機，不送 NAS;NAS 只會收到「暫停送出(suspended,Warning)」和「恢復(resumed)」各一筆，看得出斷了多久，也不會在連回來時補送上千筆 Err、觸發寄信。
   - rsyslog 文件說重試間隔會越拉越長(`resumeIntervalMax`),但實測 v8.2512 搭配暫存佇列時間隔固定不變，所以改成不轉送這些錯誤。
 - dhcpd 的「no free leases」(Err)只記在節點本機，不送 NAS;dhcpd 的其他錯誤照常送。
