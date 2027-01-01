@@ -127,6 +127,11 @@ echo "${0#"$ONBOARD_ROOT"/} $*" >> "$T/log/modules"
 [[ /dev/stdin -ef /dev/null && ${FAIL:-} != "${0##*/}" ]]
 STUB
     done < "$T/expected"
+    cat > "$R/onboard/publish-guides.sh" <<'STUB'
+echo "publish-guides.sh $*" >> "$T/log/steps"
+[[ /dev/stdin -ef /dev/null ]] || exit 1
+if [[ ${FAIL:-} == publish-guides.sh ]]; then echo "需重新簽章:wifi/setup.ps1" >&2; exit 1; fi
+STUB
     setup_done
 }
 
@@ -150,6 +155,10 @@ make_socket() {
 }
 
 steps() { cat "$T/log/steps"; }
+guide_conf() {
+    printf 'WIFI_CONFIG=wifi.conf\nSSH_HOSTS=hosts\nSSH_TEMPLATE=template.md\nSSH_MAP=map\nSSH_DEST=/share/ssh\n' > "$T/guide.conf"
+    touch "$T/hosts" "$T/template.md"
+}
 apply_remove() { "${tty[@]}" -- "${cmd[@]}" --apply "${pw[@]}" "$@"; }
 
 @test "預覽只做唯讀檢查，不問密碼、不寫狀態" {
@@ -288,8 +297,8 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 
 @test "沒有 add-node 仍會移除 NFS 和網路紀錄" {
     rm "$R/monitor/zabbix/add-node.sh"
-    touch "$T/hosts.list" "$T/access.tsv"
-    run apply_remove --guide-dir "$T"
+    guide_conf
+    run apply_remove --guide-config "$T/guide.conf"
     [ "$status" -eq 2 ]
     [[ $output == *移除結果*未涵蓋*Zabbix* ]]
     [[ $(steps) == *nas-nfs-access*add-host.sh*--yes* && $(steps) != *add-node* ]]
@@ -318,25 +327,116 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     done
 }
 
-@test "連線說明只移除第一欄相同的行，備份權限為 600，重跑不再備份" {
-    for f in hosts.list access.tsv; do
-        printf 'node-050\tnode-05\nnode-05\tentry\n# 保留' > "$T/$f"
-        cp "$T/$f" "$T/$f.orig"
-    done
-    for expected in 2 0; do
-        run apply_remove --guide-dir "$T"
-        [ "$status" -eq "$expected" ]
-        if ((expected)); then
-            [[ $output == *未涵蓋*重建*"ssh-guide.sh build"*"ssh-guide.sh publish"* ]]
+@test "連線說明只移除主機清單與範本中這台的行，備份權限為 600，接著自動重建發佈，重跑不再備份" {
+    guide_conf
+    sed -i 's|^SSH_TEMPLATE=.*|SSH_TEMPLATE=~/template.md|' "$T/guide.conf"
+    mkdir -p "$HOME"
+    printf 'node-050 ip.lab.node-05\nnode-05 ip.lab.node-05\n# 保留' > "$T/hosts"
+    printf '| 主機 | 完整名稱 |\n|---|---|\n| node-050 | `node-050.lab.test` |\n| `node-05` | `node-05.lab.test` |\n\nnode-05 說明保留' > "$HOME/template.md"
+    cp "$T/hosts" "$T/hosts.orig"
+    cp "$HOME/template.md" "$T/template.orig"
+    for round in 1 2; do
+        : > "$T/log/steps"
+        run apply_remove --guide-config "$T/guide.conf"
+        [ "$status" -eq 0 ]
+        [[ $output != *未涵蓋* && $output != *"ssh-guide.sh build"* ]]
+        cmp "$T/hosts.orig" "$T/hosts".bak-remove-host-*
+        cmp "$T/template.orig" "$HOME/template.md".bak-remove-host-*
+        [ "$(stat -c %a "$T/hosts".bak-remove-host-*)" = 600 ]
+        [ "$(cat "$T/hosts")" = $'node-050 ip.lab.node-05\n# 保留' ]
+        [ "$(cat "$HOME/template.md")" = $'| 主機 | 完整名稱 |\n|---|---|\n| node-050 | `node-050.lab.test` |\n\nnode-05 說明保留' ]
+        if ((round == 1)); then
+            [[ $(steps) == *"add-host.sh remove node-05 --config $ADD_HOST_CONF --yes"*"publish-guides.sh --config $T/guide.conf"* ]]
         else
-            [[ $output != *未涵蓋* && $output != *"ssh-guide.sh build"* ]]
+            [[ $(steps) != *publish-guides.sh* ]]
         fi
-        for f in hosts.list access.tsv; do
-            cmp "$T/$f.orig" "$T/$f".bak-remove-host-*
-            [ "$(stat -c %a "$T/$f".bak-remove-host-*)" = 600 ]
-            [ "$(cat "$T/$f")" = $'node-050\tnode-05\n# 保留' ]
-        done
     done
+}
+
+@test "預覽列出要改的連線說明清單與自動重建發佈，不執行發佈" {
+    guide_conf
+    echo 'node-05 ip.lab.node-05' > "$T/hosts"
+    run "${cmd[@]}" --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    [[ $output == *要做*"$T/hosts"*重建與發佈* && $(steps) != *publish-guides.sh* ]]
+}
+
+@test "沒有 publish-guides.sh 時清單照改，重建發佈列為未涵蓋並提示指令" {
+    guide_conf
+    echo 'node-05 ip.lab.node-05' > "$T/hosts"
+    rm "$R/onboard/publish-guides.sh"
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 2 ]
+    [ ! -s "$T/hosts" ]
+    [[ $output == *未涵蓋*重建與發佈*"publish-guides.sh --config $T/guide.conf"* ]]
+}
+
+@test "發佈失敗（如已簽章腳本要重新簽章）時停下並保留狀態與金鑰，重跑會再發佈" {
+    guide_conf
+    echo 'node-05 ip.lab.node-05' > "$T/hosts"
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\n' "$key" > "$T/home/.ssh/known_hosts"
+    cp "$T/home/.ssh/known_hosts" "$T/original"
+    HOME="$T/home" FAIL=publish-guides.sh run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 1 ]
+    [[ $output == *需重新簽章*重建或發佈失敗*修好後再跑一次同一個指令會接著做* ]]
+    [ -f "$XDG_STATE_HOME/remove-host/node-05" ]
+    cmp "$T/home/.ssh/known_hosts" "$T/original"
+    : > "$T/log/steps"
+    HOME="$T/home" run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    [[ $(steps) == *"publish-guides.sh --config $T/guide.conf"* ]]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+    ! ssh-keygen -F ip.lab.node-05 -f "$T/home/.ssh/known_hosts" >/dev/null || false
+}
+
+@test "連線說明設定檔缺少 SSH_HOSTS 或 SSH_TEMPLATE 時停止" {
+    guide_conf
+    sed -i '/^SSH_TEMPLATE=/d' "$T/guide.conf"
+    run "${cmd[@]}" --guide-config "$T/guide.conf"
+    [ "$status" -eq 1 ]
+    [[ $output == *SSH_TEMPLATE* ]]
+}
+
+@test "全部完成後重跑同一指令回 0 並顯示已移除，不要求 --ip、不問密碼" {
+    guide_conf
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
+    : > "$T/log/steps"
+    : > "$T/log/calls"
+    for mode in preview apply; do
+        if [[ $mode == apply ]]; then run "${cmd[@]}" --apply --guide-config "$T/guide.conf"; else run "${cmd[@]}" --guide-config "$T/guide.conf"; fi
+        [ "$status" -eq 0 ]
+        [[ $output == *已移除* && $output != *--ip* && $output != *密碼* ]]
+    done
+    [[ $(steps) != *--yes* && $(calls) != *ops@* ]]
+}
+
+@test "查不到 IP 但 NAS 仍有這台的 DNS 或 DHCP 紀錄時不當成已移除" {
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
+    printf 'host node-05 {\n  hardware ethernet 02:00:00:00:00:05;\n}\n' > "$T/dhcpd"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *DHCP*--ip* && $output != *已移除* ]]
+    : > "$T/dhcpd"
+    echo '192.0.2.5 ip.lab.node-05' > "$T/dns"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *DNS*--ip* && $output != *已移除* ]]
+}
+
+@test "預覽與移除結果最後列出保留不還原的 mdns、noise、time-sync" {
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+    [[ ${output##*保留不還原} == *mdns*noise*time-sync* && ${output##*保留不還原} != *主機端* ]]
+    run apply_remove
+    [[ ${output##*移除結果} == *保留不還原*mdns*avahi*noise*time-sync*chrony* ]]
 }
 
 @test "api 模式在任何查詢前停止" {
@@ -520,26 +620,27 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     run apply_remove
     [ "$status" -eq 1 ]
     unset FAIL
-    touch "$T/down" "$T/hosts.list" "$T/access.tsv"
-    run apply_remove --offline --guide-dir "$T"
+    touch "$T/down"
+    guide_conf
+    run apply_remove --offline --guide-config "$T/guide.conf"
     [ "$status" -eq 0 ]
     [[ $output == *移除結果*完成（上次已處理）* && $output != *沒有清到* ]]
     [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
 }
 
 @test "有監控模組且連線說明原本沒有這台時回 0" {
-    touch "$T/hosts.list" "$T/access.tsv"
-    run apply_remove --guide-dir "$T"
+    guide_conf
+    run apply_remove --guide-config "$T/guide.conf"
     [ "$status" -eq 0 ]
     [[ $output != *未涵蓋* && $output != *"ssh-guide.sh publish"* ]]
     [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
 }
 
 @test "連線說明與 HOSTS_LIST 指向同一檔案時停止" {
-    touch "$T/hosts.list" "$T/access.tsv"
-    ln -s "$T/hosts.list" "$T/network-list"
+    guide_conf
+    ln -s "$T/hosts" "$T/network-list"
     echo "HOSTS_LIST=$T/network-list" >> "$ADD_HOST_CONF"
-    run "${cmd[@]}" --guide-dir "$T"
+    run "${cmd[@]}" --guide-config "$T/guide.conf"
     [ "$status" -eq 1 ]
     [[ $output == *HOSTS_LIST* && ! -s $T/log/steps ]]
 }
@@ -551,12 +652,13 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 }
 
 @test "NAS 模組若仍可開啟控制終端機就失敗" {
-    touch "$T/no-setsid" "$T/hosts.list" "$T/access.tsv"
-    run apply_remove --guide-dir "$T"
+    touch "$T/no-setsid"
+    guide_conf
+    run apply_remove --guide-config "$T/guide.conf"
     [ "$status" -eq 1 ]
     [[ $output == *"add-node.sh 失敗"* ]]
     rm "$T/no-setsid"
-    run apply_remove --guide-dir "$T"
+    run apply_remove --guide-config "$T/guide.conf"
     [ "$status" -eq 0 ]
     [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
 }
@@ -879,10 +981,11 @@ done_state() {
     key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
     printf 'ip.lab.node-05 %s\n' "$key" > "$T/home/.ssh/known_hosts"
     cp "$T/home/.ssh/known_hosts" "$T/original"
-    echo 'node-05 x' > "$T/hosts.list"
-    touch "$T/access.tsv" "$T/hosts.list.bak-remove-host-fixed"
+    guide_conf
+    echo 'node-05 x' > "$T/hosts"
+    touch "$T/hosts.bak-remove-host-fixed"
     stub date 'echo fixed'
-    HOME="$T/home" run apply_remove --guide-dir "$T"
+    HOME="$T/home" run apply_remove --guide-config "$T/guide.conf"
     [ "$status" -eq 1 ]
     cmp "$T/home/.ssh/known_hosts" "$T/original"
 }
