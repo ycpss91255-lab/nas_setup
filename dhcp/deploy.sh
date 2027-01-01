@@ -326,8 +326,10 @@ read_leases() {
 }
 
 check_leases() {
-    local missing
-    missing=$({ printf '%s\n' "$hosts"; read_leases optional; } | awk -v now="$lease_time" '
+    local now result missing outside
+    now=$(date -u '+%Y/%m/%d %H:%M:%S') || fail "無法取得 UTC 時間"
+    result=$({ printf '%s\n' "$hosts"; read_leases optional; } | awk -v now="$now" -v start="$RANGE_START" -v end="$RANGE_END" '
+        function num(s,   a) {split(s,a,"."); return ((a[1]*256+a[2])*256+a[3])*256+a[4]}
         restarted && /^host=/ {reserved[$2]=1; next}
         {
             gsub(/"([^"\\]|\\.)*"/,"")
@@ -342,16 +344,21 @@ check_leases() {
                 if($1=="binding" && $2=="state") active=($3=="active")
                 if($1=="hardware" && $2=="ethernet") mac=tolower($3)
                 if($1=="}") {
-                    if(restarted) after[ip]=active
+                    if(restarted) after[ip]=(active?mac:"")
                     else {before[ip]=(active && valid); device[ip]=mac}
                     ip=""
                 }
             }
         }
         END {
-            for(ip in before) if(before[ip] && !after[ip] && !(device[ip] in reserved)) lost++
-            print lost+0
+            for(ip in before) {
+                if(!before[ip] || (device[ip] in reserved) || ((ip in after) && after[ip]==device[ip])) continue
+                if(num(ip)<num(start) || num(ip)>num(end)) outside++; else lost++
+            }
+            print lost+0, outside+0
         }' "$backup.leases" restarted=1 -) || fail "無法比對租約，備份在 $backup.leases"
+    read -r missing outside <<< "$result"
+    if [ "$outside" != 0 ]; then echo "$outside 筆租約不在新的動態範圍內，備份在 $backup.leases"; fi
     [ "$missing" = 0 ] || fail "$missing 筆租約在重啟後不見，備份在 $backup.leases"
     echo "ok 重啟後沒有遺失有效租約"
 }
@@ -647,7 +654,6 @@ if ! (set -C; read_leases "$status" > "$backup.leases"); then
 fi
 chmod 600 "$backup.leases" || fail "無法設定租約備份權限"
 echo "租約已備份至 $backup.leases"
-if [ "$mode" = here ]; then lease_time=$(date -u '+%Y/%m/%d %H:%M:%S') || fail "無法取得 UTC 時間"; fi
 pending=yes
 case "$operation" in
     PUT|POST) update_settings "$old" "$want" "$operation" ;;
