@@ -297,6 +297,14 @@ unchanged "拒絕不一致的 bind" 2 deploy here --from bad --replace -y
 nas cp good/Corefile bad/
 nas sed -i 's/forward \. 198.51.100.53/forward . 198.51.100.2/' bad/Corefile
 unchanged "備份的上游不能指向自己" 2 deploy here --from bad --replace -y
+nas sh -c "rm -rf bad; cp -r good bad"
+nas sed -i 's/^\. {/. example.net:53 {/' bad/Corefile
+unchanged "測試實例的區塊不可自帶埠號" 2 deploy here --instance test-2 --port 1055 --from bad -y
+mentions 測試實例
+nas sh -c "rm -rf bad; cp -r good bad"
+nas sed -i 's/^\. {/. {\n    health :8080/' bad/Corefile
+unchanged "測試實例不可啟用會監聽的外掛" 2 deploy here --instance test-2 --port 1055 --from bad -y
+mentions 測試實例
 id="$(dns_id)"
 nas cp good/Corefile bad/
 nas sed -i '2a\    unknown_directive' bad/Corefile
