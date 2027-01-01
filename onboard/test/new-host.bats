@@ -513,18 +513,38 @@ L
     run bash /repo/onboard/new-host.sh --help
     [ "$status" = 0 ]
     [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
-    [ "$(grep -c "syslog hostaudit servermode noise mdns monitor" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog hostaudit servermode noise mdns monitor portpolicy reboot" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor portpolicy reboot gpu-exporter cleanup verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
-    grep -qx 'skip docker' <<< "$output"
+    grep -qx 'skip docker,portpolicy' <<< "$output"
     grep -qx 'rootless yes' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
     grep -q '^steps .* ldap uid desktop homes sessionkey folders engine' <<< "$output"
+}
+
+@test "onboard info:設了 PORT_POLICY 就不跳過 portpolicy" {
+    echo "PORT_POLICY=$T/ports" >> "$T/onboard.conf"
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
+    [ "$status" -eq 0 ]
+    grep -qx 'skip docker' <<< "$output"
+}
+
+@test "new-host:沒設 PORT_POLICY 時 --skip portpolicy 照常執行,--from portpolicy 從下一步開始" {
+    run two --skip portpolicy
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^onboard ' "$T/log/steps")" -eq 2 ]
+    : > "$T/log/steps"
+    run two --from portpolicy
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c -- '^onboard .* --from reboot' "$T/log/steps")" -eq 2 ]
+    ! grep -q portpolicy "$T/log/steps" || false
 }
 
 @test "onboard info:CLASS_<類別>_ROOTLESS=no 時顯示 rootless no" {
@@ -1148,7 +1168,7 @@ INPUT
     [ "$status" -eq 0 ]
     [[ "$output" == *"--reboot auto|manual"* && "$output" == *"--reboot-wait"* ]]
     grep -E '4.*重開|重開.*4' <<< "$output"
-    grep -Fq 'noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
+    grep -Fq 'noise mdns monitor portpolicy reboot gpu-exporter cleanup verify' <<< "$output"
 }
 
 personal() { printf 'SESSION_USER=ldapuser\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/onboard.conf"; }

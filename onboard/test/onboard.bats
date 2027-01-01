@@ -183,7 +183,7 @@ EOF
 
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
-    grep -q '^步驟:.* noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
+    grep -q '^步驟:.* noise mdns monitor portpolicy reboot gpu-exporter cleanup verify' <<< "$output"
     grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless ' <<< "$output"
 }
 
@@ -2215,4 +2215,276 @@ check_cleanup_session() {
     run one_remote --from timesync --until timesync --login installer --session-id waiting --renew-wait 5 --connect-ip 192.0.2.160
     [ "$status" -ne 0 ]
     [[ "$output" == *"ssh -t installer@192.0.2.160 sudo tail /var/log/onboard/waiting.log"* ]]
+}
+
+ports_conf() {
+    mkdir -p "$T/ports" "$R/port-policy"
+    printf 'USER_PORTS=20000-29999\nSYSTEM_TCP=22\nSYSTEM_UDP=5353\n' > "$T/ports/default.conf"
+    echo 'SYSTEM_TCP=22' > "$T/ports/other.conf"
+    printf 'SYSTEM_TCP=22,9100\n' > "$T/ports/node-01.conf"
+    echo 'ENFORCE=no' > "$T/ports/class-field.conf"
+    echo "PORT_POLICY=$T/ports" >> "$T/onboard.conf"
+    printf 'CLASS_field_ALLOW=grp-a\nCLASS_field_SUDO=grp-a\n' >> "$T/onboard.conf"
+    cat > "$R/port-policy/port-policy.sh" <<'S'
+#!/bin/bash
+if [ "$1" = render ]; then [ ! -e "$T/bad" ]; exit; fi
+echo "port-policy/port-policy.sh $* host=$PP_HOST" >> "$T/log/steps"
+[ ! -e "$T/pend" ] || mkdir -p /run/lab-ports
+S
+}
+ports_ssh() {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/phk"
+    echo "node-01 $(cut -d' ' -f1,2 "$T/phk.pub")" > "$T/kh"
+    stub ssh 'case "$*" in
+        *"-G "*) printf "hostname node-01\nport 22\nuserknownhostsfile %s\n" "$T/kh" ;;
+        *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;;
+        *mktemp*) echo /tmp/onboard.rd ;;
+        *"tar -xf - -C /tmp/onboard.rd") tar -tf - > "$T/tarlist" ;;
+        *"/tmp/onboard.rd/ports"*) case "$*" in *"onboard.sh here"*) ;; *) tar -tf - > "$T/portlist" ;; esac ;;
+        *"/etc/lab-ports.off"*) cat "$T/pstate" ;;
+        *"lab-ports confirm"*) cat > "$T/confirm-in"; exit "$(cat "$T/confirm-rc" 2>/dev/null || echo 0)" ;;
+        *) [ -t 0 ] || cat >/dev/null ;;
+    esac'
+    echo pending > "$T/pstate"
+    printf 'admin-s3cret\n' > "$T/apw"; chmod 600 "$T/apw"
+}
+ports_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --name node-01 --admin-pw-file "$T/apw" --from monitor "$@"; }
+ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a-z-]*\).*/\1/p; s/.*lab-ports confirm.*/confirm/p' | tr '\n' ' '; }
+
+@test "onboard here:沒設定 PORT_POLICY 時 portpolicy 不用做,驗證不查" {
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"portpolicy"* ]]
+    ! grep -q 'port-policy' "$T/log/steps" || false
+}
+
+@test "onboard:沒設定 PORT_POLICY 時不帶 port-policy,也不多連線確認" {
+    ports_ssh
+    run ports_remote --class cluster
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q port-policy "$T/tarlist" || false
+    ! calls | grep -q 'lab-ports' || false
+    [ "$(calls | grep -c 'onboard.sh here')" -eq 1 ]
+    [ "$(ports_events)" = "reboot " ]
+}
+
+@test "onboard here:有 PORT_POLICY 時在 monitor 之後、reboot 之前套用,主機檔用 --name" {
+    ports_conf
+    run h --class cluster
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps | tail -4 | tr '\n' ' ')" = "onboard/mdns.sh port-policy/port-policy.sh onboard/reboot.sh onboard/verify.sh " ]
+    grep -q "^port-policy/port-policy.sh add --config $T/ports host=node-01" "$T/log/steps"
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--port-policy'
+}
+
+@test "onboard here:要套用 port 限制時,hostaudit 之前先建好 /etc/nftables.d" {
+    ports_conf
+    rm -rf /etc/nftables.d
+    printf '#!/bin/bash\n[ -d /etc/nftables.d ] && echo ready >> %s/log/steps\n' "$T" > "$R/onboard/host-audit.sh"
+    run h --class cluster --from hostaudit --until hostaudit
+    rm -rf /etc/nftables.d
+    [ "$status" -eq 0 ]
+    grep -qx ready "$T/log/steps"
+    echo 'ENFORCE=no' >> "$T/ports/node-01.conf"
+    run h --class cluster --from hostaudit --until hostaudit
+    [ ! -e /etc/nftables.d ]
+}
+
+@test "onboard here:field 類別不套用;主機檔標明 field 時交給模組依 ENFORCE 移除,驗證不查" {
+    ports_conf
+    run h --class field
+    [ "$status" -eq 0 ]
+    ! grep -q 'port-policy' "$T/log/steps" || false
+    printf 'CLASS=field\nCLASS=cluster\n' > "$T/ports/node-01.conf"
+    run h --class field
+    ! grep -q 'port-policy' "$T/log/steps" || false
+    echo 'CLASS=field' > "$T/ports/node-01.conf"
+    run h --class field
+    [ "$status" -eq 0 ]
+    grep -q '^port-policy/port-policy.sh add ' "$T/log/steps"
+    ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--port-policy' || false
+    echo 'ENFORCE=yes' >> "$T/ports/node-01.conf"
+    run h --class field
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--port-policy'
+}
+
+@test "onboard here:跳過 portpolicy 時驗證也不查" {
+    ports_conf
+    run h --class cluster --skip portpolicy
+    [ "$status" -eq 0 ]
+    ! grep -q 'port-policy' "$T/log/steps" || false
+}
+
+@test "onboard 文件說明 new-host.sh 先更新 DHCP 與 NFS 名單，才發現缺少 PORT_POLICY 主機設定檔" {
+    local doc
+    doc=$(sed -n '/^### 對外 port 限制$/,/^##/p' /repo/onboard/README.md)
+    [[ "$doc" =~ new-host\.sh.*(先|已).*DHCP.*NFS.*名單.*(才|之後).*(缺|沒有|找不到).*(主機|\.conf) ]]
+}
+
+@test "onboard:PORT_POLICY 缺主機檔或設定不合格時停下,不連線" {
+    ports_conf; ports_ssh
+    touch "$T/bad"
+    run ports_remote --class cluster
+    [ "$status" -ne 0 ]
+    rm "$T/bad" "$T/ports/node-01.conf"
+    run ports_remote --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"node-01.conf"* ]]
+    ! calls | grep -q '^ssh ' || false
+}
+
+@test "onboard here:套用後還沒確認就停下,--until portpolicy、--skip reboot 也一樣,說明怎麼接著做" {
+    ports_conf; touch "$T/pend"
+    for a in "--until portpolicy" "--skip reboot" ""; do
+        : > "$T/log/steps"
+        run h --class cluster $a
+        rm -rf /run/lab-ports
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"lab-ports confirm"*"--from reboot"* ]]
+        [ "$(steps | tail -1)" = port-policy/port-policy.sh ]
+    done
+    run h --class cluster --until portpolicy --confirm-later
+    rm -rf /run/lab-ports
+    [ "$status" -eq 0 ]
+}
+
+@test "onboard here:續跑時跳過 reboot,還沒確認也不往下做" {
+    local a
+    ports_conf
+    for a in "--from reboot --skip reboot" "--from verify"; do
+        mkdir -p /run/lab-ports
+        run h --class cluster $a
+        rm -rf /run/lab-ports
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"lab-ports confirm"* ]]
+        [ ! -s "$T/log/steps" ]
+    done
+}
+
+@test "onboard here:從 reboot 續跑時還沒確認就不重開機" {
+    ports_conf; mkdir -p /run/lab-ports
+    run h --class cluster --from reboot
+    rm -rf /run/lab-ports
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"lab-ports confirm"* ]]
+    ! grep -q '^onboard/reboot.sh' "$T/log/steps" || false
+}
+
+@test "onboard:套用後用新的 SSH 連線確認,確認完才到 reboot,密碼不在參數裡" {
+    ports_conf; ports_ssh
+    run ports_remote --class cluster
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(ports_events)" = "monitor confirm reboot " ]
+    calls | grep 'onboard.sh here' | head -1 | grep -q -- '--until portpolicy'
+    calls | grep 'onboard.sh here' | grep -q -- '--port-policy /tmp/onboard.rd/ports'
+    calls | grep 'onboard.sh here' | head -1 | grep -q -- '--confirm-later'
+    grep -q '^port-policy/port-policy.sh$' "$T/tarlist"
+    [ "$(sort "$T/portlist" | tr '\n' ' ')" = "default.conf node-01.conf " ]
+    calls | grep 'lab-ports confirm' | grep -q 'ControlPath=none.*opsadmin@node-01'
+    [ "$(cat "$T/confirm-in")" = admin-s3cret ]
+    ! calls | grep -q s3cret || false
+}
+
+@test "onboard:port 限制的設定放在腳本資料夾底下時,也不會把其他主機的設定傳出去" {
+    local d
+    ports_conf; ports_ssh
+    for d in port-policy onboard/ports onboard; do
+        mkdir -p "$R/$d" "$R/onboard/keep"
+        touch "$R/onboard/keep/other.conf"
+        cp "$T/ports/"*.conf "$R/$d/"
+        sed -i "s|^PORT_POLICY=.*|PORT_POLICY=$R/$d|" "$T/onboard.conf"
+        run ports_remote --class cluster
+        echo "$output"
+        [ "$status" -eq 0 ]
+        cat "$T/tarlist"
+        [ "$(grep -c '[.]conf$' "$T/tarlist")" -eq 1 ]
+        grep -qx 'onboard/keep/other.conf' "$T/tarlist"
+        [ "$(grep '^port-policy' "$T/tarlist")" = port-policy/port-policy.sh ]
+        [ "$(sort "$T/portlist" | tr '\n' ' ')" = "default.conf node-01.conf " ]
+        rm "$R/$d/"*.conf
+    done
+}
+
+@test "onboard:設了 PORT_POLICY 但跳過時,也不會把設定傳出去" {
+    ports_conf; ports_ssh
+    mkdir -p "$R/onboard/real[1]" "$R/onboard/real1"
+    cp "$T/ports/"*.conf "$R/onboard/real[1]/"
+    touch "$R/onboard/real1/other.conf" "$R/onboard/apt-wait.conf"
+    ln -s 'real[1]' "$R/onboard/ports"
+    sed -i "s|^PORT_POLICY=.*|PORT_POLICY=$R/onboard/ports|" "$T/onboard.conf"
+    run ports_remote --class cluster --skip portpolicy
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep '[.]conf$' "$T/tarlist" | sort | tr '\n' ' ')" = "onboard/apt-wait.conf onboard/real1/other.conf " ]
+    cp "$T/ports/"*.conf "$R/onboard/"
+    sed -i "s|^PORT_POLICY=.*|PORT_POLICY=$R/onboard|" "$T/onboard.conf"
+    run ports_remote --class cluster
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'onboard/apt-wait.conf' "$T/tarlist"
+    ! grep -q 'onboard/[^/]*other.conf' "$T/tarlist" || false
+}
+
+@test "onboard:--one-session 也在服務外面用新的連線確認" {
+    ports_conf; ports_ssh
+    run ports_remote --class cluster --one-session
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(ports_events)" = "monitor confirm reboot " ]
+}
+
+@test "onboard:沒有續租時從現在的 IP 確認,續租後用名稱確認" {
+    ports_conf; ports_ssh
+    run ports_remote --class cluster --one-session --connect-ip 192.0.2.160 --host-key-alias node-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -E 'lab-ports confirm|/etc/lab-ports.off' | grep -c 'HostName=192.0.2.160.*HostKeyAlias=node-01')" -eq 2 ]
+    : > "$T/log/calls"
+    run ports_remote --class cluster --one-session --connect-ip 192.0.2.160 --host-key-alias node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    calls | grep -q 'lab-ports confirm'
+    ! calls | grep -E 'lab-ports confirm|/etc/lab-ports.off' | grep -q 'HostName=' || false
+}
+
+@test "onboard:跳過 reboot 或只做到 portpolicy 時一樣先確認" {
+    ports_conf; ports_ssh
+    run ports_remote --class cluster --skip reboot,gpu-exporter,cleanup
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(ports_events)" = "monitor confirm verify " ]
+    : > "$T/log/calls"
+    run ports_remote --class cluster --until portpolicy
+    [ "$status" -eq 0 ]
+    [ "$(ports_events)" = "monitor confirm " ]
+}
+
+@test "onboard:確認失敗或已經逾時退回時停下,不重開機" {
+    ports_conf; ports_ssh
+    echo 1 > "$T/confirm-rc"
+    run ports_remote --class cluster
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--from portpolicy"* ]]
+    [ "$(ports_events)" = "monitor confirm " ]
+    : > "$T/log/calls"; echo none > "$T/pstate"
+    run ports_remote --class cluster
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--from portpolicy"* ]]
+    [ "$(ports_events)" = "monitor " ]
+}
+
+@test "onboard:主機已在本機關閉限制或 ENFORCE=no 時不確認,繼續往下做" {
+    ports_conf; ports_ssh
+    echo off > "$T/pstate"
+    run ports_remote --class cluster
+    [ "$status" -eq 0 ]
+    [ "$(ports_events)" = "monitor reboot " ]
+    : > "$T/log/calls"; echo none > "$T/pstate"; echo 'ENFORCE=no' >> "$T/ports/node-01.conf"
+    run ports_remote --class cluster
+    [ "$status" -eq 0 ]
+    [ "$(ports_events)" = "monitor reboot " ]
 }
