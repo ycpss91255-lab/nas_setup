@@ -36,6 +36,10 @@ if [[ "$cmd" == *"' nfsapi" ]]; then
     FAKE_ON_NAS=1 exec sh -c "$cmd"
 fi
 [ ! -e "$N/ssh-down" ] || exit 255
+case "$cmd" in
+    "mkdir /tmp/nas-nfs-access.lock") echo lock >> "$N/order"; mkdir "$N/lock" 2>/dev/null; exit ;;
+    "rmdir /tmp/nas-nfs-access.lock") echo unlock >> "$N/order"; rmdir "$N/lock"; exit ;;
+esac
 [[ "$cmd" == *"' rootacl "* ]] || exit 9
 read -ra w <<< "${cmd##*\' rootacl }"
 cat > "$N/rootacl-stdin"
@@ -699,4 +703,41 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     run_s add --ip 192.0.2.22
     [ "$status" -eq 0 ]
     no grep -q 'rootacl' "$T/log/calls"
+}
+
+@test "nas-nfs-access:兩份同時加不同的 IP 時排隊，兩筆都留下" {
+    for ip in 192.0.2.31 192.0.2.32; do
+        bash "$S" add --nas 192.0.2.9 --ip "$ip" --share homes --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes > "$T/out.$ip" 2>&1 </dev/null &
+        pids+=($!)
+    done
+    rc=0
+    for p in "${pids[@]}"; do wait "$p" || rc=1; done
+    cat "$T"/out.*
+    [ "$rc" = 0 ]
+    grep -q '192.0.2.21,192.0.2.22,192.0.2.3[12],192.0.2.3[12]' "$T/nas/homes.xml"
+    [ "$(grep -c '^unlock$' "$T/nas/order")" = 2 ]
+    [ ! -e "$T/nas/lock" ]
+}
+
+@test "nas-nfs-access:鎖一直被占用時停下並說明怎麼處理，不刪別人的鎖、不改名單" {
+    mkdir "$T/nas/lock"
+    run env NFS_LOCK_WAIT=1 setsid -w bash "$S" add --nas 192.0.2.9 --ip 192.0.2.31 --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rmdir /tmp/nas-nfs-access.lock"* ]]
+    [ -d "$T/nas/lock" ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:list 與 --dry-run 不加鎖，中途失敗會放掉鎖" {
+    run setsid -w bash "$S" list --nas 192.0.2.9 --user boss --password-file "$T/pw"
+    [ "$status" -eq 0 ]
+    run setsid -w bash "$S" add --nas 192.0.2.9 --ip 192.0.2.31 --user boss --password-file "$T/pw" --dry-run
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/nas/order" ]
+    touch "$T/nas/ignore-set"
+    run setsid -w bash "$S" add --nas 192.0.2.9 --ip 192.0.2.31 --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/nas/order")" = $'lock\nunlock' ]
+    [ ! -e "$T/nas/lock" ]
 }
