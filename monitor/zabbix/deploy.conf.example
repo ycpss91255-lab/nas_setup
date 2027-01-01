@@ -1,0 +1,11 @@
+LDAP_HOST=ldap.example.com
+LDAP_PORT=636
+LDAP_BASE_DN=dc=example,dc=com
+LDAP_BIND_USER=ldap-reader
+DNS_SERVER=192.0.2.2
+LDAP_CA_FILE=monitor/zabbix/ldap-ca.pem
+LDAP_BIND_PW_FILE=monitor/zabbix/secrets/ldap_bind_password
+ACCESS_FILE=monitor/zabbix/access
+NODES_FILE=monitor/zabbix/nodes.yml
+ALERT_ENV_FILE=monitor/zabbix/alert.env
+ADMIN_PW_FILE=

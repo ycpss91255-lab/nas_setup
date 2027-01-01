@@ -118,7 +118,8 @@ nas_safe_file() {
 
 nas_mode() {
     local acl
-    [ ! -L "$1" ] && [ "$(stat -c %a "$1" 2>/dev/null)" = "$2" ] || return 1
+    [ ! -L "$1" ] && [ "$(stat -c %a "$1" 2>/dev/null)" = "${2%:*}" ] || return 1
+    if [[ "$2" == *:* ]]; then [ "$(stat -c %g "$1")" = "${2#*:}" ] || return 1; fi
     if command -v getfacl >/dev/null 2>&1; then
         acl="$(getfacl -sp "$1" 2>/dev/null)" || return 1
         [ -z "$acl" ] || return 1
@@ -127,7 +128,8 @@ nas_mode() {
 
 nas_chmod() {
     if command -v setfacl >/dev/null 2>&1; then setfacl -b "$1" || return 1; fi
-    chmod "$2" "$1" || return 1
+    if [[ "$2" == *:* ]]; then chgrp "${2#*:}" "$1" || return 1; fi
+    chmod "${2%:*}" "$1" || return 1
     if [ -d "$1" ]; then chmod ug-s,-t "$1" || return 1; fi
 }
 
@@ -157,7 +159,7 @@ nas_plan_dir() {
         fi
         if ! nas_mode "$DIR" "$DIR_MODE"; then echo "修正 $DIR 權限"; CHANGED=1; fi
     else
-        [ -w "${DIR%/*}" ] || nas_error "無法建立 $DIR"
+        [ -w "${2:-${DIR%/*}}" ] || nas_error "無法建立 $DIR"
         echo "建立 $DIR"
         CHANGED=1
     fi
@@ -184,6 +186,7 @@ nas_plan_file() {
     else
         echo "保留 $name"
     fi
+    if [[ "$name" == */* ]]; then mkdir -p "$WORK/new/${name%/*}"; fi
     cat "$src" > "$WORK/new/$name" || nas_error "無法讀取 $name"
     printf '%s %s\n' "$name" "$kind" >> "$WORK/files"
     if ! cmp -s "$WORK/new/$name" "$dst" || ! nas_mode "$dst" "$mode" || [ ! -O "$dst" ]; then
@@ -200,6 +203,18 @@ nas_backup() {
     echo "已備份到 $bak" || true
 }
 
+nas_snapshot_name() {
+    if [ ! -f "$WORK/recovery" ]; then
+        [[ "$1" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]]
+        return
+    fi
+    [[ "$1" =~ ^([a-zA-Z0-9_-]+/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] &&
+        grep -Fxq "$1 $2" "$WORK/files" && [ ! -L "$DIR/$1" ] && [ ! -L "$OLD/$1" ] || return 1
+    if [[ "$1" == */* ]]; then
+        [ ! -L "$DIR/${1%/*}" ] && [ ! -L "$OLD/${1%/*}" ] || return 1
+    fi
+}
+
 nas_snapshot() {
     local name kind mode
     if [ -f "$PENDING" ]; then
@@ -208,7 +223,7 @@ nas_snapshot() {
         read -r WAS_RUNNING OLD_ID OLD_REF < "$OLD/service" || return 1
         [ "$WAS_RUNNING" = 0 ] || { [ "$WAS_RUNNING" = 1 ] && is_sha256 "$OLD_ID" && is_ref "$OLD_REF"; } || return 1
         while read -r name kind mode; do
-            [[ "$name" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || return 1
+            nas_snapshot_name "$name" "$kind" || return 1
             if [ "$kind" = site ] && [ -f "$DIR/$name" ] && ! cmp -s "$OLD/$name" "$DIR/$name"; then
                 nas_backup "$name" || return 1
             fi
@@ -217,11 +232,14 @@ nas_snapshot() {
     fi
     rm -rf "$OLD" || return 1
     mkdir "$OLD" && nas_chmod "$OLD" 700 || return 1
+    if [ -f "$WORK/recovery" ]; then nas_atomic "$WORK/recovery" "$OLD/recovery" 600 || return 1; fi
     printf '%s %s %s\n' "$WAS_RUNNING" "$OLD_ID" "$OLD_REF" > "$OLD/service" || return 1
     while read -r name kind; do
         mode=missing
         if [ -f "$DIR/$name" ]; then
             mode="$(stat -c %a "$DIR/$name")" || return 1
+            if [[ "$name" == */* ]]; then mkdir -p "$OLD/${name%/*}" || return 1; fi
+            if [ -f "$WORK/recovery" ] && [ "$(stat -c %g "$DIR/$name")" = 0 ]; then mode="$mode:0"; fi
             nas_atomic "$DIR/$name" "$OLD/$name" 600 || return 1
         fi
         printf '%s %s %s\n' "$name" "$kind" "$mode" >> "$OLD/files" || return 1
@@ -251,11 +269,11 @@ nas_install() {
 nas_restore() {
     local name kind mode
     while read -r name kind mode; do
-        [[ "$name" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || return 1
+        nas_snapshot_name "$name" "$kind" || return 1
         if [ "$mode" = missing ]; then
             [ "$kind" = program ] || rm -f "$DIR/$name" || return 1
         else
-            [[ "$mode" =~ ^[0-7]{1,4}$ ]] || return 1
+            [[ "$mode" =~ ^[0-7]{1,4}$ ]] || { [ -f "$WORK/recovery" ] && [[ "$mode" =~ ^[0-7]{1,4}:0$ ]]; } || return 1
             if nas_mode "$DIR/$name" "$mode" && cmp -s "$OLD/$name" "$DIR/$name"; then continue; fi
             nas_atomic "$OLD/$name" "$DIR/$name" "$mode" || return 1
         fi
