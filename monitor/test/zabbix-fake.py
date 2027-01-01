@@ -78,6 +78,10 @@ def update(row, obj, params):
                 raise mod.ApiError('unexpected parameter "value2"')
             if "value" in condition and condition["conditiontype"] == "16":
                 raise mod.ApiError('unexpected parameter "value"')
+        for operation in params.get("recovery_operations", []):
+            extra = {"evaltype", "esc_period", "esc_step_from", "esc_step_to", "opconditions"} & operation.keys()
+            if extra:
+                raise mod.ApiError(f"unexpected parameter {sorted(extra)}")
         for operation in params.get("operations", []) + params.get("recovery_operations", []):
             message = operation.get("opmessage", {})
             extra = {"subject", "message"} if message.get("default_msg") == "1" else set()
@@ -85,6 +89,11 @@ def update(row, obj, params):
                 extra.add("mediatypeid")
             if extra & message.keys():
                 raise mod.ApiError(f"unexpected parameter {sorted(extra & message.keys())}")
+            if operation["operationtype"] == "11" and {"opmessage_grp", "opmessage_usr"} & operation.keys():
+                raise mod.ApiError('unexpected parameter "opmessage_grp"')
+            for condition in operation.get("opconditions", []):
+                if {"opconditionid", "operationid"} & condition.keys():
+                    raise mod.ApiError('unexpected parameter "opconditionid"')
     if obj == "trigger" and "triggerid" in row and row in seed["trigger"]:
         for _, name, key, _ in FUNCTION.findall(params.get("expression", "")):
             if not find_item(name, key):
@@ -236,6 +245,11 @@ def api(method, params):
                     if "opmessage" in operation:
                         for field, value in (("subject", ""), ("message", ""), ("mediatypeid", "0")):
                             operation["opmessage"].setdefault(field, value)
+                        operation.setdefault("opmessage_grp", [])
+                        operation.setdefault("opmessage_usr", [])
+                    for field, value in (("evaltype", "0"), ("esc_period", "0"), ("esc_step_from", "1"),
+                                         ("esc_step_to", "1"), ("opconditions", [])):
+                        operation.setdefault(field, value)
             if obj == "trigger" and "selectTags" not in params:
                 row.pop("tags", None)
             if obj == "userdirectory":
