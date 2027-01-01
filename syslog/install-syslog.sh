@@ -530,6 +530,7 @@ parse_opts() {
     [ -n "$NAS_ARG" ] || NAS_ARG="$CFG_NAS"
     [ -n "$PORT" ]    || PORT="$CFG_PORT"
     [ -n "$TZONE" ]   || TZONE="${CFG_TIMEZONE:-none}"
+    if [ ${#HOST_FILES[@]} -gt 0 ]; then source "$BATCH"; batch_hosts_files ARG_HOSTS "${HOST_FILES[@]}"; fi
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
     [ "$CFG_YES" != "1" ] || ASSUME_YES=1
 }
@@ -545,7 +546,6 @@ main() {
                         install_here; return ;;
     esac
     parse_opts "$@"
-    if [ ${#HOST_FILES[@]} -gt 0 ]; then source "$BATCH"; batch_hosts_files ARG_HOSTS "${HOST_FILES[@]}"; fi
     remote_main
 }
 
