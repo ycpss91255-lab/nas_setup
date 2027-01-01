@@ -18,7 +18,26 @@ emit() {
     printf '%s\n' "$line"
 }
 gap() { emit GAP "$1" - - "$2"; }
-brief() { timeout -k 5 30 "$@"; }
+brief() { timeout --foreground -k 5 30 "$@"; }
+enter() {
+    brief bash -c '
+        exec 9< "$2" || exit 1
+        [[ $(stat -Lfc %T /proc/self/fd/9) == nsfs && $(stat -Lc %i /proc/self/fd/9) == "$1" ]] || exit 1
+        shift 2
+        exec nsenter --net=/proc/self/fd/9 "$@"' _ "$@"
+}
+present() {
+    local message
+    message=$(brief stat -Lc . "$2" 2>&1 > /dev/null) && return 0
+    [[ $message == *': No such file or directory' || $message == *': Not a directory' ]] || gap "$1" "${2#"$R"} 讀不到"
+    return 1
+}
+on_network() {
+    local mount
+    [[ ! $mounts_read ]] && return 0
+    for mount in "${network[@]}"; do [[ $1 == "$mount" || $1 == "$mount"/* ]] && return 0; done
+    return 1
+}
 account() { local name; name=$(getent passwd "$1" | cut -d: -f1); echo "${name:-$1}"; }
 owner() { account "$(stat -c %u "$1" 2>/dev/null || echo '?')"; }
 field() { sed -n "s/^$2:[[:space:]]*\([^[:space:]]*\).*/\1/p" "$1/status" 2>/dev/null; }
@@ -48,7 +67,8 @@ judge() {
     (( rc )) || return 0
     if (( rc == 124 || rc == 137 )); then gap "$kind" "$what 沒有找完，逾時或被中斷"; return; fi
     if (( rc != partial )) || [[ ! -s $errors ]]; then gap "$kind" "$what 沒有找完，結束碼 $rc"; return; fi
-    count=$(grep -cvE 'No such file or directory|No such process' "$errors") || count=0
+    count=$(grep -cvE ': (No such file or directory|No such process)$' "$errors")
+    if (( $? > 1 )); then gap "$kind" "$what 的錯誤訊息讀不到"; return; fi
     (( count == 0 )) || gap "$kind" "$what 有 $count 個位置讀不到"
 }
 
@@ -82,12 +102,12 @@ collect_namespaces() {
 }
 
 read_namespace() {
-    local handle links ports count
+    local handle links ports count inode=${1//[^0-9]/}
     for handle in $2; do
-        [[ $(brief stat -Lfc %T "$handle" 2>/dev/null) == nsfs && $(brief stat -Lc %i "$handle" 2>/dev/null) == "${1//[^0-9]/}" ]] || continue
-        links=$(brief nsenter --net="$handle" ip -d -o link 2>/dev/null) && [[ $links ]] || continue
-        ports=$(brief nsenter --net="$handle" ss -Hlntup 2>/dev/null) || continue
-        count=$(brief nsenter --net="$handle" ip xfrm state count 2>&1) || count+=' failed'
+        [[ $(brief stat -Lfc %T "$handle" 2>/dev/null) == nsfs && $(brief stat -Lc %i "$handle" 2>/dev/null) == "$inode" ]] || continue
+        links=$(enter "$inode" "$handle" ip -d -o link 2>/dev/null) && [[ $links ]] || continue
+        ports=$(enter "$inode" "$handle" ss -Hlntup 2>/dev/null) || continue
+        count=$(enter "$inode" "$handle" ip xfrm state count 2>&1) || count+=' failed'
         scan_links "$links"
         scan_ports "$ports"
         if [[ $count =~ count\ ([0-9]+) && $count != *failed ]]; then
@@ -134,20 +154,18 @@ scan_ports() {
 }
 
 scan_network() {
-    local ns round
-    local -a left=() retry=()
-    collect_namespaces
-    (( ${#handles[@]} )) || { gap 網路 '讀不到任何網路命名空間'; return; }
-    left=("${!handles[@]}")
-    for round in 1 2 3; do
-        retry=()
-        for ns in "${left[@]}"; do
-            [[ ${handles[$ns]:-} ]] || continue
-            read_namespace "$ns" "${handles[$ns]}" || retry+=("$ns")
-        done
-        left=("${retry[@]}")
-        (( ${#left[@]} && round < 3 )) || break
+    local ns
+    local -a left=()
+    local -A finished=()
+    for _ in 1 2 3; do
         collect_namespaces
+        (( ${#handles[@]} )) || { gap 網路 '讀不到任何網路命名空間'; return; }
+        left=()
+        for ns in "${!handles[@]}"; do
+            [[ ${finished[$ns]:-} ]] && continue
+            if read_namespace "$ns" "${handles[$ns]}"; then finished[$ns]=1; else left+=("$ns"); fi
+        done
+        (( ${#left[@]} || ${#lost[@]} )) || break
     done
     for ns in "${left[@]}"; do gap 網路 "$ns 讀不到"; done
     report_lost 網路
@@ -155,6 +173,7 @@ scan_network() {
 
 scan_tun() {
     local fd fds p comm exe name key value rc=0 have known unknown
+    local -A counted=()
     fds=$(find "$R"/proc/[0-9]*/fd -maxdepth 1 -lname /dev/net/tun 2> "$errors") || rc=$?
     judge 網路 '虛擬網卡的使用者' "$rc" 1
     while IFS= read -r fd; do
@@ -165,6 +184,8 @@ scan_tun() {
         while read -r key value; do
             [[ $key == iff: ]] && name=$value
         done <<< "$REPLY"
+        [[ ${counted[$p $name]:-} ]] && continue
+        counted[$p $name]=1
         if trusted "$p"; then
             [[ $name ]] && normal[x$name]=$(( ${normal[x$name]:-0} + 1 ))
         else
@@ -246,7 +267,7 @@ search() {
     local what=$1 pattern=$2 file out rc=0
     local -a paths=()
     shift 2
-    for file; do [[ -e $file ]] && paths+=("$file"); done
+    for file; do present 設定檔 "$file" && paths+=("$file"); done
     (( ${#paths[@]} )) || return 0
     out=$(grep -rlwE "$pattern" "${paths[@]}" 2> "$errors") || rc=$?
     (( rc == 1 )) || judge 設定檔 "$what" "$rc" 2
@@ -258,7 +279,7 @@ search() {
 scan_configs() {
     local file dir out rc
     for dir in wireguard amnezia openvpn cloudflared sing-box xray v2ray frp nebula netbird ipsec.d/private swanctl/conf.d; do
-        [[ -d $R/etc/$dir ]] || continue
+        present 設定檔 "$R/etc/$dir" || continue
         rc=0
         out=$(find "$R/etc/$dir" -maxdepth 2 \( -type f -o -type l \) ! -name update-resolv-conf ! -iname 'readme*' 2> "$errors") || rc=$?
         judge 設定檔 "/etc/$dir" "$rc" 1
@@ -267,7 +288,7 @@ scan_configs() {
         done <<< "$out"
     done
     for file in "$R"/var/lib/tailscale/tailscaled.state "$R"/var/lib/zerotier-one/identity.public; do
-        [[ -e $file ]] && emit INST 設定檔 root "${file#"$R"}" -
+        present 設定檔 "$file" && emit INST 設定檔 root "${file#"$R"}" -
     done
     search 網路連線設定 '^type=(vpn|wireguard)$' "$R"/{etc,run}/NetworkManager/system-connections
     search 網路介面設定 '^[[:space:]]*Kind=(wireguard|tun|tap)' "$R"/{etc,run}/systemd/network
@@ -277,10 +298,11 @@ scan_configs() {
 
 list_containers() {
     local sock=$1 user=$2 uid=$3 list state name image count=0
-    if ! list=$(brief setpriv --reuid="$uid" --regid="$uid" --clear-groups env HOME=/ docker -H "unix://$sock" ps -a --no-trunc --format '{{.State}}	{{.Names}}	{{.Image}}' 2>/dev/null | head -c 1000000); then
+    if ! list=$(brief setpriv --reuid="$uid" --regid="$uid" --clear-groups env HOME=/ docker -H "unix://$sock" ps -a --no-trunc --format '{{.State}}	{{.Names}}	{{.Image}}' 2>/dev/null | head -c 1000001); then
         gap 容器 "$user 的 Docker 沒有回應"
         return
     fi
+    if (( ${#list} > 1000000 )); then gap 容器 "$user 的 Docker 清單太長，沒有讀完"; return; fi
     while IFS=$'\t' read -r state name image; do
         [[ $state ]] || continue
         count=$((count+1))
@@ -295,7 +317,8 @@ list_containers() {
 }
 
 scan_containers() {
-    local sock dir user uid count out rc
+    local sock dir user uid count out rc home
+    local -a stores=("$R"/var/lib/docker "$R"/var/lib/rootless-docker/*)
     local -A live=()
     if [[ -e $R/run/docker.sock ]]; then list_containers "$R/run/docker.sock" root 0; fi
     for sock in "$R"/run/user/*/docker.sock; do
@@ -308,15 +331,24 @@ scan_containers() {
         fi
         list_containers "$sock" "$user" "$uid"
     done
-    for dir in "$R"/var/lib/docker "$R"/var/lib/rootless-docker/* "$R"/home/*/.local/share/docker; do
-        [[ -d $dir/containers ]] || continue
+    if ! on_network /home; then
+        for home in "$R"/home/*; do
+            on_network "${home#"$R"}" || stores+=("$home/.local/share/docker")
+        done
+    fi
+    for dir in "${stores[@]}"; do
+        present 容器 "$dir/containers" || continue
+        if [[ $(brief realpath "$dir/containers") != "$dir/containers" ]]; then
+            gap 容器 "${dir#"$R"} 是連結，沒檢查"
+            continue
+        fi
         case $dir in
             */var/lib/docker) user=root ;;
             */rootless-docker/*) user=$(account "${dir##*/}") ;;
             *) user=$(owner "$dir") ;;
         esac
         rc=0
-        out=$(find "$dir/containers" -mindepth 1 -maxdepth 1 -type d -printf x 2> "$errors") || rc=$?
+        out=$(find "$dir/containers" -mindepth 1 -maxdepth 1 -xdev -type d -printf x 2> "$errors") || rc=$?
         judge 容器 "$user 的 Docker 資料" "$rc" 1
         count=${#out}
         (( count )) || continue
@@ -330,36 +362,39 @@ scan_containers() {
     return 0
 }
 
-scan_files() {
-    local target type line rc out user path
-    local -a roots=()
-    local -A network=()
-    if ! out=$(brief findmnt -rno TARGET,FSTYPE 2>/dev/null); then gap 檔名 '讀不到掛載清單'; fi
+scan_mounts() {
+    local target type out
+    if ! out=$(brief findmnt -rno TARGET,FSTYPE 2>/dev/null) || [[ ! $out ]]; then
+        gap 檔名 '讀不到掛載清單，檔名與個人 Docker 資料沒檢查'
+        return
+    fi
+    mounts_read=1
     while read -r target type; do
-        [[ $target ]] || continue
         printf -v target %b "$target"
         case $type in
-            ext[234]|xfs|btrfs|zfs|f2fs|ntfs*|exfat|fuseblk) ;;
+            ext[234]|xfs|btrfs|zfs|f2fs|ntfs*|exfat|fuseblk)
+                case $target in
+                    /|/boot|/boot/*|/snap/*|/run/*|/var/lib/docker*|/var/lib/containerd*|/var/lib/rootless*|/home|/root|/opt|/srv|/usr/local|/var/tmp|/tmp) ;;
+                    *) roots+=("$R$target") ;;
+                esac ;;
             nfs*|cifs|fuse.sshfs)
-                network[$target]=1
-                case $target in /home|/home/*|/root|/opt|/srv|/usr/local) gap 檔名 "網路資料夾 $target 沒檢查" ;; esac
-                continue ;;
-            fuse.portal|fuse.gvfsd-fuse) continue ;;
-            *)
-                [[ $target == /home || $target == /home/* ]] && gap 檔名 "$target 是 $type，沒檢查"
-                continue ;;
+                network+=("$target")
+                case $target in /home|/home/*|/root|/opt|/srv|/usr/local) gap 檔名 "網路資料夾 $target 沒檢查" ;; esac ;;
+            fuse.portal|fuse.gvfsd-fuse) ;;
+            *) [[ $target == /home || $target == /home/* ]] && gap 檔名 "$target 是 $type，沒檢查" ;;
         esac
-        case $target in
-            /|/boot|/boot/*|/snap/*|/run/*|/var/lib/docker*|/var/lib/containerd*|/var/lib/rootless*|/home|/root|/opt|/srv|/usr/local|/var/tmp|/tmp) continue ;;
-        esac
-        roots+=("$R$target")
     done <<< "$out"
+}
+
+scan_files() {
+    local line rc out user path
     for path in home root opt srv usr/local var/tmp tmp; do
-        [[ -d $R/$path && ! ${network[/$path]:-} ]] && roots+=("$R/$path")
+        on_network "/$path" || roots+=("$R/$path")
     done
     for path in "${roots[@]}"; do
+        present 檔名 "$path" || continue
         rc=0
-        out=$(timeout "${VPN_SCAN_TIMEOUT:-300}" find "$path" -xdev \
+        out=$(timeout --foreground -k 5 "${VPN_SCAN_TIMEOUT:-300}" find "$path" -xdev \
             \( -name .git -o -name node_modules -o -name .cache -o -path '*/.local/share/docker' -o -path '*/snapshots/*/fs' -o -name overlay2 \) -prune -o \
             -regextype posix-extended \( \
                 \( \( -type f -perm /111 -o -type l \) -iregex ".*/($NAMES)(\.exe|\.AppImage)?" \) \
@@ -370,11 +405,15 @@ scan_files() {
             [[ $line ]] && emit INST 檔名 "$user" "${line##*/}" "${line#"$R"}"
         done <<< "$out"
         judge 檔名 "${path#"$R"}" "$rc" 1
+        [[ -d $path ]] || gap 檔名 "${path#"$R"} 檢查途中消失"
     done
 }
 
 errors=$(mktemp -p .) || { echo '無法建立暫存檔' >&2; exit 1; }
 trap 'rm -f -- "$errors"' EXIT
+declare -a network=() roots=()
+mounts_read=
+scan_mounts
 scan_network
 scan_tun
 scan_processes
