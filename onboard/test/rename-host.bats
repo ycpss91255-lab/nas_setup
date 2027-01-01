@@ -147,10 +147,15 @@ exec "$@"'
     exit 0
 fi
 export TTY=no
+declare -A options
 while [[ "$1" == -* ]]; do
     case "$1" in
         -t|-tt) TTY=yes; shift ;;
-        -o|-i|-p|-F|-l) shift 2 ;;
+        -o)
+            name=${2%%=*}
+            options[$name]=${options[$name]-${2#*=}}
+            shift 2 ;;
+        -i|-p|-F|-l) shift 2 ;;
         *) shift ;;
     esac
 done
@@ -169,6 +174,18 @@ case "$target" in
             cp "$HOME/.ssh/known_hosts" "$T/known-before-host"
             cp "$HOME/.ssh/known_hosts.old" "$T/old-before-host"
             echo tty >> "$T/events"
+        fi
+        if [[ "$*" == *"ssh_host_*_key.pub"* && -n ${options[UserKnownHostsFile]} ]]; then
+            file=${options[UserKnownHostsFile]}
+            [[ -f "$file" && "$file" != "$HOME/.ssh/known_hosts" ]] || exit 255
+            [[ ${options[HostKeyAlias]} == rename-host-baseline &&
+               ${options[HostName]} == 192.0.2.21 &&
+               ${options[GlobalKnownHostsFile]} == /dev/null &&
+               ${options[StrictHostKeyChecking]} == yes &&
+               ${options[UpdateHostKeys]} == no &&
+               ${options[BatchMode]} == yes ]] || exit 255
+            cat "$file" > "$T/probe-keys"
+            grep -Fxq "rename-host-baseline ${RESPONDER_KEY:-ssh-ed25519 AAAAalice}" "$file" || exit 255
         fi
         export RENAME_ROOT="$R" ;;
     *) exit 255 ;;
@@ -1618,6 +1635,64 @@ prepare_key_roundtrip() {
 
 rename_back() {
     bash "$ROOT/onboard/rename-host.sh" "$1" node-2 node-1 --config "$CONF" --yes
+}
+
+@test "改名預演：只用基準金鑰驗證額外公鑰的 SSH 探測" {
+    mkdir -p "$R/etc/ssh"
+    echo "ssh-ed25519 AAAAextra" > "$R/etc/ssh/ssh_host_ed25519_key.pub"
+    echo "node-2 ssh-ed25519 AAAAextra" >> "$HOME/.ssh/known_hosts"
+    before="$(snapshot)"
+    apply_name --dry-run --user ops
+    [ "$(cat "$T/probe-keys")" = "rename-host-baseline ssh-ed25519 AAAAalice" ]
+    calls | grep -F "ssh_host_*_key.pub" | grep -F -- "-l ops"
+    no_changes
+}
+
+@test "改名續跑：目的地金鑰屬於回應 IP 的別台主機時停下" {
+    echo node-1 > "$R/etc/peer.conf"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -qx node-2 "$N/dhcp"
+    [ ! -e "$T/probe-keys" ]
+    rm "$R/etc/peer.conf"
+    mkdir -p "$R/etc/ssh"
+    export RESPONDER_KEY="ssh-ed25519 AAAAother"
+    echo "$RESPONDER_KEY" > "$R/etc/ssh/ssh_host_ed25519_key.pub"
+    echo "node-2 $RESPONDER_KEY" >> "$HOME/.ssh/known_hosts"
+    before="$(snapshot)"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *known_hosts*金鑰不同* ]]
+    [ "$(cat "$T/probe-keys")" = "rename-host-baseline ssh-ed25519 AAAAalice" ]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "改名：目的地有額外公鑰但該名稱沒有基準金鑰時不探測就停下" {
+    mkdir -p "$R/etc/ssh"
+    echo "ssh-ed25519 AAAAalice" > "$R/etc/ssh/ssh_host_ed25519_key.pub"
+    sed -i '1s/^node-1,//' "$HOME/.ssh/known_hosts"
+    echo "node-2 ssh-ed25519 AAAAalice" >> "$HOME/.ssh/known_hosts"
+    before="$(snapshot)"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *known_hosts*金鑰不同* ]]
+    if calls | grep -F "ssh_host_*_key.pub"; then false; fi
+    no_changes
+}
+
+@test "改名：目的地多出 @revoked 或 @cert-authority 同鑰列時停下" {
+    mkdir -p "$R/etc/ssh"
+    echo "ssh-ed25519 AAAAalice" > "$R/etc/ssh/ssh_host_ed25519_key.pub"
+    for marker in @revoked @cert-authority; do
+        cp "$T/original-keys" "$HOME/.ssh/known_hosts"
+        echo "$marker node-2 ssh-ed25519 AAAAalice" >> "$HOME/.ssh/known_hosts"
+        before="$(snapshot)"
+        run apply_name
+        [ "$status" -ne 0 ]
+        [[ "$output" == *known_hosts*金鑰不同* ]]
+        [ ! -e "$STATE" ]
+        no_changes
+    done
 }
 
 @test "改名後改回：舊名雜湊列符合主機公鑰時保留原列，改回與 check 都成功" {
