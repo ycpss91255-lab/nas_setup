@@ -39,9 +39,11 @@
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC>
 ```
 
+重新上線時，將 `--login` 設為 onboard 設定檔中 `ADMIN_USER` 的值。可先用 `ssh-add <備援私鑰路徑>` 把金鑰載入 ssh-agent，或使用 `SSH_IDENTITY` 指定的金鑰。這個帳號只用金鑰登入，`--login-pw-file` 或開始前輸入的登入密碼只給 sudo。已有帳號仍會執行 `admin`，`cleanup` 會保留帳號和家目錄，不要求 `LDAP_CHECK_USER`。設定了 `SESSION_USER` 時，從 `reboot` 起照常改用個人帳號。
+
 單台主機可把類別填成 `auto`，必須提供 `--login`。請先把 `AUTO_CLASS_NVIDIA` 和 `AUTO_CLASS_OTHER` 設成已有的類別。`--dry-run` 不登入主機，請直接指定類別。
 
-`--class auto` 在「開始嗎」之前依序從 `--current-ip`、NAS 租約、保留 IP 找位址，核對 MAC，掃描金鑰並比對指定、已知或現場確認的指紋。通過後用暫存的 known_hosts 和安裝帳號登入一次，密碼只試一次。偵測只讀 PCI 裝置的 `vendor` 和 `class`，不用 sudo。只有同一裝置的廠商為 `0x10de` 且類別以 `0x03` 開頭才選 NVIDIA 類別。登入、讀取或輸出格式有誤就停止。後續沿用密碼和指紋，續跑指令會填入偵測出的類別。
+`--class auto` 在「開始嗎」之前依序從 `--current-ip`、NAS 租約、保留 IP 找位址，核對 MAC，掃描金鑰並比對指定、已知或現場確認的指紋。通過後用暫存的 known_hosts 登入一次，一般安裝帳號只試一次密碼，`ADMIN_USER` 用金鑰。偵測只讀 PCI 裝置的 `vendor` 和 `class`，不用 sudo。只有同一裝置的廠商為 `0x10de` 且類別以 `0x03` 開頭才選 NVIDIA 類別。登入、讀取或輸出格式有誤就停止。後續沿用密碼和指紋，續跑指令會填入偵測出的類別。
 
 執行前會依步驟範圍與跳過清單問完缺少的資料，核對清單後在「開始嗎」輸入 `y`。要全程無人操作，加 `--yes`、`--reboot manual` 或 `--reboot auto`，並依需要提供 `--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--session-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒有終端機時會一次列出所有缺少的參數並停止。只缺 `--reboot` 時採用 `manual`。
 
@@ -61,9 +63,9 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS。需要監控時，管理端還要有 Docker。目標機要能連到 Ubuntu 的 apt 來源，供 `ldap`、`folders`、`syslog`、`hostaudit`、`rootless` 安裝 sssd、nfs-common、rsyslog、auditd、uidmap 等套件。`engine` 安裝 `docker-ce` 還需要連得到 Docker 官方的 apt 來源。
 
-若要用個人帳號上線，將 `SESSION_USER` 設為有權登入該類別且屬於其 sudo 群組的 LDAP 帳號。`SSH_IDENTITY` 指向個人私鑰，旁邊要有同名加上 `.pub` 的公鑰檔。遠端模式開始時會檢查公鑰檔。`ADMIN_USER` 是本機備援帳號，管理端只需備妥它的 `ADMIN_PUBKEY`，全程不需要備援私鑰。未設定 `SESSION_USER` 時沿用本機管理帳號與原本的金鑰設定。
+若要用個人帳號上線，將 `SESSION_USER` 設為有權登入該類別且屬於其 sudo 群組的 LDAP 帳號。`SSH_IDENTITY` 指向個人私鑰，旁邊要有同名加上 `.pub` 的公鑰檔。遠端模式開始時會檢查公鑰檔。`ADMIN_USER` 是本機備援帳號，一般安裝只需備妥它的 `ADMIN_PUBKEY`，用它重新上線才需要備援私鑰。未設定 `SESSION_USER` 時沿用本機管理帳號與原本的金鑰設定。
 
-管理端先更新 repo 的 main 分支，把登入用的私鑰載入 ssh-agent 並確認。設定 `SSH_IDENTITY` 時，腳本用 `IdentitiesOnly=yes` 限定 SSH 使用設定的金鑰。
+管理端先更新 repo 的 main 分支，把登入用的私鑰載入 ssh-agent 並確認。設定 `SSH_IDENTITY` 時，除了用 `ADMIN_USER` 重新上線的連線，腳本用 `IdentitiesOnly=yes` 限定 SSH 使用設定的金鑰。
 
 ```bash
 git switch main
@@ -124,7 +126,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 | 執行範圍 | 開始前準備 |
 |---|---|
-| 有 `--login` 且從 `sessionkey` 或更早開始（未設 `SESSION_USER` 時以 `admin` 為界） | 安裝帳號的 SSH 與 sudo 密碼 |
+| 有 `--login` 且從 `sessionkey` 或更早開始（未設 `SESSION_USER` 時以 `admin` 為界） | 安裝帳號的 SSH 與 sudo 密碼（`ADMIN_USER` 只需 sudo 密碼） |
 | 執行 `admin`，或未設 `SESSION_USER` 且有主機設定步驟 | 本機管理帳號密碼。與安裝帳號密碼一起使用時輸入兩次核對，僅供 sudo 時輸入一次 |
 | 已設 `SESSION_USER` 且有主機設定步驟 | 個人管理帳號的 sudo 密碼，只問一次 |
 | 執行 `ldap` | `SCAN_USER` 的查詢密碼 |
@@ -330,7 +332,7 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 ### 移除舊的本機帳號
 
-`new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用同一帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。
+`new-host.sh` 用 `--login` 指定一般安裝帳號時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用同一帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。
 
 `dgx` 類別也一樣：用 `--login dgx` 上線時，廠商本機帳號 `dgx` 會在 `cleanup` 連同家目錄刪掉。下面是手動處理的做法（`--skip cleanup` 或要保留資料時）。
 
@@ -454,7 +456,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--merge-to-ldap <清單>` | 逗號分隔同名帳號，不能包含管理帳號 |
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
 | `--nas-user <帳號>` | `nfs` 和 `zabbix` 用這個 NAS 帳號，不再問「NAS 帳號」（交給 `nas-nfs-access.sh`、`add-node.sh` 的 `--no-user-prompt`） |
-| `--login-pw-file <檔案>` | `--login` 帳號的密碼檔（600，不能放在 repo 裡）。ssh 用 `SSH_ASKPASS` 從檔案帶密碼、只試一次；那一段的 sudo 也用它 |
+| `--login-pw-file <檔案>` | `--login` 帳號的密碼檔（600，不能放在 repo 裡）。`ADMIN_USER` 只用於 sudo。一般安裝帳號的 ssh 用 `SSH_ASKPASS` 從檔案帶密碼、只試一次；那一段的 sudo 也用它 |
 | `--admin-pw-file <檔案>` | 管理帳號的密碼檔（600，不能放在 repo 裡）。`admin` 那一步帳號還沒有密碼時用它設定；未設 `SESSION_USER` 時也供本機管理帳號執行 sudo |
 | `--session-pw-file <檔案>` | 個人管理帳號的 sudo 密碼檔（600，放在 repo 外）。個人帳號的 SSH 一律只用金鑰 |
 | `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但沒有這把金鑰時也停下，不會自動刪除。之後這次上線的每個 ssh 連線（包括重新連線與刪帳號前的檢查）都只信任這把金鑰。未提供指紋且 known_hosts 有這台的多把金鑰時，掃描主機並固定使用其中一把相符的金鑰，都不符就停止。未提供且 known_hosts 沒有這台時，開始前依序從 `--current-ip`、租約、保留 IP 找位址，掃描 Ed25519 指紋並請你核對。只做 `zabbix` 時不用提供 |
@@ -467,7 +469,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 遠端階段含 `folders` 時，管理端會先用 `NAS_NFS_ADMIN` 更新 NFS 名單，未設定時只提示手動處理。更新失敗要從該階段開頭續跑。
 
-用 `--login` 的帳號連線時，腳本對那一段的 ssh 加 `-o PasswordAuthentication=yes`，蓋過管理端 ssh 設定裡對一般帳號關掉密碼登入的 `Match` 規則，第一次可以用密碼登入；管理帳號那一段和之後的驗證仍只用 key。
+用 `--login` 指定一般安裝帳號連線時，腳本對那一段的 ssh 加 `-o PasswordAuthentication=yes`，蓋過管理端 ssh 設定裡對一般帳號關掉密碼登入的 `Match` 規則，第一次可以用密碼登入；管理帳號那一段和之後的驗證仍只用 key。
 
 未設定 `SESSION_USER`，首次用非管理帳號遠端執行全程且未加 `--one-session` 時，先做到 `admin`，再換管理帳號從 `tailscale` 開始。若第二段停在更新名單，`tailscale` 到 `homes` 都還沒做。修好後移除 `--login`，用 `--from tailscale` 續跑，勿照錯誤訊息用 `--from folders`。
 
