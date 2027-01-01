@@ -692,7 +692,7 @@ bash ldap-user.sh --help
 
 準備 Docker，電腦要是 x86-64(ARM 主機無法建置讀取備份用的 BDB 4.8)。第一次建置 `backup/drill` 映像檔需要網路，轉檔容器不接網路。下列範例的 `ldap-test` 是已啟動的容器，要有 Bash、tar、ldap-utils，並讓 slapd 監聽容器內的 `ldapi:///`。搜尋基底要和備份相同。目標只能有搜尋基底和空的組織單位，演練期間停止其他寫入。
 
-目標 OpenLDAP 要先載入 `samba.schema` 和 `apple.schema`。用一般 SSH 帳號從新的 NAS 唯讀複製 `/etc/openldap/schema/samba.schema` 和 `/etc/openldap/schema/apple.schema` 到演練環境。這兩個檔案由 QuTS hero 內建，2027-01-01 已確認一般 SSH 帳號可讀。
+目標 OpenLDAP 除了標準 schema，還要依序載入 `samba.schema`、`apple_auxillary.schema`、`apple.schema`。`apple.schema` 用到前一個檔的定義，少了或順序顛倒都無法啟動。用一般 SSH 帳號從新的 NAS 唯讀複製 `/etc/openldap/schema/` 裡的這三個檔到演練環境。這些檔案由 QuTS hero 內建，2027-01-01 已確認一般 SSH 帳號可讀，並在 OpenLDAP 容器載入成功。
 
 ```sh
 bash ldap/restore-ldap.sh convert --backup LDAP_Backup.exp --out restored
