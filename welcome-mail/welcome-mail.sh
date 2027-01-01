@@ -31,6 +31,7 @@ while (($#)); do
             esac
             shift 2 ;;
         --nas|--syslog-host|--ldap-base|--ldap-uri|--ldap-ca-file|--ldap-password-file|--ldap-bind-user|--share-user|--share-password-file|--share-path)
+            [[ $1 == --nas || $action == install ]] || { echo "Unknown option $1" >&2; exit 2; }
             [[ -n ${2:-} && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
