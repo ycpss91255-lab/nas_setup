@@ -901,6 +901,11 @@ linger_main() {
 
 remote_many() {
     local h rc=0 args=(here) options=(--sudo --disruptive --jobs "$JOBS")
+    local -A seen=()
+    for h in "${HOSTS[@]}"; do
+        [ -z "${seen[${h##*@}]:-}" ] || die "目標機器重複:$h"
+        seen[${h##*@}]=1
+    done
     export MH_NAME=install-rootless-docker
     source "$(dirname "$SELF")/../multi-host/multi-host.sh"
     mh_retry() {

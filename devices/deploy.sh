@@ -230,7 +230,8 @@ check_password() {
     [[ ! ${output//LAB-ASKED:/} ]] || printf '%s\n' "${output//LAB-ASKED:/}"
     case $status in
         0) [[ $output != *LAB-ASKED:* ]] || : > "$work/asked" ;;
-        124|137|255) return 69 ;;
+        124|137|255) [[ $output == *LAB-ASKED:* ]] || return 69
+            return 77 ;;
         *) return 77 ;;
     esac
 }
