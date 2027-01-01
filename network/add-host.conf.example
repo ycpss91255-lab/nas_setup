@@ -28,6 +28,7 @@ HOSTS_PREFIX=ip.lab
 SSH_CONF=~/.ssh/config.d/02-lab.conf
 SSH_PREFIX=lab
 HOSTS_LIST=~/lab-workspace/conf/hosts.list
+INVENTORY_REPO=~/lab-workspace/private-repo
 
 BACKUP_DIR=~/lab-workspace/backup/add-host
 SYSLOG_HOST=192.0.2.2
