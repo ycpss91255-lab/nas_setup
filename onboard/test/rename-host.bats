@@ -1964,3 +1964,26 @@ stop_old_in_extension() {
 @test "C11 多段副檔名含舊名時在任何修改前停止" {
     stop_old_in_extension node-1.conf.node-1
 }
+
+@test "C11 副檔名含舊名的符號連結照舊略過，不擋改名" {
+    ln -s node-1 "$G/node-1.node-1"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"略過連結或子模組"*node-1.node-1* ]]
+}
+
+@test "C12 repo 檔名搬移後，repo 與 LOCAL_FILES 的引用一致，點分名稱照完整名稱替換" {
+    echo x > "$G/node-1.conf"
+    printf 'see node-1.conf\nhost node-2.node-1.lab\n' > "$G/node-1"
+    echo 'see node-1.conf' > "$HOME/readme"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -f "$G/node-2.conf" ]
+    grep -Fxq 'see node-2.conf' "$G/node-2"
+    grep -Fxq 'host node-2.node-2.lab' "$G/node-2"
+    grep -Fxq 'see node-2.conf' "$HOME/readme"
+    run rename_host check
+    [ "$status" -eq 0 ]
+}
