@@ -119,6 +119,15 @@ check_args() {
         [ -z "${seen[$h]:-}" ] || die "主機重複:$h"
         seen["$h"]=1
     done
+    [ ${#HOSTS[@]} -gt 1 ] || return 0
+    local key
+    declare -A same=()
+    for h in "${HOSTS[@]}"; do
+        key="$(ssh -G "${SSH_OPTS[@]}" "${LOGIN:+$LOGIN@}$h" 2>/dev/null | awk '$1=="hostname" {n=$2} $1=="port" {p=$2} END {if (n) print n":"p}' || true)"
+        key="${key:-$h}"
+        [ -z "${same[${key,,}]:-}" ] || die "主機重複:${same[${key,,}]} 和 $h 是同一台"
+        same["${key,,}"]="$h"
+    done
 }
 
 read_password() {

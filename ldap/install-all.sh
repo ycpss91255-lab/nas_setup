@@ -257,7 +257,7 @@ if [ ${#HOSTS[@]} -gt 1 ]; then
         mh_valid "$a" || exit 1
         [ -z "${LOGIN_OF[$a]:-}" ] || die "目標機器重複:$a"
         LOGIN_OF[$a]="$h"; ACTIVE+=("$a")
-        key="$(ssh -G "$a" 2>/dev/null | awk '$1=="hostname" {h=$2} $1=="port" {p=$2} END {if (h) print h":"p}' || true)"
+        key="$(ssh -G -o "User=$LDAP_ADMIN" "$a" 2>/dev/null | awk '$1=="hostname" {h=$2} $1=="port" {p=$2} END {if (h) print h":"p}' || true)"
         key="${key:-$a}"
         [ -z "${SEEN[${key,,}]:-}" ] || die "目標機器重複:${SEEN[${key,,}]} 和 $a 是同一台"
         SEEN[${key,,}]="$a"

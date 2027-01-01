@@ -20,7 +20,8 @@ batch_begin() {
     printf '#!/bin/sh\nf="${PW_FILE:-$DEPLOY_PW_FILE}"\n[ ! -e "$f.asked" ] || { kill "$PPID"; exit 1; }\n: > "$f.asked"\nexec cat "$f"\n' > "$WORK/askpass"
     chmod 700 "$WORK/askpass"
     for i in "${!T_HOST[@]}"; do
-        key="${T_SHOW[i]##*@}:$(ssh_resolve "${T_HOST[i]}" port || true)"
+        key="$(ssh -G ${T_USER[i]:+-o "User=${T_USER[i]}"} "${T_HOST[i]}" 2>/dev/null | awk '$1=="hostname" {h=$2} $1=="port" {p=$2} END {if (h) print h":"p}' || true)"
+        key="${key:-${T_HOST[i]}}"
         key="${key,,}"
         [ -z "${seen[$key]:-}" ] || die "目標機器重複:${T_SHOW[i]},沒有修改任何東西"
         seen[$key]=1
