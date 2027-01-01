@@ -35,6 +35,7 @@ setup() {
     stub docker $'if [[ $1 == inspect ]]; then exit 1; elif [[ $1 == ps ]]; then echo nas-node-exporter; echo nas-gpu-exporter; fi'
     stub systemctl 'case "$*" in
         get-default) echo multi-user.target ;;
+        "show -p InvocationID --value onboard-release-upgrade"*) echo test ;;
         "is-active --quiet onboard-release-upgrade") exit 3 ;;
         "is-active --quiet apt-daily-upgrade.timer") exit 3 ;;
     esac'
@@ -396,6 +397,9 @@ CONF
     invoke run
     [ "$status" -eq 1 ]
     [ "$(cat "$D/upgrade.log")" = keep ]
+    run env INVOCATION_ID=other bash "$S" run
+    [ "$status" -eq 1 ]
+    [ "$(cat "$D/upgrade.log")" = keep ]
     rm "$cfg"
     run env INVOCATION_ID=test bash "$S" run
     [ "$status" -eq 1 ]
@@ -497,6 +501,18 @@ CONF
     rm "$R/lib/modules/6.8/modules.builtin"
     stub lsinitramfs 'echo kernel/sd_mod.ko; echo kernel/ahci.ko.zst'
     bash "$S" precheck
+    ln -sfn /drivers/virtio-pci "$pci/driver"
+    stub lsinitramfs 'echo kernel/sd_mod.ko; echo kernel/virtio_pci.ko.zst'
+    bash "$S" precheck
+}
+
+@test "precheck GRUB_DEFAULT 不是第一個項目時不通過" {
+    baseline
+    mkdir -p "$R/etc/default"
+    echo 'GRUB_DEFAULT=saved' > "$R/etc/default/grub"
+    precheck_ng "GRUB 預設"
+    echo 'GRUB_DEFAULT="0"' > "$R/etc/default/grub"
+    bash "$S" precheck
 }
 
 @test "precheck 管理連線須有名稱與設定檔，netplan 須含網卡或 MAC" {
@@ -509,6 +525,8 @@ CONF
         NAME,FILENAME) echo "$PROFILE" ;;
     esac'
     export PROFILE=LAN2:/etc/fstab
+    precheck_ng 預設路由
+    export PROFILE=LAN:/run/NetworkManager/system-connections/lan
     precheck_ng 預設路由
     export PROFILE=LAN:/run/NetworkManager/system-connections/netplan-lan
     stub netplan 'echo eth1'
@@ -536,7 +554,7 @@ CONF
     stub dpkg-query $'if [[ $3 == docker.io ]]; then echo install ok installed; fi'
     stub systemctl $'case "$*" in get-default) echo multi-user.target ;; "is-active --quiet docker") exit 3 ;; esac'
     invoke postcheck
-    [[ $output == *"NG   Docker 執行中"* ]]
+    [[ $output == *"NG   Docker 執行中"* && $output != *"Docker 來源"* ]]
 }
 
 @test "precheck initrd 太小" {

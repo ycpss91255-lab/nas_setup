@@ -586,7 +586,18 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 
 改過的設定檔一律保留，新版的預設檔存成 `*.dpkg-dist` 或 `*.ucf-dist`，`finish` 會列出來。升級工具不會移除過時套件，避免 Docker 這類第三方套件被刪，清理由 `cleanup` 負責。
 
-重開後連不回來時，到現場接螢幕和鍵盤。GRUB 選單預設隱藏，開機失敗後再開一次，選單會停 30 秒。從 `Advanced options` 選舊核心，再查 `journalctl -b -1` 和 `ip -br link`。
+重開後連不回來時，到現場接螢幕和鍵盤。依情況處理
+
+- 系統開不起來：GRUB 選單預設隱藏，開機失敗後再開一次，選單會停 30 秒。從 `Advanced options` 選舊核心，再查 `journalctl -b -1`。
+- 系統開得起來但沒有網路：用管理帳號在主控台登入，先查 `ip -br link` 和 `nmcli device`。這時 GRUB 不會顯示選單，要換舊核心得先在 `/etc/default/grub` 調高 `GRUB_TIMEOUT`、把 `GRUB_TIMEOUT_STYLE` 改成 `menu`，執行 `sudo update-grub` 再重開。
+
+升級失敗又決定不再升級時，`finish` 不會執行，要手動還原暫時設定。
+
+```bash
+sudo rm -f /etc/update-manager/release-upgrades.d/99-onboard.cfg /etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
+sudo systemctl unmask --runtime apt-daily.timer apt-daily-upgrade.timer
+sudo systemctl start apt-daily.timer apt-daily-upgrade.timer
+```
 
 ### 管理帳號的維護
 

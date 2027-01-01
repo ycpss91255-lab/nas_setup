@@ -271,7 +271,7 @@ CONF
 }
 
 run_main() {
-    [[ -n ${INVOCATION_ID:-} && -f $CFG ]] || die "請用 start 啟動升級服務"
+    [[ -n ${INVOCATION_ID:-} && -f $CFG && $(systemctl show -p InvocationID --value "$UNIT") == "$INVOCATION_ID" ]] || die "請用 start 啟動升級服務"
     local rc=0
     prepare
     umask 077
@@ -334,6 +334,12 @@ kernel() {
     echo "$name"
 }
 
+grub_first() {
+    local value
+    value=$(cat "$R/etc/default/grub" "$R"/etc/default/grub.d/*.cfg 2>/dev/null | sed -n "s/^[[:space:]]*GRUB_DEFAULT=//p" | tail -1 | tr -d "\"' ") || true
+    [[ -z $value || $value == 0 ]] || { echo "GRUB_DEFAULT=$value"; return 1; }
+}
+
 controller() {
     local path
     path=$(readlink -f "$R/sys/block/$1") || return 1
@@ -364,10 +370,10 @@ disk_driver() {
             mmcblk*) driver=mmc_block ;;
             *) echo "無法辨識根磁碟 $disk"; return 1 ;;
         esac
-        grep -Eq "(^|/)${driver}[.]ko([.]|$)" <<< "$list" || { echo "缺少 $driver"; return 1; }
+        grep -Eq "(^|/)${driver//[-_]/[-_]}[.]ko([.]|$)" <<< "$list" || { echo "缺少 $driver"; return 1; }
         if [[ $disk == sd* ]]; then
             driver=$(controller "$disk") || { echo "找不到 $disk 控制器"; return 1; }
-            grep -Eq "(^|/)${driver}[.]ko([.]|$)" <<< "$list" || { echo "缺少 $driver"; return 1; }
+            grep -Eq "(^|/)${driver//[-_]/[-_]}[.]ko([.]|$)" <<< "$list" || { echo "缺少 $driver"; return 1; }
         fi
         found=1
     done <<< "$disks"
@@ -384,6 +390,7 @@ boot_checks() {
     local k=$1 initrd modules grub=$BOOT/grub/grub.cfg
     initrd=$BOOT/initrd.img-$k
     modules=$R/lib/modules/$k
+    item "GRUB 預設是第一個項目" grub_first
     item "預設核心檔案 $k" test -n "$k"
     item "initrd 大於 10 MB" test "$(stat -Lc %s "$initrd" || echo 0)" -gt 10000000
     item "核心模組目錄" test -d "$modules"
@@ -435,7 +442,7 @@ connection_saved() {
             /run/NetworkManager/system-connections/netplan-*)
                 mac=$(cat "$NET/$dev/address") || return 1
                 [[ -n $mac ]] && netplan get | grep -Fi -e "$dev" -e "$mac" >/dev/null ;;
-            /run/*) return 0 ;;
+            /run/*) echo "$connection 只存在 /run，重開後會消失"; return 1 ;;
             *) [[ -f $R$file ]] ;;
         esac
         return
@@ -562,7 +569,7 @@ postcheck_main() {
     if [[ -e $STATE/node-exporter.before || -e $R/etc/systemd/system/nas-node-exporter.service ]] || docker inspect nas-node-exporter >/dev/null 2>&1; then
         item "nas-node-exporter 執行中" test "$(docker inspect -f '{{.State.Running}}' nas-node-exporter)" = true
     fi
-    item "Docker 來源符合 $(codename)" docker_source
+    if installed docker-ce; then item "Docker 來源符合 $(codename)" docker_source; fi
     rootless_checks
     return "$fail"
 }
