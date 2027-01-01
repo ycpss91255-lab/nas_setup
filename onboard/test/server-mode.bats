@@ -11,6 +11,8 @@ setup() {
     echo graphical.target > "$T/target"
     export SERVER_MODE_ROOT="$T/root"
     mkdir -p "$SERVER_MODE_ROOT"
+    export NETPLAN_LIB="$SERVER_MODE_ROOT/usr/lib/netplan/00-network-manager-all.yaml"
+    export NETPLAN_ETC="$SERVER_MODE_ROOT/etc/netplan/00-network-manager-all.yaml"
     : > "$T/metadata"
     : > "$T/available"
     stub dpkg-query 'case "$*" in
@@ -44,6 +46,7 @@ case "$1" in
         exit "${SIM_STATUS:-0}"
         ;;
     purge)
+        if [ -f "$NETPLAN_ETC" ]; then cp "$NETPLAN_ETC" "$T/netplan-at-purge"; fi
         echo "${NEEDRESTART_SUSPEND:-}" > "$T/suspend"
         if [ -f "$KEEP_FILE" ]; then cp "$KEEP_FILE" "$T/keep-at-purge"; fi
         awk 'FILENAME == ARGV[1] {
@@ -56,6 +59,7 @@ case "$1" in
     install)
         shift 2
         printf '%s install ok installed\n' "$@" >> "$T/dpkg"
+        if [ -f "$T/netplan-to-install" ]; then cp "$T/netplan-to-install" "$NETPLAN_LIB"; fi
         ;;
     update) ;;
     *) exit 1 ;;
@@ -86,7 +90,7 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     for name in firefox firmware-updater snap-store desktop-security-center prompting-client 'gnome-*' 'mesa-*' bare; do
         grep -Fxq "remove-snap,$name" "$csv"
     done
-    for name in unattended-upgrades kdump-tools 'memtest86*' dgxstation-grub dmraid kpartx-boot cowsay; do
+    for name in unattended-upgrades kdump-tools 'memtest86*' dgxstation-grub dmraid kpartx-boot cowsay libgomp1 bubblewrap; do
         grep -Fxq "keep,$name" "$csv"
     done
     for name in 'libcufft*' 'libcufile*' 'libcurand*' 'libcusolver*' 'libcusparse*' 'libnpp*' 'libnvjitlink*' 'libnvfatbin*' 'libnvjpeg*' \
@@ -113,10 +117,46 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     ! calls | grep -q '^apt-mark ' || false
 }
 
-@test "server-mode:模擬與正式 purge 都只用 NeverAutoRemove 保留套件,正式 purge 前寫入設定" {
+setup_netplan() {
+    mkdir -p "${NETPLAN_LIB%/*}" "${NETPLAN_ETC%/*}"
+    printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > "$NETPLAN_LIB"
+    chmod 644 "$NETPLAN_LIB"
+}
+
+@test "server-mode:here 在正式 purge 前複製 Netplan 設定到 /etc,權限為 600" {
+    setup_netplan
+    run s here
+    [ "$status" -eq 0 ]
+    cmp "$NETPLAN_LIB" "$T/netplan-at-purge"
+    cmp "$NETPLAN_LIB" "$NETPLAN_ETC"
+    [ "$(stat -c %a "$NETPLAN_ETC")" = 600 ]
+}
+
+@test "server-mode:here 不覆蓋 /etc 既有的 Netplan 設定" {
+    setup_netplan
+    echo 'network: {version: 2, renderer: networkd}' > "$NETPLAN_ETC"
+    chmod 640 "$NETPLAN_ETC"
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(cat "$NETPLAN_ETC")" = 'network: {version: 2, renderer: networkd}' ]
+    [ "$(stat -c %a "$NETPLAN_ETC")" = 640 ]
+}
+
+@test "server-mode:here 複製 Netplan 設定失敗就中止,不執行正式 purge" {
+    setup_netplan
+    rmdir "${NETPLAN_ETC%/*}"
+    touch "${NETPLAN_ETC%/*}"
+    run s here
+    [ "$status" -ne 0 ]
+    calls | grep -q '^apt-get .* -s '
+    ! calls | grep -q '^apt-get .* purge -y ' || false
+}
+
+@test "server-mode:模擬與正式 purge 都帶全部 NeverAutoRemove 樣式,永久設定排除 linux- 開頭的樣式" {
     local options='' regex packages='ubuntu-desktop gdm3 gnome-mines'
     while read -r regex; do
         options+=" -o APT::NeverAutoRemove::=$regex"
+        [[ "$regex" == '^linux-'* ]] && continue
         printf 'APT::NeverAutoRemove:: "%s";\n' "$regex"
     done < <(sed -n '/^keep,/{s/^keep,/^/;s/\./[.]/g;s/\*/.*/g;s/$/$/;p;}' /repo/onboard/server-mode.csv) > "$T/expected"
 
@@ -124,7 +164,7 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     [ "$status" -eq 0 ]
     [ "$(calls | grep '^apt-get ')" = "apt-get$options -s -y purge --autoremove $packages
 apt-get -o DPkg::Lock::Timeout=120$options purge -y --autoremove $packages" ]
-    for regex in '^nvidia-l4t-.*$' '^openssh-server$' '^netplan[.]io$'; do
+    for regex in '^nvidia-l4t-.*$' '^openssh-server$' '^netplan[.]io$' '^linux-modules-nvidia-.*$'; do
         [ "$(calls | grep '^apt-get ' | grep -Fc -- " -o APT::NeverAutoRemove::=$regex ")" -eq 2 ]
     done
     ! calls | grep -Eq '^apt-mark |[+]($| )' || false
@@ -202,9 +242,11 @@ reject_plan() {
 }
 
 @test "server-mode:apt-get -s 回傳非零時即使清單完整也中止" {
+    setup_netplan
     complete_plan
     export SIM_STATUS=100
     reject_plan
+    [ ! -e "$NETPLAN_ETC" ]
 }
 
 @test "server-mode:snap list 失敗時 here 中止" {
@@ -260,6 +302,33 @@ reject_plan() {
     printf 'Name Version\ncore22 1\n' > "$T/snaps"
     run s check
     [ "$status" -eq 0 ]
+}
+
+@test "server-mode:remove 安裝 restore-default 後刪除與套件內容相同的 /etc Netplan 設定" {
+    setup_netplan
+    cp "$NETPLAN_LIB" "$NETPLAN_ETC"
+    mv "$NETPLAN_LIB" "$T/netplan-to-install"
+    run s remove
+    [ "$status" -eq 0 ]
+    cmp "$T/netplan-to-install" "$NETPLAN_LIB"
+    [ ! -e "$NETPLAN_ETC" ]
+}
+
+@test "server-mode:remove 保留與套件內容不同的 /etc Netplan 設定" {
+    setup_netplan
+    echo 'network: {version: 2, renderer: networkd}' > "$NETPLAN_ETC"
+    run s remove
+    [ "$status" -eq 0 ]
+    [ "$(cat "$NETPLAN_ETC")" = 'network: {version: 2, renderer: networkd}' ]
+}
+
+@test "server-mode:remove 在 /usr/lib 沒有 Netplan 設定時保留 /etc 的檔案" {
+    setup_netplan
+    mv "$NETPLAN_LIB" "$NETPLAN_ETC"
+    cp "$NETPLAN_ETC" "$T/original"
+    run s remove
+    [ "$status" -eq 0 ]
+    cmp "$T/original" "$NETPLAN_ETC"
 }
 
 @test "server-mode:remove 刪除保留設定、更新套件清單、安裝 restore-default 並設回 graphical.target" {
