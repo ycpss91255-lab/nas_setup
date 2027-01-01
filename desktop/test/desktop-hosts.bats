@@ -58,6 +58,7 @@ teardown() { lab_teardown; }
 @test "安裝:登入成功但不能 sudo 時,其他主機照常執行" { no_sudo_keeps_others $ADD; }
 @test "安裝:用金鑰登入後 sudo 拒絕密碼時,還沒試的不再試" { key_login_rejected_later $ADD; }
 @test "安裝:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $ADD; }
+@test "安裝:沒輸入密碼的主機跳過,紀錄檔寫明原因" { empty_password $ADD; }
 @test "安裝:密碼不會匯出到子程序" { no_exported_password $ADD; }
 @test "安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $ADD; }
 @test "安裝:驗證次數過多也當成密碼被拒" { too_many_failures $ADD; }

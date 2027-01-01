@@ -1,4 +1,5 @@
 lab_setup() {
+    S=''
     [ -f /.dockerenv ] && [ "$EUID" = 0 ] || skip "只在測試容器以 root 執行"
     S="$(mktemp -d)"
     export S PATH="$S/bin:$PATH" XDG_STATE_HOME="$S/state" TMPDIR="$S"
@@ -219,6 +220,15 @@ key_login_rejected_later() {
     [ "$status" -ne 0 ]
     [ ! -e "$S/started.b" ]
     ! grep -q ' c$' "$S/tries" || false
+}
+
+empty_password() {
+    lab_passwords right
+    touch "$S/b.nokey"; : > "$S/secrets/host-b"
+    lab_run "$@" --host a,b
+    [ "$status" -ne 0 ]
+    [ -e "$S/finished.a" ]; [ ! -e "$S/started.b" ]
+    grep -rq 沒有密碼 "$S/state" --include=b.log
 }
 
 rejected_keeps_others() {

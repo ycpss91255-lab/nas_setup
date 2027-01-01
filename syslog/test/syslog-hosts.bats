@@ -13,7 +13,11 @@ setup() {
         mkdir -p "${CONF%/*}"; touch "$CONF"
     fi
 }
-teardown() { lab_teardown; rm -f "$CONF"; }
+teardown() {
+    [ -n "$S" ] || return 0
+    lab_teardown
+    rm -f "$CONF"
+}
 
 @test "安裝:三台同時執行" { runs_together $ADD; }
 @test "安裝:主機清單和同時數量" { limits_jobs $ADD; }
