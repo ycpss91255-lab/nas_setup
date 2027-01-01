@@ -1,0 +1,2 @@
+GROUP_lab=node-01,node-02
+GROUP_gpu=node-03,node-04

@@ -22,6 +22,7 @@
   - [設定檔](#設定檔)
   - [機器類別](#機器類別)
 - [維護](#維護)
+  - [每季更新與對齊](#每季更新與對齊)
   - [升級 Docker](#升級-docker-engine)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
@@ -506,6 +507,70 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 已分流的跳板機重跑 `onboard.sh` 要加 `--skip admin`。重做 `admin` 可能重新開放轉送後才停止。此時立即重套上方分流設定並確認，關閉空窗期間建立的 SSH 連線（含 ControlMaster）。管理帳號改名也要更新分流設定並重套。改為只掛個人資料夾時，先用 [remove-nas-folders.sh](../ldap/remove-nas-folders.sh) 移除舊掛載設定再做 `folders`。
 
 ## 維護
+
+### 每季更新與對齊
+
+用 [`host-update.sh`](host-update.sh) 每季分組更新。自動更新設定見[停止自動更新](#停止自動更新)。
+
+#### 1. 從管理用電腦比對同組主機
+
+第一次先複製[範例](host-update.conf.example)，再填入 SSH 別名。每行一組，例如 `GROUP_lab=node-01,node-02`。每組至少兩台，第一台是基準機。
+
+```bash
+cp onboard/host-update.conf.example onboard/host-update.conf
+```
+
+```bash
+bash onboard/host-update.sh align --config onboard/host-update.conf
+```
+
+`align` 透過 SSH 唯讀收集，遠端不用 sudo。加 `--group lab` 只看一組，加 `--all` 看套件明細。先確認型號、BIOS、核心、驅動和套件差異。結束碼 0 表示一致，2 表示有差異，3 表示有主機收集失敗。
+
+#### 2. 先更新每組第一台
+
+登入基準機預覽。加 `--all` 可列出其他套件。Docker 更新會重啟服務，中斷容器，先安排停機時間。
+
+```bash
+bash onboard/host-update.sh preview
+```
+
+核心和 NVIDIA 驅動要一起更新，否則新核心可能缺少對應的模組，重開後 GPU 會不能用。更新時暫時解除 hold，讓 APT 一起處理相依套件，完成後再加回，保留平時的版本限制。同組主機都納入分階段更新，避免因機器識別碼不同拿到不同版本。
+
+`apply` 會更新套件清單，重跑預覽並詢問確認。模擬失敗、目標核心缺 NVIDIA 模組，或將移除 `linux-image-*`、`linux-modules-*`、`linux-headers-*` 以外的套件時會停止。「更新前不可重開機」表示現有核心缺模組，可先做通過預覽的更新。
+
+```bash
+sudo bash onboard/host-update.sh apply
+```
+
+腳本不會自動重開機。更新失敗或出現 NG 時先停下排查。更新後仍缺 NVIDIA 模組時，**不可重開機**。更新成功且提示需要重開機時，先確認沒有其他人登入，再手動重開。下線超過 3 分鐘會寄一封 Host down 告警信，恢復後再寄一封 Host up。
+
+重開後登入檢查。若不需重開，更新後直接檢查。
+
+```bash
+bash onboard/host-update.sh check
+```
+
+#### 3. 更新同組其他主機
+
+基準機檢查全過、工作負載正常後，再逐台重複第 2 步。有一台失敗就暫停。
+
+#### 4. 回管理用電腦再次比對
+
+```bash
+bash onboard/host-update.sh align --config onboard/host-update.conf --all
+```
+
+確認剩餘差異與待重開清單。待更新數量不同不計入差異。
+
+#### 回復
+
+新核心無法開機時，從 GRUB 的進階選項選舊核心。舊核心的 NVIDIA 模組可能已被移除，開機後要再確認 GPU 能用。
+
+每次更新的紀錄在 `/var/lib/onboard/host-update/YYYYmmdd-HHMMSS/`。用 `apt.log` 查更新過程，從 `before.versions` 查舊版。若套件來源仍提供該版本，代入套件名和版本安裝。
+
+```bash
+sudo apt install 套件=版本
+```
 
 ### 主機稽核 (`hostaudit`)
 
