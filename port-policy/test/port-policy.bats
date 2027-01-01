@@ -19,6 +19,15 @@ serve() {
     return 1
 }
 
+arrives() {
+    local out="$T/recv.$RANDOM"
+    python3 "$NET" recv "$1" "$3" > "$out" 3>&- & local pid=$!
+    for _ in $(seq 50); do ! grep -q ready "$out" || break; sleep 0.1; done
+    ext python3 "$NET" send "$@"
+    wait "$pid"
+    tail -n 1 "$out"
+}
+
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T=$(mktemp -d); mkdir -p "$T/bin" "$T/root/etc/systemd/system" "$T/root/run" "$T/root/var/lib"
@@ -50,7 +59,7 @@ teardown() {
     [ "${READY:-}" = 1 ] || return 0
     for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
     nft flush ruleset
-    for l in lan0 docker0 wlan9; do ip link del $l 2>/dev/null || true; done
+    for l in lan0 docker0 wlan9 br-ab12; do ip link del $l 2>/dev/null || true; done
     ip netns del ext; ip netns del ctr
     rm -rf "$T"
 }
@@ -112,6 +121,34 @@ N
     ext ip addr add 203.0.113.2/24 dev p9; ext ip link set p9 up
     serve tcp:8000
     [ "$(probe tcp 203.0.113.1 8000)" = refused ]
+}
+
+@test "SCTP、DCCP、UDP-Lite 不能繞過限制,ICMP 照常" {
+    for n in 132 33 136; do [ "$(arrives $n 192.0.2.1 8000)" = got ]; done
+    pp add --config "$T/conf"
+    for n in 132 33 136; do [ "$(arrives $n 192.0.2.1 8000)" = none ]; done
+    python3 "$NET" recv 1 8000 > "$T/icmp" 3>&- & local pid=$!
+    for _ in $(seq 50); do ! grep -q ready "$T/icmp" || break; sleep 0.1; done
+    ext python3 "$NET" send 1 192.0.2.1 8000
+    wait "$pid"; grep -q got "$T/icmp"
+}
+
+@test "IPv6 anycast 位址不能繞過限制" {
+    [ "$(arrives udp fd01:: 8000)" = got ]
+    pp add --config "$T/conf"
+    [ "$(arrives udp fd01:: 8000)" = none ]
+    [ "$(arrives udp fd01:: 20000)" = got ]
+}
+
+@test "內部介面的萬用字元不受目前資料夾的檔名影響" {
+    mkdir "$T/cwd"; touch "$T/cwd/br-zzz"; cd "$T/cwd"
+    pp add --config "$T/conf"
+    ip link add br-ab12 type veth peer name p9 netns ext
+    ip addr add 203.0.113.1/24 dev br-ab12; ip link set br-ab12 up
+    ext ip addr add 203.0.113.2/24 dev p9; ext ip link set p9 up
+    serve tcp:8000
+    [ "$(probe tcp 203.0.113.1 8000)" = open ]
+    [ "$(probe tcp 192.0.2.1 8000)" = refused ]
 }
 
 @test "多播只收清單內的 port" {
@@ -180,6 +217,59 @@ N
     ! table || false
 }
 
+@test "還沒確認又重新套用時,檢查失敗保留原本的自動退回,排程失敗或中斷就退回" {
+    real=$(command -v nft)
+    pp add --config "$T/conf"
+    : > "$T/calls"
+    stub nft "case \" \$* \" in *' -c '*) exit 1;; esac; exec $real \"\$@\""
+    run pp add --config "$T/conf"
+    [ "$status" -ne 0 ]
+    table
+    [ -f "$PP_ROOT/run/lab-ports/rules.nft" ]
+    ! calls | grep -q 'stop lab-ports-rollback' || false
+    rm "$T/bin/nft"
+    for fail in 'exit 1' 'kill -TERM $PPID; exit 0'; do
+        stub systemd-run
+        pp add --config "$T/conf"
+        table
+        stub systemd-run "$fail"
+        run pp add --config "$T/conf"
+        [ "$status" -ne 0 ]
+        ! table || false
+    done
+}
+
+@test "confirm 中途失敗後退回,仍是上一版" {
+    pp add --config "$T/conf"; pp confirm
+    cp "$T/conf" "$T/old"
+    sed -i 's/^SYSTEM_TCP=.*/SYSTEM_TCP=22/' "$T/conf"
+    pp add --config "$T/conf"
+    stub systemctl '[ "$1" != daemon-reload ]'
+    run pp confirm
+    [ "$status" -ne 0 ]
+    pp rollback
+    serve tcp:9100
+    [ "$(probe tcp 192.0.2.1 9100)" = open ]
+    cmp "$T/old" "$PP_ROOT/etc/lab-ports.conf"
+}
+
+@test "第一次 confirm 中途失敗後退回,不留下規則與檔案" {
+    pp add --config "$T/conf"
+    stub systemctl '[ "$1" != enable ]'
+    run pp confirm
+    [ "$status" -ne 0 ]
+    pp rollback
+    ! table || false
+    [ -z "$(find "$PP_ROOT" -type f)" ]
+}
+
+@test "沒有等待確認的套用時,rollback 說明只是重新載入" {
+    pp add --config "$T/conf"; pp confirm
+    run pp rollback
+    [[ "$output" != *已退回* ]]
+    table
+}
+
 @test "沒確認就退回:第一次套用回到沒有規則,更新設定回到上一版" {
     pp add --config "$T/conf"
     pp rollback
@@ -213,6 +303,8 @@ N
     run pp confirm
     [ "$status" -ne 0 ]
     [[ "$output" == *新的* ]]
+    PP_SESSION=3 run pp confirm
+    [ "$status" -ne 0 ]
     PP_SESSION=8 pp confirm
 }
 
@@ -225,7 +317,7 @@ N
 }
 
 @test "設定格式錯誤時拒絕套用" {
-    for l in 'USER_PORTS=20000' 'USER_PORTS=30000-20000' 'SYSTEM_TCP=22;x' 'SYSTEM_TCP=22,70000' 'SYSTEM_UDP=1-99999' 'INTERNAL_IFS=a"b' 'OTHER=1'; do
+    for l in 'USER_PORTS=20000' 'USER_PORTS=30000-20000' 'SYSTEM_TCP=22;x' 'SYSTEM_TCP=22,70000' 'SYSTEM_UDP=1-99999' 'SYSTEM_TCP=022' 'INTERNAL_IFS=a"b' 'INTERNAL_IFS=*' 'INTERNAL_IFS=a*b' 'OTHER=1'; do
         cp "$T/conf" "$T/bad"; sed -i "/^${l%%=*}=/d" "$T/bad"; echo "$l" >> "$T/bad"
         run pp add --config "$T/bad"
         [ "$status" -ne 0 ]
@@ -246,12 +338,13 @@ N
 }
 
 @test "check 列出正在監聽但外面連不到的 port" {
-    serve tcp:8000 tcp:20000
+    serve tcp:8000 tcp:20000 udp:68
     pp add --config "$T/conf"; pp confirm
     run pp check
     [ "$status" -eq 0 ]
     [[ "$output" == *tcp/8000* ]]
     [[ "$output" != *tcp/20000* ]]
+    [[ "$output" != *udp/68* ]]
 }
 
 @test "remove 清掉規則與檔案,保留其他規則表,可重跑" {

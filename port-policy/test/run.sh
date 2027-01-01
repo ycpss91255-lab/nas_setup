@@ -24,7 +24,7 @@ for f in "${files[@]}"; do
 done
 docker run --rm --name "$NAME" --network "$NET" \
     --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
-    --sysctl net.ipv4.ip_forward=1 \
+    --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 \
     -v "$PWD:/repo:ro" "$IMAGE" bash -euc '
     n="$(bats --count "$@")"
     [ "$n" -gt 0 ] || { echo "沒有找到任何測試" >&2; exit 1; }

@@ -1,4 +1,4 @@
-import socket, sys, threading
+import socket, struct, sys, threading
 
 def sock(host, kind):
     s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, kind)
@@ -69,3 +69,26 @@ elif sys.argv[1] == "keep":
     sys.stdin.readline()
     s.sendall(b"y")
     print("alive" if s.recv(9) else "dead")
+elif sys.argv[1] == "recv":
+    port = int(sys.argv[3])
+    if sys.argv[2] == "udp":
+        s = sock("::", socket.SOCK_DGRAM)
+        s.bind(("::", port))
+    else:
+        s = socket.socket(socket.AF_INET, socket.SOCK_RAW, int(sys.argv[2]))
+    s.settimeout(3)
+    print("ready", flush=True)
+    try:
+        while True:
+            d = s.recv(99)
+            if sys.argv[2] == "udp" or struct.unpack("!H", d[22:24])[0] == port:
+                break
+        print("got")
+    except socket.timeout:
+        print("none")
+elif sys.argv[1] == "send":
+    host, port = sys.argv[3], int(sys.argv[4])
+    if sys.argv[2] == "udp":
+        sock(host, socket.SOCK_DGRAM).sendto(b"x", (host, port))
+    else:
+        socket.socket(socket.AF_INET, socket.SOCK_RAW, int(sys.argv[2])).sendto(struct.pack("!HHHH", 40000, port, 8, 0), (host, 0))
