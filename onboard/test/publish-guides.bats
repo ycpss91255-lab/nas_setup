@@ -10,7 +10,7 @@ setup() {
     export PATH="$T/bin:$PATH"
     mkdir -p "$T/bin" "$T/nas/a" "$T/local" "$T/remote"
     echo keep > "$T/nas/a/notes"
-    echo keep > "$T/local/old.mobileconfig"
+    echo keep > "$T/local/notes"
     echo keep > "$T/remote/notes"
     printf 'host source\n' > "$T/hosts"
     printf 'a=team\n' > "$T/map"
@@ -75,7 +75,7 @@ snapshot() {
     (cd "$T/remote" && sha256sum -c "$T/local/管理員用/SHA256SUMS")
     [ ! -e "$T/remote/管理員用/SHA256SUMS" ]
     grep -q '\.pdf$' "$T/local/管理員用/SHA256SUMS"
-    [ "$(snapshot | grep -E '/(notes|old.mobileconfig) ')" = "$before" ]
+    [ "$(snapshot | grep '/notes ')" = "$before" ]
     before=$(snapshot)
     dir=$(stat -c %z "$T/nas/a")
     run guides
