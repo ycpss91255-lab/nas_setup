@@ -89,41 +89,65 @@ bash "$client/build-kit.sh" "${build[@]}"
 quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
 wifi_diff() {
-    local i dest path sums=管理員用/SHA256SUMS
+    local i dest path hash file unsigned sums=管理員用/SHA256SUMS
     local compare='set -eu
 cd -P "$1"
-while read -r hash file; do
+sig="^# SIG [#] Begin signature block"
+status=0
+while read -r unsigned hash file; do
+    action=將更新
     if [ -f "$file" ]; then
         actual=$(sha256sum < "$file")
         if [ "${actual%% *}" = "$hash" ]; then
-            echo "未變更:$2/$file"
-            continue
+            action=未變更
+        elif [ "$unsigned" = 1 ] && grep -q "$sig" "$file"; then
+            actual=$(sed "/$sig/,\$d" "$file" | sed "\$d" | sha256sum)
+            if [ "${actual%% *}" = "$hash" ]; then
+                action=未變更
+            else
+                action=需重新簽章
+                status=42
+            fi
+        else
+            [ "$?" -eq 1 ] || exit 1
         fi
     fi
-    echo "將更新:$2/$file"
-done'
+    echo "$action:$2/$file"
+done
+exit "$status"'
     for i in "${!KIT_PUBLISH[@]}"; do
         dest=${KIT_PUBLISH[i]%/}
         (
             cd "$work/wifi"
-            cat "$sums"
-            if [[ ${KIT_PUBLISH_MODE[i]} == PUBLISH ]]; then sha256sum "$sums"; fi
+            while read -r hash file; do
+                unsigned=0
+                if [[ $file == *.ps1 ]]; then
+                    grep -q '^# SIG [#] Begin signature block' "$file" || { [[ $? == 1 ]] || exit 1; unsigned=1; }
+                fi
+                printf '%s %s %s\n' "$unsigned" "$hash" "$file"
+            done < "$sums"
+            if [[ ${KIT_PUBLISH_MODE[i]} == PUBLISH ]]; then printf '0 '; sha256sum "$sums"; fi
         ) | if kit_remote "$dest"; then
             path=${dest#*:}
             ssh -- "${dest%%:*}" "sh -c $(quote "$compare") _ $(quote "$path") $(quote "$dest")"
         else
             sh -c "$compare" _ "$dest" "$dest"
-        fi || die "$dest"
+        fi || { [[ $? == 42 ]] || die "$dest"; resign=1; }
     done
 }
 
 if ((dry)); then
     step="Wi-Fi 比對"
+    resign=0
     wifi_diff
     step="SSH 比對"
     bash "$here/ssh-guide.sh" publish "${publish[@]}" --diff
     echo "預演完成，未寫入目的地"
     echo "預演不列出 Wi-Fi 發佈時會清掉的舊版檔案。"
+    if ((resign)); then
+        echo "有腳本要先重新簽章再發佈" >&2
+        exit 1
+    fi
 else
     step="SSH 檢查"
     bash "$here/ssh-guide.sh" publish "${publish[@]}" --diff >/dev/null
