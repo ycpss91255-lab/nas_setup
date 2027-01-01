@@ -7,7 +7,7 @@ load helper
     cli each --hosts alpha,beta --jobs 2 --dry-run -- touch '{host}'
     [ "$status" = 0 ]
     [[ $output == *alpha* && $output == *beta* && $output == *touch* && $output == *2* ]]
-    [[ ! -e a && ! -e b && ! -e alpha && ! -e beta ]]
+    for file in a b alpha beta; do [ ! -e "$file" ]; done
 }
 
 @test "拒絕不合法的同時數量和根目錄外的路徑" {

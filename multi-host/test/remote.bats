@@ -206,7 +206,8 @@ SH
     tar -C src -b 1 -cf all.tar a.sh b
     size=$(stat -c %s src/a.sh)
     run bash -c 'source "$MH"; { echo MH-BEGIN; head -c "$1" all.tar; } | mh_receive a.sh "$T/mark"' _ "$((512 + (size + 511) / 512 * 512))"
-    [[ $output != *RC* && ! -e mark ]]
+    [[ $output != *RC* ]]
+    [ ! -e mark ]
     for i in 1 2 3 4 5; do
         run timeout 15 bash -c 'source "$MH"; { echo MH-BEGIN; cat all.tar; echo MH-END; } | mh_receive a.sh "$T/mark"'
         [ "$status" = 0 ]
