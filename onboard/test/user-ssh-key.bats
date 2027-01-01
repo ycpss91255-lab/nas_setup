@@ -108,6 +108,11 @@ fail_first() {
     [ "$status" -eq 1 ]
 }
 
+@test "user-ssh-key:變數後面緊接中文時要加大括號,避免 macOS 的 bash 3.2 當成變數名稱" {
+    run env LC_ALL=C grep -naE '\$[A-Za-z_][A-Za-z0-9_]*[^ -~]' "$SCRIPT"
+    [ "$status" -eq 1 ]
+}
+
 @test "user-ssh-key:--help 顯示中文用法" {
     run bash "$SCRIPT" --help
     [ "$status" -eq 0 ]
