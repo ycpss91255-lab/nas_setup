@@ -76,6 +76,8 @@ def original(obj, row, params):
         for condition in row["filter"]["conditions"]:
             if condition["conditiontype"] != "26":
                 condition.pop("value2", None)
+            if condition["conditiontype"] == "16":
+                condition.pop("value", None)
         if row["filter"]["evaltype"] != "3":
             row["filter"].pop("formula", None)
             for condition in row["filter"]["conditions"]:
