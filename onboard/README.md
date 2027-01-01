@@ -494,6 +494,8 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 `syslog` 設定完成後，`hostaudit` 用 auditd 監看 sudoers、SSH 設定、帳號檔案、systemd、cron 和其他 `/etc` 內容的寫入與屬性變更。一般路徑只監看安裝時已存在的項目。重要路徑只要父目錄存在就會加入規則，之後新建也會被監看。稽核事件透過 `audisp-syslog` 以 `authpriv.info` 送到本機 rsyslog。rsyslog 只將檔案異動相關紀錄（有鍵名的 `SYSCALL`、`PATH`、`CWD`、`PROCTITLE`）及稽核設定與服務事件（`CONFIG_CHANGE`、`DAEMON_*`）轉送到 NAS。核心會排除 `BPF` 紀錄，本機與 NAS 都不保留。其餘完整稽核紀錄保存在本機 `/var/log/audit/audit.log`。
 
+新增或刪除本機帳號後，請重跑 `sudo bash onboard/host-audit.sh here`，更新各帳號的 `~/.ssh/authorized_keys` 監看規則。若規則檔過期或不存在，`sudo bash onboard/host-audit.sh check` 會提示重跑 `here`。
+
 `here` 遇到核心參數 `audit=0` 或 `audit=off` 會顯示該參數並停止。若 `auditctl -s` 的 `enabled` 不是 1 或 2，會嘗試啟動 auditd 再查一次。讀不到狀態或重查仍未啟用時會停止，不寫入設定（auditd 會留在開機啟動），也不會自行重新開機。
 
 未安裝 rsyslogd 時仍會寫入過濾檔，讀不到 NAS 目的地時只寫入過濾規則，略過驗證與重啟。裝好後請重跑 `host-audit.sh here`。
