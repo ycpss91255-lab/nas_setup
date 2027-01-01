@@ -295,7 +295,7 @@ if [[ $action == install ]]; then
         unset line
         IFS= read -r line
         if [[ -n $line ]]; then IFS= read -r line; fi
-        [[ -z $line ]]
+        [[ -z $line ]] || exit 1
         unset line
         work=$(mktemp -d /tmp/sim-watchdog.XXXXXX)
         tmp=
@@ -324,7 +324,7 @@ if [[ $action == install ]]; then
             cat "$secret" > "$work/password"
         else
             IFS= read -r line
-            [[ -n $line ]]
+            [[ -n $line ]] || exit 1
             printf "%s\n" "$line" > "$work/password"
             unset line
         fi

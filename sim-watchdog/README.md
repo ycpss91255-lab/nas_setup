@@ -73,7 +73,7 @@ bash sim-watchdog/deploy.sh install --nas SSH名稱
 
 安裝與移除可用 `--password-file FILE` 提供 NAS 密碼。只有安裝可用 `--router-password-file FILE` 提供路由器密碼。兩者都只讀工作站檔案的第一行，權限須為 600 或 400。
 
-提供新密碼、NAS 尚無已安裝的設定檔，或 `ROUTER_URL`、`ROUTER_USER`、`ROUTER_PASSWORD_FILE` 有變動時，安裝前只試一次路由器登入。成功後登出，新密碼才會存成 root 擁有、權限為 600 的檔案。失敗就停止，不改排程或安裝檔案。重跑或只改其他欄位會略過登入。
+提供新密碼、NAS 尚無已安裝的設定檔，或 `ROUTER_URL`、`ROUTER_USER`、`ROUTER_PASSWORD_FILE` 有變動時，安裝前只試一次路由器登入。成功後登出，新密碼才會存成 root 擁有、權限為 600 的檔案。失敗就停止，不改排程或安裝檔案。重跑或只改其他欄位會略過登入。安裝中斷時，用同一個指令重跑即可。
 
 等排程至少執行一次後檢查。此指令不使用 sudo，會比對排程、腳本與設定檔的 SHA-256，檢查最近 180 秒內是否執行過，並印出狀態。
 
