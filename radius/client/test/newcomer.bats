@@ -14,7 +14,9 @@ teardown() { rm -rf "$T"; }
     [ "$(cd "$T/out" && find . -type f | sort)" = $'./README.md\n./README.pdf\n./nas/nas-ca.crt' ]
     run grep -n 'YOUR_' "$T/out/README.md"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
-    grep -Fq '`https://nas.example.org`' "$T/out/README.md"
+    grep -Fxq '| 名稱 | nas.example.org |' "$T/out/README.md"
+    [ "$(grep -cF '[https://nas.example.org](https://nas.example.org)' "$T/out/README.md")" -eq 2 ]
+    [ "$(grep -nF '`nas.example.org`' "$T/out/README.md" | grep -vc '確認網址列是')" -eq 0 ]
     grep -Fq "\`$(openssl x509 -in "$CA" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')\`" "$T/out/README.md"
     grep -Fq "\`$(openssl x509 -in "$CA" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= //p')\`" "$T/out/README.md"
     cmp <(openssl x509 -in "$CA" -outform DER) <(openssl x509 -in "$T/out/nas/nas-ca.crt" -outform DER)
@@ -59,6 +61,15 @@ teardown() { rm -rf "$T"; }
     grep -q '提出討論' "$DOC"
 }
 
+@test "新人須知：SMB 不寫作業系統、個資那句、選做粗體、憑證附錄依固定順序" {
+    grep -Fxq -- '- NAS 不支援用 SMB 登入，請用 File Station。' "$DOC"
+    run grep -nE '網路芳鄰|smb://|密碼管理工具' "$DOC"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    grep -Fxq -- '- 密碼、私鑰和個資請存放在自己的裝置，不要放在 NAS 上。' "$DOC"
+    grep -q '^\*\*不做也能用 NAS\*\*，' "$DOC"
+    [ "$(sed -nE 's/^- \*\*(Windows|Linux|macOS|Android|iPhone \/ iPad)\*\*.*/\1/p' "$DOC")" = $'Windows\nLinux\nmacOS\nAndroid\niPhone / iPad' ]
+}
+
 @test "新人須知的目錄列出全部章節，repo 裡不寫實際主機名稱與指紋" {
     [ "$(sed -n 's/^- \[\(.*\)\](#.*)$/\1/p' "$DOC")" = "$(grep '^## ' "$DOC" | sed 1d | sed 's/^## //')" ]
     run grep -nE '[0-9A-F]{40}|https://[a-z]' "$DOC"
@@ -70,5 +81,5 @@ teardown() { rm -rf "$T"; }
     run bash "$N" --nas-host nas.example.org --nas-ca "$CA" --out "$T/out"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" != *"No anchor"* ]] || { echo "$output"; false; }
-    [[ "$(pdf_text "$T/out/README.pdf")" == *wifi/README.pdf* ]]
+    [[ "$(pdf_text "$T/out/README.pdf")" == *Wi-Fi/README.pdf* ]]
 }

@@ -23,7 +23,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 @test "產生全部檔案，依系統分資料夾，沒有留下未填的值，管理員用/SHA256SUMS 對得上" {
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
     [ "$status" -eq 0 ]
-    for f in Linux/wifi-setup-linux.sh Linux/wifi-ca.pem Windows/scripts/wifi-setup-windows.ps1 Windows/wifi-windows.cmd Windows/wifi-ca.crt macOS與iPhone/LabWiFi.mobileconfig Android/wifi-ca.pem 管理員用/SHA256SUMS; do
+    for f in Linux/wifi-setup-linux.sh Linux/wifi-ca.pem Windows/scripts/wifi-setup-windows.ps1 Windows/wifi-windows.cmd Windows/wifi-ca.crt macOS與iPhone/LabWiFi.mobileconfig Android/wifi-ca.crt 管理員用/SHA256SUMS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
     done
     run grep -rl '__WIFI_' "$T/kit"
@@ -35,7 +35,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 @test "最上層只有管理員用和系統資料夾,管理員用/SHA256SUMS 列出全部檔案(相對路徑)" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
     [ "$(cd "$T/kit" && ls -A | LC_ALL=C sort | tr '\n' ' ')" = "Android Linux Windows macOS與iPhone 管理員用 " ]
-    expected="$(printf '%s\n' Android/wifi-ca.pem Linux/wifi-ca.pem Linux/wifi-setup-linux.sh Linux/wifi-mac-linux.sh macOS與iPhone/wifi-mac-macos.command Windows/scripts/wifi-windows.ps1 Windows/scripts/wifi-mac-windows.ps1 Windows/wifi-ca.crt Windows/wifi-windows.cmd Windows/scripts/wifi-setup-windows.ps1 macOS與iPhone/LabWiFi.mobileconfig | sort)"
+    expected="$(printf '%s\n' Android/wifi-ca.crt Linux/wifi-ca.pem Linux/wifi-setup-linux.sh Linux/wifi-mac-linux.sh macOS與iPhone/wifi-mac-macos.command Windows/scripts/wifi-windows.ps1 Windows/scripts/wifi-mac-windows.ps1 Windows/wifi-ca.crt Windows/wifi-windows.cmd Windows/scripts/wifi-setup-windows.ps1 macOS與iPhone/LabWiFi.mobileconfig | sort)"
     [ "$(cd "$T/kit" && find . -mindepth 2 -type f ! -path ./管理員用/SHA256SUMS -printf '%P\n' | sort)" = "$expected" ]
     [ "$(cut -c67- "$T/kit/管理員用/SHA256SUMS" | sort)" = "$expected" ]
 }
@@ -44,8 +44,9 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
     for d in Android Linux; do
         [ "$(openssl x509 -in "$T/kit/$d/wifi-ca.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ] || { echo "$d"; false; }
-        cmp "$T/kit/Android/wifi-ca.pem" "$T/kit/$d/wifi-ca.pem"
+        [ ! -e "$T/kit/$d/wifi-ca.crt" ]
     done
+    cmp "$T/kit/Android/wifi-ca.crt" "$T/kit/Windows/wifi-ca.crt"
     [ "$(openssl x509 -inform DER -in "$T/kit/Windows/wifi-ca.crt" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ]
     [ ! -e "$T/kit/Windows/wifi-ca.pem" ]
     [ -s "$T/kit/macOS與iPhone/LabWiFi.mobileconfig" ]
@@ -172,7 +173,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     cat > "$T/expected" <<'FILES'
 管理員用/SHA256SUMS
 README.md
-Android/wifi-ca.pem
+Android/wifi-ca.crt
 Linux/wifi-ca.pem
 Linux/wifi-mac-linux.sh
 Windows/scripts/wifi-windows.ps1
@@ -198,7 +199,6 @@ FILES
     [[ "$text" == *連實驗室Wi-Fi* ]]
     [[ "$text" == *Wi-Fi名稱固定LabWiFi* ]]
     [[ "$text" != *YOUR_SSID* ]]
-    [[ "$text" == *"ssid'LabWiFi'"* ]]
     [[ "$text" == *"3.把畫面顯示的mac-<hostname>.txt交給管理者"* ]] || { echo "編號沒有接續成 3."; false; }
     [ "$(pdftohtml -xml -i -stdout "$T/kit/README.pdf" | grep -oE 'href="README.html#[0-9]+"|href="[^"]*#[0-9]+"' | wc -l)" -ge 12 ] || { echo "大綱連結不能點"; false; }
 }

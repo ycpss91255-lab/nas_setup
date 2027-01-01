@@ -21,8 +21,9 @@ check_report() {
     cp "$BATS_TEST_DIRNAME/../templates/$1" "$script"
     run bash "$script" --lang en
     [ "$status" = 0 ]
-    [[ "$output" == *sample*"$2"*"<== Use this one"*"$3"*Wired*"$file"*"Give this file to the lab administrator"* ]]
+    [[ "$output" == *sample*"$2"*"$3"*Wired*"$file"*"Give this file to the lab administrator"* ]]
     [ "${lines[${#lines[@]}-1]}" = "Register this address: 00:00:5e:00:53:02" ]
+    [[ "$output" != *"<=="* ]]
     report="$(cat "$file")"
     [[ "$report" == *sample*"$2"*Wi-Fi*"00:00:5e:00:53:01"*Permanent*"00:00:5e:00:53:02"*"$3"*Wired*"00:00:5e:00:53:03"* ]]
     [ "$(tail -n 1 "$file")" = "Register this address: 00:00:5e:00:53:02" ]
@@ -32,11 +33,11 @@ check_report() {
     mv "$file" "$T/english"
     run bash "$script" --lang zh
     [ "$status" = 0 ]
-    [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"<== 用這張"*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理者* ]]
+    [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理者* ]]
     [ "${lines[${#lines[@]}-1]}" = "請登記這個位址：00:00:5e:00:53:02" ]
     local line
     for line in "${lines[@]}"; do
-        [[ "$line" != "Hostname: "* && "$line" != *" (Wi-Fi) MAC: "* && "$line" != *" (Wired) MAC: "* && "$line" != *"  Permanent MAC: "* && "$line" != *"  <== Wi-Fi" && "$line" != *connected && "$line" != "Register "* ]]
+        [[ "$line" != "Hostname: "* && "$line" != *" (Wi-Fi) MAC: "* && "$line" != *" (Wired) MAC: "* && "$line" != *"  Permanent MAC: "* && "$line" != *"<=="* && "$line" != "Register "* ]]
     done
     cmp "$T/english" "$file"
     [ ! -e "$desktop_file" ]
@@ -57,7 +58,8 @@ check_report() {
 }
 
 @test "Linux 排除 lo 和虛擬卡，列出目前與永久 MAC" {
-    mkdir -p "$LAB_WIFI_SYSFS"/{lo/device,wlan0/device,wlan0/wireless,eth0/device,virtual}
+    mkdir -p "$LAB_WIFI_SYSFS"/{lo/device,wlan0/device,wlan0/wireless,eth0/device,virtual} "$T/bus/pci"
+    ln -s "$T/bus/pci" "$LAB_WIFI_SYSFS/wlan0/device/subsystem"
     cat > "$T/ip" <<'SH'
 #!/bin/sh
 [ "$*" = "-o link" ] || exit 1
@@ -93,12 +95,14 @@ case "$1" in
     en1) echo '    ether 00:00:5e:00:53:03' ;;
 esac
 SH
-    chmod +x "$T/networksetup" "$T/ifconfig"
+    printf '#!/bin/sh\nprintf "+-o en0\\n  \\"IOBuiltin\\" = Yes\\n  \\"BSD Name\\" = \\"en0\\"\\n"\n' > "$T/ioreg"
+    chmod +x "$T/networksetup" "$T/ifconfig" "$T/ioreg"
     check_report wifi-mac-macos.command en0 "Wired Permanent Hostname Wi-Fi LAN (en1)"
 }
 
 @test "Linux 沒有 permaddr 而且目前是隨機位址時，標示永久 MAC 未知" {
-    mkdir -p "$LAB_WIFI_SYSFS"/wlan0/{device,wireless}
+    mkdir -p "$LAB_WIFI_SYSFS"/wlan0/{device,wireless} "$T/bus/pci"
+    ln -s "$T/bus/pci" "$LAB_WIFI_SYSFS/wlan0/device/subsystem"
     echo 3 > "$LAB_WIFI_SYSFS/wlan0/addr_assign_type"
     printf '#!/bin/sh\necho "2: wlan0: <UP> link/ether 02:00:00:00:00:09 brd ff:ff:ff:ff:ff:ff"\n' > "$T/ip"
     chmod +x "$T/ip"
@@ -114,23 +118,30 @@ SH
 }
 
 linux_adapter() {
-    local dir="$LAB_WIFI_SYSFS/$1"
-    mkdir -p "$dir/device" "$dir/wireless" "$T/bus/$2"
-    ln -s "$T/bus/$2" "$dir/device/subsystem"
-    echo "$3" > "$dir/operstate"
-    echo "${6:-0}" > "$dir/addr_assign_type"
-    printf '%s: <UP> link/ether %s brd ff:ff:ff:ff:ff:ff%s\n' "9: $1" "$4" "${5:+ permaddr $5}" >> "$T/links"
+    local dir="$LAB_WIFI_SYSFS/$1" parent="$T/devices/$1"
+    mkdir -p "$dir/wireless" "$parent/if" "$T/bus/$2"
+    ln -s "$parent/if" "$dir/device"
+    ln -s "$T/bus/$2" "$parent/if/subsystem"
+    echo "${5:-0}" > "$dir/addr_assign_type"
+    case "$2" in
+        usb) [ -z "${6:-}" ] || echo "$6" > "$parent/removable" ;;
+        *) [ -z "${6:-}" ] || echo "$6" > "$parent/if/removable" ;;
+    esac
+    printf '%s: <UP> link/ether %s brd ff:ff:ff:ff:ff:ff%s\n' "9: $1" "$3" "${4:+ permaddr $4}" >> "$T/links"
     printf '#!/bin/sh\ncat "%s/links"\n' "$T" > "$T/ip"
     printf '#!/bin/sh\nexit 1\n' > "$T/ethtool"
-    cat > "$T/udevadm" <<'SH'
-#!/bin/sh
-case "$*" in
-    *wlan0) printf 'ID_MODEL=raw0\nID_MODEL_FROM_DATABASE=Sample\033 Radio A\n' ;;
-    *wlan1) echo 'ID_MODEL=Sample_Radio_B' ;;
-    *) exit 1 ;;
-esac
-SH
-    chmod +x "$T/ip" "$T/ethtool" "$T/udevadm"
+    chmod +x "$T/ip" "$T/ethtool"
+}
+
+contact_only() {
+    run bash "$1" --lang en
+    [ "$status" -eq 1 ]
+    [ "$output" = "Contact the lab administrator." ]
+    run bash "$1" --lang zh
+    [ "$status" -eq 1 ]
+    [ "$output" = "請聯絡管理員。" ]
+    [ ! -e "$file" ]
+    [ ! -e "$desktop_file" ]
 }
 
 run_linux() {
@@ -150,62 +161,60 @@ allow_import() {
     done < "$file"
 }
 
-@test "Linux 一張無線網卡時標示它，列出內建、型號、未連線" {
-    linux_adapter wlan0 pci down 00:00:5e:00:53:01
+@test "Linux 一張內建無線網卡時直接列出要登記的位址" {
+    linux_adapter wlan0 pci 00:00:5e:00:53:01
     run_linux
     [ "$(cat "$file")" = 'Hostname: sample
 wlan0 (Wi-Fi) MAC: 00:00:5e:00:53:01  <== Wi-Fi
-    Built-in, Sample Radio A, not connected
 Register this address: 00:00:5e:00:53:01' ]
     allow_import
     [ "$marked" = "wlan0 00:00:5e:00:53:01;" ]
     run_linux --lang zh
     [ "$output" = "主機名稱：sample
-wlan0 （無線網卡）MAC 位址：00:00:5e:00:53:01  <== 用這張
-    內建，Sample Radio A，未連線
+wlan0 （無線網卡）MAC 位址：00:00:5e:00:53:01
 $file
 把這個檔案交給管理者
 請登記這個位址：00:00:5e:00:53:01" ]
 }
 
-@test "Linux 多張無線網卡時標示唯一已連線的那張" {
-    linux_adapter wlan0 pci down 00:00:5e:00:53:01
-    linux_adapter wlan1 usb up 02:00:00:00:00:09 00:00:5e:00:53:02
+@test "Linux 只選內建的無線網卡，畫面和檔案都不提 USB 的那張" {
+    linux_adapter wlan0 usb 00:00:5e:00:53:01 '' 0 removable
+    linux_adapter wlan1 pci 02:00:00:00:00:09 00:00:5e:00:53:02
     run_linux
     [ "$(cat "$file")" = 'Hostname: sample
-wlan0 (Wi-Fi) MAC: 00:00:5e:00:53:01
-    Built-in, Sample Radio A, not connected
 wlan1 (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: 00:00:5e:00:53:02  <== Wi-Fi
-    USB, Sample_Radio_B, connected
 Register this address: 00:00:5e:00:53:02' ]
-    allow_import
-    [ "$marked" = "wlan1 00:00:5e:00:53:02;" ]
+    [[ "$output" != *wlan0* && "$output" != *USB* ]]
 }
 
-@test "Linux 多張無線網卡都沒連線時標示唯一內建的那張" {
-    linux_adapter wlan0 usb down 00:00:5e:00:53:01
-    linux_adapter wlan1 pci down 00:00:5e:00:53:02
+@test "Linux 走內部 USB 的內建網卡依核心的 removable 判斷" {
+    linux_adapter wlan0 usb 00:00:5e:00:53:01 '' 0 fixed
+    linux_adapter wlan1 usb 00:00:5e:00:53:02 '' 0 removable
     run_linux
     allow_import
-    [ "$marked" = "wlan1 00:00:5e:00:53:02;" ]
+    [ "$marked" = "wlan0 00:00:5e:00:53:01;" ]
 }
 
-@test "Linux 多張無線網卡分不出來時都不標，請使用者選" {
-    linux_adapter wlan0 usb up 00:00:5e:00:53:01
-    linux_adapter wlan1 usb up 00:00:5e:00:53:02
-    run_linux
-    allow_import
-    [ -z "$marked" ]
-    [[ "$output" != *"Register this address"* && "$output" != *"<=="* ]]
-    want="More than one Wi-Fi adapter. Choose the one you will use for Wi-Fi and tell the administrator its name."
-    [ "${lines[${#lines[@]}-1]}" = "$want" ]
-    [ "$(tail -n 1 "$file")" = "$want" ]
-    run_linux --lang zh
-    [ "${lines[${#lines[@]}-1]}" = "有多張無線網卡，請選要用來連 Wi-Fi 的那一張，把它的名稱告訴管理者" ]
+@test "Linux 找不到或分不出內建網卡時，只請使用者聯絡管理員" {
+    cp "$BATS_TEST_DIRNAME/../templates/wifi-mac-linux.sh" "$T/s.sh"
+    for state in removable unknown ''; do
+        rm -rf "$LAB_WIFI_SYSFS" "$T/links" "$T/devices"
+        linux_adapter wlan0 usb 00:00:5e:00:53:01 '' 0 "$state"
+        contact_only "$T/s.sh"
+    done
+    rm -rf "$LAB_WIFI_SYSFS" "$T/links" "$T/devices"
+    linux_adapter wlan0 pci 00:00:5e:00:53:01 '' 0 removable
+    contact_only "$T/s.sh"
+    rm -rf "$LAB_WIFI_SYSFS" "$T/links" "$T/devices"
+    linux_adapter wlan0 pci 00:00:5e:00:53:01
+    linux_adapter wlan1 pci 00:00:5e:00:53:02
+    contact_only "$T/s.sh"
+    : > "$T/links"
+    contact_only "$T/s.sh"
 }
 
 @test "Linux 查不到永久位址時不要求登記目前的位址" {
-    linux_adapter wlan0 pci up 02:00:00:00:00:09 '' 3
+    linux_adapter wlan0 pci 02:00:00:00:00:09 '' 3
     run_linux
     allow_import
     [ "$marked" = "wlan0 unknown;" ]
@@ -216,7 +225,7 @@ Register this address: 00:00:5e:00:53:02' ]
 }
 
 @test "Linux 讀不到位址種類時當成查不到永久位址，提示安裝 ethtool" {
-    linux_adapter wlan0 pci up 02:00:00:00:00:09 '' 3
+    linux_adapter wlan0 pci 02:00:00:00:00:09 '' 3
     find "$T" -name addr_assign_type -delete
     run_linux
     allow_import
@@ -228,7 +237,7 @@ Register this address: 00:00:5e:00:53:02' ]
 }
 
 @test "Linux 改過的位址和永久位址相同時，用 ethtool 確認永久位址" {
-    linux_adapter wlan0 pci up 00:00:5e:00:53:01 '' 3
+    linux_adapter wlan0 pci 00:00:5e:00:53:01 '' 3
     printf '#!/bin/sh\n[ "$*" = "-P wlan0" ] && echo "Permanent address: 00:00:5e:00:53:01"\n' > "$T/ethtool"
     run_linux
     [ "$(tail -n 1 "$file")" = "Register this address: 00:00:5e:00:53:01" ]
@@ -236,7 +245,7 @@ Register this address: 00:00:5e:00:53:02' ]
 }
 
 @test "Linux 依語系選語言，LC_ALL 優先，LANGUAGE 只在非 C 語系生效，--lang 最優先" {
-    linux_adapter wlan0 pci up 00:00:5e:00:53:01
+    linux_adapter wlan0 pci 00:00:5e:00:53:01
     LANG=zh_TW.UTF-8 run_linux
     [[ "$output" == 主機名稱* ]]
     LANG=zh_CN.UTF-8 run_linux
@@ -283,19 +292,35 @@ SH
     cp "$BATS_TEST_DIRNAME/../templates/wifi-mac-macos.command" "$T/m.command"
 }
 
-@test "macOS 列出內建或外接與連線狀態，標示唯一已連線的那張" {
+@test "macOS 只選系統標示為內建的無線網卡" {
     mac_ports 00:00:5e:00:53:02
     printf 'Hardware Port: Wi-Fi 2\nDevice: en1\nEthernet Address: 00:00:5e:00:53:03\n' >> "$T/ports"
     run bash "$T/m.command" --lang en
     [ "$status" = 0 ]
     [ "$(cat "$file")" = 'Hostname: sample
 Wi-Fi (en0) (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: 00:00:5e:00:53:02  <== Wi-Fi
-    Built-in, connected
-Wi-Fi 2 (en1) (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: 00:00:5e:00:53:03
-    External, not connected
 Register this address: 00:00:5e:00:53:02' ]
+    [[ "$output" != *en1* && "$output" != *"<=="* ]]
     allow_import
     [ "$marked" = "Wi-Fi (en0) 00:00:5e:00:53:02;" ]
+}
+
+@test "macOS 沒有內建網卡或查不到標示時，只請使用者聯絡管理員" {
+    mac_ports 00:00:5e:00:53:02
+    printf 'Hardware Port: Wi-Fi\nDevice: en1\nEthernet Address: 00:00:5e:00:53:03\n' > "$T/ports"
+    contact_only "$T/m.command"
+    printf 'Hardware Port: Wi-Fi\nDevice: en7\nEthernet Address: 00:00:5e:00:53:03\n' > "$T/ports"
+    contact_only "$T/m.command"
+    : > "$T/ports"
+    contact_only "$T/m.command"
+}
+
+@test "macOS 用有介面名稱的全部系統項目查內建，不限一種驅動類別" {
+    mac_ports 00:00:5e:00:53:02
+    sed -i 's|^cat <<|[ "$*" = "-r -k BSD Name -d 1 -l" ] \|\| exit 0\ncat <<|' "$T/ioreg"
+    run bash "$T/m.command" --lang en
+    [ "$status" = 0 ]
+    [[ "$output" == *"Register this address: 00:00:5e:00:53:02" ]]
 }
 
 @test "macOS 網卡後面還有很多輸出時仍查得到內建" {
@@ -303,7 +328,7 @@ Register this address: 00:00:5e:00:53:02' ]
     printf 'seq 200000 | sed "s/^/      filler /"\n' >> "$T/ioreg"
     run bash "$T/m.command" --lang en
     [ "$status" = 0 ]
-    [[ "$output" == *"    Built-in, connected"* ]]
+    [[ "$output" == *"Register this address: 00:00:5e:00:53:02" ]]
 }
 
 @test "macOS 沒有永久位址時標示未知，不要求登記目前的位址" {

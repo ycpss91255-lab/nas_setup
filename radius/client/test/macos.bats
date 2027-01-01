@@ -13,8 +13,17 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     cp "$D/templates/wifi-mac-macos.command" "$T/"
     chmod +x "$T/wifi-mac-macos.command"
     mkdir "$T/home"
+    networksetup -listallhardwareports | grep -E '^Hardware Port: (Wi-Fi|AirPort)' > "$T/radios" || true
+    ioreg -r -k "BSD Name" -d 1 -l | grep -q '"BSD Name" = '
+    ioreg -r -k "BSD Name" -d 1 -l | grep -q '"IOBuiltin" = '
     run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang en
-    [ "$status" -eq 0 ]
+    if [ ! -s "$T/radios" ]; then
+        echo "# 這台沒有無線網卡" >&3
+        [ "$status" -eq 1 ]
+        [ "$output" = "Contact the lab administrator." ]
+        return 0
+    fi
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
 
     report="$T/mac-$(hostname).txt"
     [ -f "$report" ]
@@ -62,21 +71,13 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     done < "$T/ports"
     echo "# Wi-Fi: $wifi_count 張" >&3
     [ "$count" -ge 1 ]
-    [ "$(wc -l < "$report")" -eq "$((count + 1 + wifi_count + (wifi_count > 0)))" ]
-    [ "$(grep -c '  <== Wi-Fi$' "$report")" -le 1 ]
-    [ "$wifi_count" != 1 ] || grep -q '  <== Wi-Fi$' "$report"
+    [ "$(wc -l < "$report")" -eq "$((count + 2))" ]
+    [ "$(grep -c '  <== Wi-Fi$' "$report")" -eq 1 ]
 
     pattern='^.+ \(.+\) \((Wi-Fi|Wired)\) MAC: [^ ]+(  Permanent MAC: [^ ]+)?(  <== Wi-Fi)?$'
     while IFS= read -r line; do
         [[ "$line" =~ $pattern ]] || false
     done < <(grep -F ' MAC: ' "$report")
-    details="$(grep '^    ' "$report" || true)"
-    [ "$(printf '%s' "$details" | grep -c '' || true)" -eq "$wifi_count" ]
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        echo "# 細節:$line" >&3
-        [[ "$line" =~ ^\ {4}((Built-in|External),\ )?(not\ )?connected$ ]] || false
-    done <<< "$details"
 
     run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang zh
     [ "$status" -eq 0 ]

@@ -14,7 +14,9 @@ setup() {
     mkdir -p "$T/bin" "$T/home"
     export LAB_WIFI_SYSFS="$T/sys"
     for dev in wlan0 wlan1 wlan9; do
-        mkdir -p "$LAB_WIFI_SYSFS/$dev"
+        mkdir -p "$LAB_WIFI_SYSFS/$dev" "$T/devices/$dev/if" "$T/bus/pci"
+        ln -s "$T/devices/$dev/if" "$LAB_WIFI_SYSFS/$dev/device"
+        ln -s "$T/bus/pci" "$T/devices/$dev/if/subsystem"
         echo 0 > "$LAB_WIFI_SYSFS/$dev/addr_assign_type"
     done
     export T HOME="$T/home" XDG_DATA_HOME="$T/home/.local/share" PATH="$T/bin:$PATH" USER=alice
@@ -108,6 +110,12 @@ EOF
     chmod +x "$T/bin/restorecon" "$T/bin/sleep"
 }
 teardown() { rm -rf "$T"; }
+
+on_usb() {
+    mkdir -p "$T/bus/usb"
+    ln -sfn "$T/bus/usb" "$T/devices/$1/if/subsystem"
+    echo "$2" > "$T/devices/$1/removable"
+}
 
 calls() { cat "$T/calls" 2>/dev/null || true; }
 add_call() { grep '^connection add ' "$T/calls"; }
@@ -267,7 +275,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
         rm -f "$T/calls"
         FAKE_FSTYPE="$fs" run bash "$S" --user alice <<< 'pw'
         [ "$status" -ne 0 ] || { echo "沒擋:$fs"; false; }
-        [[ "$output" == */etc* ]]
+        [[ "$output" == *"network home directory"*"Contact the lab administrator"* ]]
         ! grep -q '^connection add' "$T/calls" || false
         [ ! -e "$(ca_path)" ]
     done
@@ -606,33 +614,37 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     [[ "$output" == *Warning:*"Connected to LabWiFi on wlan0"* ]]
 }
 
-@test "多張網卡選單列出每張永久 MAC 和狀態，選第二張後讀密碼" {
-    FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" --user alice <<< $'2\npw'
+@test "多張無線網卡時自動用內建的那張，不詢問" {
+    on_usb wlan0 removable
+    FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
-    [[ "$output" == *"1) wlan0  02:00:00:00:00:01  connected"*"2) wlan1  02:00:00:00:00:02  disconnected"* ]]
     [[ "$(add_call)" == *"connection.interface-name wlan1"* ]]
+    [[ "$output" != *wlan0* ]]
     [ "$(cat "$T/stored")" = pw ]
 }
 
-@test "多張網卡依序讀編號、帳號和密碼" {
-    FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" <<< $'2\nbob\npw'
+@test "內建網卡走內部 USB 時依核心的 removable 判斷" {
+    on_usb wlan0 removable
+    on_usb wlan1 fixed
+    FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
-    [[ "$(add_call)" == *"connection.interface-name wlan1"*"802-1x.identity bob"* ]]
-    [ "$(cat "$T/stored")" = pw ]
+    [[ "$(add_call)" == *"connection.interface-name wlan1"* ]]
 }
 
-@test "網卡編號錯誤、空白或輸入結束時停止，不回顯輸入也不動舊連線" {
+@test "沒有、分不出或有多張內建網卡時，只請使用者聯絡管理員，不動舊連線" {
     record LabWiFi uuid-old
     export EXIST_UUID=uuid-old
-    export FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected'
-    run bash "$S" --user alice </dev/null
+    FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
-    [[ "$output" == *--ifname* ]]
-    expected="$output"
-    for choice in 9 abc 0 '' pw-secret; do
-        run bash "$S" --user alice <<< "$choice"$'\npw'
+    [ "$output" = "Contact the lab administrator." ]
+    for state in removable unknown; do
+        on_usb wlan0 "$state"
+        run bash "$S" --user alice --lang zh <<< 'pw'
         [ "$status" -ne 0 ]
-        [ "$output" = "$expected" ]
+        [ "$output" = "請聯絡管理員。" ]
+        run bash "$S" --user alice --ifname wlan0 <<< 'pw'
+        [ "$status" -ne 0 ]
+        [ "$output" = "Contact the lab administrator." ]
     done
     [[ ! "$(calls)" =~ connection\ (show|add|delete) ]]
     [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-old ]
@@ -665,13 +677,13 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
 @test "所有無線網卡都未受管理時停止" {
     FAKE_DEVS=wlan0:wifi:unmanaged run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
-    [[ "$output" == *"No Wi-Fi device found"* ]]
+    [ "$output" = "Contact the lab administrator." ]
 }
 
 @test "沒有無線網卡時停止" {
     FAKE_DEVS=$'eth0:ethernet:connected\np2p0:wifi-p2p:disconnected' run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
-    [[ "$output" == *"No Wi-Fi device found"* ]]
+    [ "$output" = "Contact the lab administrator." ]
     ! grep -q 'connection add' "$T/calls"
 }
 
@@ -822,7 +834,7 @@ for quote in ('"', "'"):
             print(message)
 PYTHON
 )"
-    [[ "$output" == *設定實驗室*請選擇無線網卡*"LDAP 帳號："* ]]
+    [[ "$output" == *設定實驗室*"LDAP 帳號："* ]]
     [[ "$output" == *"LDAP 密碼："* ]]
     assert_zh_punctuation
 }

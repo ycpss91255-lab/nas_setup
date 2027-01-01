@@ -66,7 +66,7 @@ check_paths() {
 
 @test "內容不同的舊檔直接換新，目的地及上一層不留備份" {
     echo old > "$T/a/Linux/wifi-setup-linux.sh"
-    cp "$KIT/Android/wifi-ca.pem" "$T/a/Android/wifi-ca.pem"
+    cp "$KIT/Android/wifi-ca.crt" "$T/a/Android/wifi-ca.crt"
     echo keep > "$T/a/other.txt"
     save_parent_paths
     run bash "$P" "$KIT" "$T/a"
@@ -110,7 +110,7 @@ check_paths() {
 
 @test "主機:路徑 用 ssh 發佈，路徑可以有中文和空白" {
     mkdir -p "$T/共用 資源/Android"
-    echo old > "$T/共用 資源/Android/wifi-ca.pem"
+    echo old > "$T/共用 資源/Android/wifi-ca.crt"
     PATH="$T/bin:$PATH" run bash "$P" "$KIT" "nas-host:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -qx nas-host "$T/ssh-hosts"
@@ -118,13 +118,13 @@ check_paths() {
 }
 
 @test "--config 的 PUBLISH 列出發佈位置,OUT 是成品" {
-    echo olda > "$T/a/Android/wifi-ca.pem"; echo oldb > "$T/b/Android/wifi-ca.pem"
+    echo olda > "$T/a/Android/wifi-ca.crt"; echo oldb > "$T/b/Android/wifi-ca.crt"
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH=%s\n' "$KIT" "$T/a" "$T/b" > "$T/kit.conf"
     run bash "$P" --config "$T/kit.conf"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for d in a b; do
         cmp "$KIT/管理員用/SHA256SUMS" "$T/$d/管理員用/SHA256SUMS"
-        cmp "$KIT/Android/wifi-ca.pem" "$T/$d/Android/wifi-ca.pem"
+        cmp "$KIT/Android/wifi-ca.crt" "$T/$d/Android/wifi-ca.crt"
     done
 }
 
@@ -229,24 +229,24 @@ fail_rmdir() {
     printf 'OUT=%s\nPUBLISH_NO_SUMS=a\n' "$KIT" > "$T/kit.conf"
     cat > "$T/bin/sha256sum" <<'SH'
 #!/bin/sh
-if [ "$PWD" = "$T/a" ]; then echo broken > Android/wifi-ca.pem; fi
+if [ "$PWD" = "$T/a" ]; then echo broken > Android/wifi-ca.crt; fi
 exec /usr/bin/sha256sum "$@"
 SH
     chmod +x "$T/bin/sha256sum"
     PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
     [ "$status" -ne 0 ]
-    grep -qx broken "$T/a/Android/wifi-ca.pem" || { echo "$output"; false; }
+    grep -qx broken "$T/a/Android/wifi-ca.crt" || { echo "$output"; false; }
     cmp "$KIT/管理員用/SHA256SUMS" "$T/a/管理員用/SHA256SUMS"
 }
 
 @test "內容相同的檔案不重寫,管理員用/SHA256SUMS 不留備份" {
     save_parent_paths
     bash "$P" "$KIT" "$T/a" >/dev/null
-    touch -d '2000-01-01' "$T/a/Android/wifi-ca.pem"
+    touch -d '2000-01-01' "$T/a/Android/wifi-ca.crt"
     echo old > "$T/a/管理員用/SHA256SUMS"
     run bash "$P" "$KIT" "$T/a"
     [ "$status" -eq 0 ]
-    [ "$(stat -c %Y "$T/a/Android/wifi-ca.pem")" = "$(date -d 2000-01-01 +%s)" ]
+    [ "$(stat -c %Y "$T/a/Android/wifi-ca.crt")" = "$(date -d 2000-01-01 +%s)" ]
     cmp "$KIT/管理員用/SHA256SUMS" "$T/a/管理員用/SHA256SUMS"
     check_paths "$KIT" "$T/a"
 }
@@ -337,17 +337,17 @@ ps1_kit() {
 }
 
 @test "目的地的檔案是非一般檔案時停止，不改動目的地" {
-    mkdir "$T/a/Android/wifi-ca.pem"
+    mkdir "$T/a/Android/wifi-ca.crt"
     run bash "$P" "$KIT" "$T/a"
     [ "$status" -ne 0 ]
     [[ "$output" == *wifi-ca.pem*不是一般檔案* ]]
-    [ -d "$T/a/Android/wifi-ca.pem" ]
+    [ -d "$T/a/Android/wifi-ca.crt" ]
     [ ! -e "$T/a/管理員用/SHA256SUMS" ]
 }
 
 @test "目的地的檔案是符號連結時停止，不寫到別的地方" {
     echo secret > "$T/other"
-    ln -s "$T/other" "$T/a/Android/wifi-ca.pem"
+    ln -s "$T/other" "$T/a/Android/wifi-ca.crt"
     run bash "$P" "$KIT" "$T/a"
     [ "$status" -ne 0 ]
     [ "$(cat "$T/other")" = secret ]
