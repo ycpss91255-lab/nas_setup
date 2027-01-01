@@ -63,7 +63,8 @@ restart() {
     [ "$RESTART" -eq 1 ] || { echo "沒有重新啟動;要生效請重新啟動 $CONTAINER 容器"; return 0; }
     DOCKER="$(command -v docker || true)"
     if [ -z "$DOCKER" ]; then
-        for d in /share/*/.qpkg/container-station/bin/docker; do [ -x "$d" ] && DOCKER="$d" && break; done
+        d="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)/bin/docker"
+        [ ! -x "$d" ] || DOCKER="$d"
     fi
     [ -n "$DOCKER" ] || restart_failed "找不到 docker;檔案已經改好，請在 Container Station 重新啟動 $CONTAINER"
     state() { "$DOCKER" inspect -f '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$CONTAINER"; }
