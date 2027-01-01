@@ -11,6 +11,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - [等級怎麼決定](#等級怎麼決定)
 - [部署](#部署)
   - [送到 NAS 的區網 IP](#送到-nas-的區網-ip)
+- [在現行服務旁邊測試](#在現行服務旁邊測試)
 - [路由器的紀錄](#路由器的紀錄)
 - [時間與格式](#時間與格式)
 - [部署後確認](#部署後確認)
@@ -117,6 +118,21 @@ bash log-forwarder/deploy.sh check --nas nas.example.com --syslog-host 192.0.2.1
   - 轉送容器:`SYSLOG_HOST` 是空的或本機位址時，`docker-meta.lua` 載入時就停下(Fluent Bit 結束碼 255),紀錄印出原因。直接在 NAS 上跑 `docker compose up` 而沒有 `.env` 時，容器會一直重啟、不送任何紀錄，不會靜默送到別的地方(`deploy.sh` 會因此判定失敗)。
 - 擋下的本機位址:`127.*`、`localhost`(含 `localhost.*`、`localhost6`、`ip6-localhost`、`ip6-loopback`)、`0.0.0.0`、`::1` 與其他寫法(`0::1`、`0:0:0:0:0:0:0:1`)、`::`、`::ffff:127.*`、`::ffff:7f..:..`、整數寫法(`0`、`2130706433`、`0x7f000001`、`0177.0.0.1` 等)。大小寫不拘。
 - 沒擋:解析成本機位址的其他主機名稱(例如 `/etc/hosts` 自訂的名稱)。Fluent Bit 映像檔沒有 shell,無法在啟動時解析檢查;請直接填 IP。
+
+## 在現行服務旁邊測試
+
+四個動作都要一起指定 `--instance` 和 `--port`。名稱限 1 到 20 個小寫英文字母、數字或連字號，開頭不可用連字號。選擇 NAS 上未占用的 UDP 埠（1024 到 65535，排除 5514、6514）。不可搭配 `--router-ip`、`ROUTER_IP` 或自訂 `REMOTE_DIR`。
+
+```sh
+bash log-forwarder/deploy.sh plan --nas nas.example.com --syslog-host 192.0.2.10 --instance test-1 --port 15514
+bash log-forwarder/deploy.sh here --nas nas.example.com --syslog-host 192.0.2.10 --instance test-1 --port 15514
+bash log-forwarder/deploy.sh check --nas nas.example.com --syslog-host 192.0.2.10 --instance test-1 --port 15514
+bash log-forwarder/deploy.sh remove --nas nas.example.com --instance test-1 --port 15514
+```
+
+範例的 Compose 專案與容器都叫 `log-forwarder-test-1`。Syslog 輸入只監聽 `127.0.0.1:15514`，不轉送路由器紀錄。要測試容器紀錄，請用 Compose 專案名 `log-forwarder-test-1-source` 啟動測試來源，實例只轉送這個專案的紀錄。
+
+實例限制為 0.5 顆 CPU、128 MiB 記憶體，`BUFFER_LIMIT` 為 `50M`。移除後保留 `/share/Container/log-forwarder-test-1/` 下的 `state/` 和 `.env`。
 
 ## 路由器的紀錄
 

@@ -4,7 +4,9 @@ set -euo pipefail
 NAS="${NAS:-}"
 SYSLOG_HOST="${SYSLOG_HOST:-}"
 ROUTER_IP="${ROUTER_IP:-}"
-REMOTE_DIR="${REMOTE_DIR:-/share/Container/log-forwarder}"
+PROJECT=log-forwarder
+DEFAULT_DIR="/share/Container/$PROJECT"
+INSTANCE="" PORT="" ROUTER_OPTION=""
 SYSLOG_LOG=""
 SSH="${SSH:-ssh} -o BatchMode=yes"
 read -r -a SSH_CMD <<<"$SSH"
@@ -17,7 +19,7 @@ usage() {
     cat <<EOF
 用法:[SSH="ssh <選項>"] $(basename "$0") [here|plan|check|remove] --nas <SSH 目標> [選項]
 
-把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
+把 $PROJECT 的設定上傳到 NAS 的 ${REMOTE_DIR:-$DEFAULT_DIR},再用 Container Station 的 docker compose 啟動。
 重複執行是安全的：檔案沒變、權限正確、上次部署有完成，就不重建容器。
   here             部署並確認 Syslog 收件，省略動作時使用
   plan             預覽部署，等同 here --dry-run
@@ -29,9 +31,10 @@ usage() {
   --syslog-host <IP>
                    紀錄送到哪：填 NAS 自己的區網 IP(也可用環境變數 SYSLOG_HOST)。
                    不能填 127.0.0.1 等本機位址:QNAP 的 Syslog 伺服器會丟掉本機送來的紀錄。
-                   會寫進 NAS 上的 $REMOTE_DIR/.env。
+                   會寫進 NAS 上的 ${REMOTE_DIR:-$DEFAULT_DIR}/.env。
   --router-ip <IP> 也轉送路由器的 syslog(UDP 5514),只收這個來源 IP(也可用環境變數 ROUTER_IP)。
                    沒給就不轉送路由器;重跑時沒給會關掉路由器轉送。
+  --instance NAME --port N  並存測試實例，只監聽 127.0.0.1 的 UDP N
   -y               不詢問，直接執行
   --dry-run        只列出要做的事，不改 NAS
 EOF
@@ -47,13 +50,34 @@ while [ $# -gt 0 ]; do
         --nas) [ $# -ge 2 ] || { usage >&2; exit 2; }; NAS="$2"; shift 2 ;;
         --syslog-log) [[ "${2:-}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "請指定紀錄檔的絕對路徑" >&2; exit 2; }; SYSLOG_LOG="$2"; shift 2 ;;
         --syslog-host) [ $# -ge 2 ] || { usage >&2; exit 2; }; SYSLOG_HOST="$2"; shift 2 ;;
-        --router-ip) [ $# -ge 2 ] || { usage >&2; exit 2; }; ROUTER_IP="$2"; shift 2 ;;
+        --router-ip) [ $# -ge 2 ] || { usage >&2; exit 2; }; ROUTER_IP="$2"; ROUTER_OPTION=yes; shift 2 ;;
+        --instance|--port)
+            [ -n "${2:-}" ] || { usage >&2; exit 2; }
+            if [ "$1" = --instance ]; then INSTANCE="$2"; else PORT="$2"; fi
+            shift 2 ;;
         -y|--yes) YES=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "不認得的參數:$1" >&2; usage >&2; exit 2 ;;
     esac
 done
+INCLUDE_PROJECTS="dns zabbix"
+BUFFER_LIMIT=500M
+if [ -n "$INSTANCE$PORT" ]; then
+    export LC_ALL=C
+    [ -n "$INSTANCE" ] && [ -n "$PORT" ] || { echo "--instance 與 --port 要一起給" >&2; exit 2; }
+    [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] ||
+        { echo "實例名稱須為 1 到 20 個小寫英文字母、數字或連字號，開頭不可為連字號" >&2; exit 2; }
+    [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] &&
+        [ "$PORT" != 5514 ] && [ "$PORT" != 6514 ] ||
+        { echo "--port 須為 1024 到 65535 的整數，且不可使用 5514 或 6514" >&2; exit 2; }
+    [ -z "$ROUTER_OPTION$ROUTER_IP${REMOTE_DIR:-}" ] ||
+        { echo "--instance 不可搭配 --router-ip、ROUTER_IP 或 REMOTE_DIR" >&2; exit 2; }
+    PROJECT="$PROJECT-$INSTANCE"
+    INCLUDE_PROJECTS="$PROJECT-source"
+    BUFFER_LIMIT=50M
+fi
+REMOTE_DIR="${REMOTE_DIR:-/share/Container/$PROJECT}"
 if [ -t 0 ]; then
     [ -n "$NAS" ] || read -r -p "NAS 的 SSH 目標：" NAS || exit 2
     [ "$ACTION" = remove ] || [ -n "$SYSLOG_HOST" ] || read -r -p "NAS 的區網 IP：" SYSLOG_HOST || exit 2
@@ -105,10 +129,12 @@ fi
 
 cd "$(dirname "$0")"
 
-ENV_FILE="$(mktemp)"
+LOCAL_DIR="$(mktemp -d)"
+ENV_FILE="$LOCAL_DIR/.env"
 cleanup() {
-    rm -f "$ENV_FILE"
-    if [ "$RESTORE_FILES" = 1 ] && ! restore_files; then
+    trap '' INT TERM
+    rm -rf "$LOCAL_DIR"
+    if [ "$RESTORE_FILES" = 1 ] && ! { owner && restore_files; }; then
         echo "無法放回原檔，請檢查 $STAGING/old" >&2
         STAGING=""
     fi
@@ -118,10 +144,64 @@ cleanup() {
 STAGING=""
 RESTORE_FILES=0
 trap cleanup EXIT
+trap 'exit 1' INT TERM
 printf 'SYSLOG_HOST=%s\n' "$SYSLOG_HOST" > "$ENV_FILE"
 [ -z "$ROUTER_IP" ] || printf 'ROUTER_IP=%s\n' "$ROUTER_IP" >> "$ENV_FILE"
 UPLOADS=("${FILES[@]}" .env)
-source_of() { if [ "$1" = .env ]; then echo "$ENV_FILE"; else echo "$1"; fi; }
+source_of() {
+    if [ -f "$LOCAL_DIR/$1" ]; then echo "$LOCAL_DIR/$1"; else echo "$1"; fi
+}
+
+if [ -n "$INSTANCE" ] && [ "$ACTION" != remove ]; then
+    awk -v project="$PROJECT" -v dir="$REMOTE_DIR" -v projects="$INCLUDE_PROJECTS" -v limit="$BUFFER_LIMIT" '
+        /^name:/ {if ($0!="name: log-forwarder") exit 1; name++; $0="name: " project}
+        /^    container_name:/ {
+            if ($0!="    container_name: log-forwarder") exit 1
+            container++
+            $0="    container_name: " project
+        }
+        /^    cpus:/ {exit 1}
+        /^    mem_limit:/ {
+            if ($0!="    mem_limit: 128m") exit 1
+            memory++
+            print "    cpus: 0.5"
+        }
+        /^      INCLUDE_PROJECTS:/ {
+            if ($0 !~ /^      INCLUDE_PROJECTS: "[^"]+"$/) exit 1
+            include++
+            $0="      INCLUDE_PROJECTS: \"" projects "\""
+        }
+        /^      BUFFER_LIMIT:/ {
+            if ($0!="      BUFFER_LIMIT: 500M") exit 1
+            buffer++
+            $0="      BUFFER_LIMIT: " limit
+        }
+        /LOG_FORWARDER_DIR/ {
+            if (!sub(/\$\{LOG_FORWARDER_DIR:-\/share\/Container\/log-forwarder\}/,"${LOG_FORWARDER_DIR:-" dir "}")) exit 1
+            mounts++
+        }
+        {print}
+        END {if (name!=1 || container!=1 || memory!=1 || include!=1 || buffer!=1 || mounts!=3) exit 1}
+    ' compose.yaml > "$LOCAL_DIR/compose.yaml" || { echo "compose.yaml 不符合實例設定格式" >&2; exit 1; }
+    awk -v port="$PORT" '
+        /^  [^ ]/ {inputs=($0=="  inputs:"); syslog=0}
+        inputs && /^    -/ {syslog=($0=="    - name: syslog")}
+        inputs && /^[^#]*[[:space:]{,]["\047]?name["\047]?[[:space:]]*:[[:space:]]*["\047]?syslog["\047]?([[:space:]#,}]|$)/ {count++}
+        syslog && /^      mode:/ {if ($0!="      mode: udp") exit 1; udp++}
+        syslog && /^      listen:/ {
+            if ($0!="      listen: 0.0.0.0") exit 1
+            address++
+            $0="      listen: 127.0.0.1"
+        }
+        syslog && /^      port:/ {
+            if ($0!="      port: 5514") exit 1
+            ports++
+            $0="      port: " port
+        }
+        {print}
+        END {if (count!=1 || udp!=1 || address!=1 || ports!=1) exit 1}
+    ' fluent-bit.yaml > "$LOCAL_DIR/fluent-bit.yaml" || { echo "fluent-bit.yaml 不符合實例監聽設定格式" >&2; exit 1; }
+fi
 
 remote() { "${SSH_CMD[@]}" "$NAS" "$@" </dev/null; }
 upload() { "${SSH_CMD[@]}" "$NAS" "$@"; }
@@ -136,20 +216,31 @@ case "$REMOTE_DIR" in
             { echo "NG 請先在 NAS 網頁建立共用資料夾 $share，確認掛載後再指定子目錄" >&2; exit 1; } ;;
 esac
 
+instance_dir() {
+    [ -n "$INSTANCE" ] || return 0
+    remote "[ ! -L '$REMOTE_DIR' ] || exit 1
+        [ -e '$REMOTE_DIR' ] || exit 0
+        cd '$REMOTE_DIR' && [ ! -L compose.yaml ] || exit 1
+        [ -e compose.yaml ] || exit 0
+        [ -f compose.yaml ] && awk '/^name[[:space:]]*:/ {n++; if (\$0 != \"name: $PROJECT\") bad=1} END {exit (n!=1 || bad)}' compose.yaml" ||
+        { echo "NG 無法確認 $REMOTE_DIR/compose.yaml 屬於 $PROJECT" >&2; exit 1; }
+}
 confirm() {
-    [ "$YES" = 0 ] || return 0
-    read -r -p "確定執行?[y/N] " ans || exit 1
-    case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
+    if [ "$YES" = 0 ]; then
+        read -r -p "確定執行?[y/N] " ans || exit 1
+        case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
+    fi
+    instance_dir
 }
 
 owner() {
-    if LABEL="$(remote "'$DOCKER' inspect -f '{{index .Config.Labels \"com.docker.compose.project.config_files\"}}' log-forwarder 2>/dev/null")"; then
+    if LABEL="$(remote "'$DOCKER' inspect -f '{{index .Config.Labels \"com.docker.compose.project.config_files\"}}' $PROJECT 2>/dev/null")"; then
         [ "$LABEL" = "$REMOTE_DIR/compose.yaml" ] && return 0
-        echo "log-forwarder 由 Container Station 網頁或其他專案管理，請在原處處理" >&2
+        echo "$PROJECT 由 Container Station 網頁或其他專案管理，請在原處處理" >&2
         return 1
     fi
     LABEL=""
-    remote "ids=\$('$DOCKER' ps -aq --filter 'name=^/log-forwarder$') && [ -z \"\$ids\" ]" || { echo "無法確認容器歸屬" >&2; return 1; }
+    remote "ids=\$('$DOCKER' ps -aq --filter 'name=^/$PROJECT$') && [ -z \"\$ids\" ]" || { echo "無法確認容器歸屬" >&2; return 1; }
 }
 if ! owner; then
     [ "$ACTION" = check ] || [ "$DRY_RUN" = 1 ] || exit 1
@@ -163,12 +254,13 @@ case "$DIR_KIND" in
     other) echo "NG $REMOTE_DIR 不是資料夾，不部署" >&2; exit 1 ;;
     *) echo "NG 查不到 $REMOTE_DIR 的狀態，不部署" >&2; exit 1 ;;
 esac
+instance_dir
 if [ "$ACTION" = remove ]; then
-    echo "移除 log-forwarder 容器及 ${FILES[*]}，保留 $REMOTE_DIR/state 和 $REMOTE_DIR/.env"
+    echo "移除 $PROJECT 容器及 ${FILES[*]}，保留 $REMOTE_DIR/state 和 $REMOTE_DIR/.env"
     [ "$DRY_RUN" = 0 ] || exit 0
     confirm
     owner || exit 1
-    if [ -n "$LABEL" ]; then remote "'$DOCKER' rm -f log-forwarder" || exit 1; fi
+    if [ -n "$LABEL" ]; then remote "'$DOCKER' rm -f $PROJECT" || exit 1; fi
     if [ "$DIR_KIND" = ok ]; then
         remote "[ ! -L '$REMOTE_DIR' ] && cd '$REMOTE_DIR' && [ -O . ] && rm -f ${FILES[*]} .redeploy-pending .deploy-pending" || exit 1
     fi
@@ -212,8 +304,8 @@ while IFS= read -r n; do
 done <<<"$OWNER_OUT"
 PENDING="$(remote "if [ -e '$REMOTE_DIR/.redeploy-pending' ] || [ -L '$REMOTE_DIR/.redeploy-pending' ] || [ -e '$REMOTE_DIR/.deploy-pending' ]; then echo yes; else echo no; fi" || true)"
 case "$PENDING" in yes | no) ;; *) echo "查不到 $REMOTE_DIR 的部署標記，不部署" >&2; exit 1 ;; esac
-RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
-CURRENT_IMAGE="$(remote "'$DOCKER' inspect -f '{{.Image}}' log-forwarder 2>/dev/null" || true)"
+RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' $PROJECT 2>/dev/null" || true)"
+CURRENT_IMAGE="$(remote "'$DOCKER' inspect -f '{{.Image}}' $PROJECT 2>/dev/null" || true)"
 WANT_MODES="755 644 644 644 600"
 PERM_FILES=". ${FILES[*]} .env"
 KNOWN=" ${FILES[*]} .env state .redeploy-pending .deploy-pending "
@@ -243,7 +335,7 @@ check_state() {
 }
 setting() { remote "getcfg Global '$1' -f /etc/config/syslog_server.conf" || return 1; }
 if [ "$ACTION" = check ]; then
-    report "$RUNNING" true "log-forwarder 容器執行中"
+    report "$RUNNING" true "$PROJECT 容器執行中"
     report "$NEED_IMAGE" 0 "映像檔 $IMAGE 的 Image ID"
     report "$CURRENT_IMAGE" "$IMAGE_ID" "容器的 Image ID"
     report "$OWNER_OUT" __end__ "檔案類型與擁有者"
@@ -260,6 +352,21 @@ if [ "$ACTION" = check ]; then
     exit "$FAILED"
 fi
 check_state || exit 1
+if [ -n "$INSTANCE" ]; then
+    own=0
+    if [ "$RUNNING" = true ] && [ "$LABEL" = "$REMOTE_DIR/compose.yaml" ] && [ "$PENDING" = no ]; then
+        started="$(remote "'$DOCKER' inspect -f '{{.State.StartedAt}}' $PROJECT")" || started=""
+        changed="$(remote "cd '$REMOTE_DIR' && [ ! -L fluent-bit.yaml ] && grep -Fxq '      listen: 127.0.0.1' fluent-bit.yaml && grep -Fxq '      port: $PORT' fluent-bit.yaml && date -u -r fluent-bit.yaml +%Y-%m-%dT%H:%M:%S")" || changed=""
+        if [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8} ]] && [ -n "$changed" ] && [[ ! "$changed" > "${started:0:19}" ]]; then own=1; fi
+    fi
+    remote "netstat -lnu" | awk -v port="$PORT" -v own="$own" '
+        /^udp/ && $4 ~ (":" port "$") {
+            if (own && $4=="127.0.0.1:" port) own=0
+            else used=1
+        }
+        END {exit used+0}
+    ' || { echo "無法確認 UDP $PORT 可用，請檢查是否被占用" >&2; exit 1; }
+fi
 remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; for f in ${UPLOADS[*]}; do [ -L \"\$f\" ] || [ ! -d \"\$f\" ] || exit 1; done" ||
     { echo "部署檔案位置是資料夾或無法確認檔案類型" >&2; exit 1; }
 UNKNOWN=()
@@ -289,13 +396,13 @@ else
     echo "要上傳的檔案:${CHANGED[*]}"
 fi
 if [ "${#CHANGED[@]}" -gt 0 ]; then
-    echo "容器：重新建立 log-forwarder"
+    echo "容器：重新建立 $PROJECT"
 elif [ "$PENDING" = yes ]; then
-    echo "容器：重新建立 log-forwarder(上次部署沒有完成)"
+    echo "容器：重新建立 $PROJECT(上次部署沒有完成)"
 elif [ "$RUNNING" = true ] && [ "$CURRENT_IMAGE" = "$IMAGE_ID" ]; then
-    echo "容器:log-forwarder 已在執行，不變動"
+    echo "容器:$PROJECT 已在執行，不變動"
 else
-    echo "容器：啟動 log-forwarder"
+    echo "容器：啟動 $PROJECT"
 fi
 
 [ "$PERM_FIX" -eq 0 ] || echo "權限：要修正(目錄 755、設定檔 644、.env 600,拿掉額外的 ACL)"
@@ -339,7 +446,14 @@ prep_dir || { echo "無法建立或收緊 $REMOTE_DIR(目錄要是 SSH 帳號擁
 COMPOSE="LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml"
 ROLLBACK=0
 restore_files() {
-    remote "[ ! -L '$REMOTE_DIR' ] && cd '$REMOTE_DIR' && [ -O . ] && for f in ${UPLOADS[*]}; do [ ! -d \"\$f\" ] && mv \"$STAGING/old/\$f\" \"\$f\" || exit 1; done"
+    remote "[ ! -L '$REMOTE_DIR' ] && cd '$REMOTE_DIR' && [ -O . ] &&
+        cp -a '$STAGING/old' '$STAGING/restore' && for f in ${UPLOADS[*]}; do
+            if [ -e \"$STAGING/restore/\$f.missing\" ]; then
+                rm -f \"\$f\" || exit 1
+            else
+                [ ! -d \"\$f\" ] && mv \"$STAGING/restore/\$f\" \"\$f\" || exit 1
+            fi
+        done"
 }
 if [ "${#CHANGED[@]}" -gt 0 ] || [ "$RUNNING" = true ]; then
     tmp="$(remote "cd '$REMOTE_DIR' && umask 077 && mktemp -d .deploy.XXXXXXXX")" || exit 1
@@ -352,12 +466,18 @@ if [ "${#CHANGED[@]}" -gt 0 ] || [ "$RUNNING" = true ]; then
         esac
     done
     remote "cd '$STAGING' && $COMPOSE config -q && chmod 644 fluent-bit.yaml docker-meta.lua &&
-        '$DOCKER' run --rm --pull never --network none --cap-drop ALL --env-file .env -e SYSLOG_PORT=514 -e BUFFER_LIMIT=500M -e 'INCLUDE_PROJECTS=dns zabbix' \
+        '$DOCKER' run --rm --pull never --network none --cap-drop ALL --env-file .env -e SYSLOG_PORT=514 -e BUFFER_LIMIT=$BUFFER_LIMIT -e 'INCLUDE_PROJECTS=$INCLUDE_PROJECTS' \
         -v '$STAGING/fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro' -v '$STAGING/docker-meta.lua:/fluent-bit/conf/docker-meta.lua:ro' \
         '$IMAGE' /fluent-bit/bin/fluent-bit --dry-run -c /fluent-bit/conf/fluent-bit.yaml && chmod 600 fluent-bit.yaml docker-meta.lua" >/dev/null 2>&1 ||
         { echo "Compose 或 Fluent Bit 設定驗證失敗，未替換正式檔案" >&2; exit 1; }
-    if [ "$RUNNING" = true ] && [ "$PERM_FIX" = 0 ] && [ "$OWNER_OUT" = __end__ ]; then
-        remote "cd '$REMOTE_DIR' && mkdir '$STAGING/old' && cp -p ${UPLOADS[*]} '$STAGING/old/'" || exit 1
+    if [ "$RUNNING" = true ]; then
+        remote "cd '$REMOTE_DIR' && mkdir '$STAGING/old' && for f in ${UPLOADS[*]}; do
+            if [ -e \"\$f\" ] || [ -L \"\$f\" ]; then
+                cp -a \"\$f\" '$STAGING/old/' || exit 1
+            else
+                : > \"$STAGING/old/\$f.missing\" || exit 1
+            fi
+        done" || exit 1
         ROLLBACK=1
     fi
 fi
@@ -378,8 +498,8 @@ done
 check_state || exit 1
 [ "$PERM_FIX" -eq 0 ] || echo "權限已修正"
 
-state() { remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true; }
-restarts() { remote "'$DOCKER' inspect -f '{{.RestartCount}}' log-forwarder 2>/dev/null" || true; }
+state() { remote "'$DOCKER' inspect -f '{{.State.Running}}' $PROJECT 2>/dev/null" || true; }
+restarts() { remote "'$DOCKER' inspect -f '{{.RestartCount}}' $PROJECT 2>/dev/null" || true; }
 stable() {
     local i before
     for ((i=0; i<15; i++)); do
@@ -400,24 +520,27 @@ restore() {
     restore_files || return 1
     ROLLBACK=0
     remote "cd '$REMOTE_DIR' && $COMPOSE up -d --force-recreate" &&
-        stable && [ "$(remote "'$DOCKER' inspect -f '{{.Image}}' log-forwarder")" = "$CURRENT_IMAGE" ] &&
+        stable && [ "$(remote "'$DOCKER' inspect -f '{{.Image}}' $PROJECT")" = "$CURRENT_IMAGE" ] &&
         remote "cd '$REMOTE_DIR' && rm -f .redeploy-pending .deploy-pending"
 }
 fail() {
+    trap '' INT TERM
     echo "$1" >&2
-    remote "'$DOCKER' logs --tail 20 log-forwarder 2>&1 | awk '{print substr(\$0,1,300)}'" >&2 || true
-    owner || exit 1
+    remote "'$DOCKER' logs --tail 20 $PROJECT 2>&1 | awk '{print substr(\$0,1,300)}'" >&2 || true
     if [ "$ROLLBACK" = 1 ]; then
-        if restore; then
+        if owner && restore; then
             echo "已還原原本的設定並重新啟動" >&2
         elif [ "$ROLLBACK" = 0 ]; then
-            echo "已放回 $REMOTE_DIR 的原檔，但無法確認原版已重新啟動" >&2
+            echo "已放回 $REMOTE_DIR 的原檔，但無法確認原版已重新啟動，請檢查 $STAGING/old" >&2
+            STAGING=""
         else
             echo "還原失敗，請檢查 $REMOTE_DIR 及 $STAGING/old" >&2
             STAGING=""
         fi
+    elif ! owner; then
+        exit 1
     elif [ "$RUNNING" != true ] && [ -n "$LABEL" ]; then
-        remote "'$DOCKER' stop log-forwarder" || echo "無法停止 log-forwarder" >&2
+        remote "'$DOCKER' stop $PROJECT" || echo "無法停止 $PROJECT" >&2
     else
         echo "沒有可安全還原的舊設定，請檢查後重跑" >&2
     fi
@@ -426,7 +549,7 @@ fail() {
 verify_syslog() {
     local token
     token="$(remote 'openssl rand -hex 16')" && [[ "$token" =~ ^[0-9a-f]{32}$ ]] || return 1
-    remote "bash -c 'printf \"<30>%s %s log-forwarder-check: %s\\n\" \"\$(LC_ALL=C date \"+%b %e %H:%M:%S\")\" \"\$(hostname)\" \"$token\" > /dev/tcp/$SYSLOG_HOST/514'" || return 1
+    remote "bash -c 'printf \"<30>%s %s $PROJECT-check: %s\\n\" \"\$(LC_ALL=C date \"+%b %e %H:%M:%S\")\" \"\$(hostname)\" \"$token\" > /dev/tcp/$SYSLOG_HOST/514'" || return 1
     upload "bash -s -- '$SYSLOG_LOG' '$token'" <<'VERIFY'
 log="$1"
 token="$2"
@@ -451,11 +574,12 @@ VERIFY
 force=""
 if [ "$PENDING" = yes ]; then force="--force-recreate"; fi
 owner || exit 1
-RESTORE_FILES=0
 remote "umask 077 && rm -f '$REMOTE_DIR/.redeploy-pending' && set -C && : > '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }
-remote "cd '$REMOTE_DIR' && $COMPOSE up -d $force" || fail "log-forwarder 啟動失敗"
-stable || fail "log-forwarder 未穩定執行，請檢查設定"
-[ "$(remote "'$DOCKER' inspect -f '{{.Image}}' log-forwarder")" = "$IMAGE_ID" ] || fail "容器 Image ID 不符"
+trap 'RESTORE_FILES=0; fail "$PROJECT 更新中斷"' INT TERM
+RESTORE_FILES=0
+remote "cd '$REMOTE_DIR' && $COMPOSE up -d $force" || fail "$PROJECT 啟動失敗"
+stable || fail "$PROJECT 未穩定執行，請檢查設定"
+[ "$(remote "'$DOCKER' inspect -f '{{.Image}}' $PROJECT")" = "$IMAGE_ID" ] || fail "容器 Image ID 不符"
 if ! verify_syslog; then
     message="無法確認 Syslog 收件，請檢查 TCP 514、紀錄檔路徑與讀取權限"
     [ "$RUNNING" = true ] || fail "$message"
@@ -463,4 +587,5 @@ if ! verify_syslog; then
     exit 1
 fi
 remote "cd '$REMOTE_DIR' && rm -f .redeploy-pending .deploy-pending" || exit 1
-echo "log-forwarder 已穩定執行，NAS 已收到 Info 測試紀錄。"
+trap 'exit 1' INT TERM
+echo "$PROJECT 已穩定執行，NAS 已收到 Info 測試紀錄。"
