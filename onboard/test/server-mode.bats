@@ -67,7 +67,13 @@ esac
 STUB
 )"
     stub apt-mark
-    stub systemctl 'case "$1" in get-default) cat "$T/target" ;; set-default) echo "$2" > "$T/target" ;; esac'
+    : > "$T/failed"
+    stub systemctl 'case "$1" in
+        get-default) cat "$T/target" ;;
+        set-default) echo "$2" > "$T/target" ;;
+        list-units) cat "$T/failed" ;;
+        reset-failed) exit "${RESET_STATUS:-0}" ;;
+    esac'
     setup_done
 }
 teardown() { setup_ok || return 0; rm -f "$KEEP_FILE"; common_teardown; }
@@ -115,6 +121,31 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     calls | grep -q 'systemctl set-default multi-user.target'
     [ "$(calls | grep '^snap remove ')" = 'snap remove firefox' ]
     ! calls | grep -q '^apt-mark ' || false
+}
+
+@test "server-mode:here 正式 purge 後只重設 not-found 的失敗單元" {
+    printf 'apport.service not-found failed failed\nother.service loaded failed failed\n' > "$T/failed"
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(calls | sed -n '/^apt-get .* purge -y /s/.*/purge/p; /^systemctl list-units/p; /^systemctl reset-failed/p')" = 'purge
+systemctl list-units --all --state=failed --plain --no-legend
+systemctl reset-failed apport.service' ]
+}
+
+@test "server-mode:here 沒有 not-found 單元時不呼叫 reset-failed" {
+    echo 'other.service loaded failed failed' > "$T/failed"
+    run s here
+    [ "$status" -eq 0 ]
+    ! calls | grep -q '^systemctl reset-failed' || false
+}
+
+@test "server-mode:here 在 reset-failed 失敗時仍設成 multi-user.target" {
+    echo 'apport.service not-found failed failed' > "$T/failed"
+    export RESET_STATUS=1
+    run s here
+    [ "$status" -eq 0 ]
+    calls | grep -Fxq 'systemctl reset-failed apport.service'
+    [ "$(cat "$T/target")" = multi-user.target ]
 }
 
 setup_netplan() {
@@ -179,7 +210,7 @@ apt-get -o DPkg::Lock::Timeout=120$options purge -y --autoremove $packages" ]
     run s here
     [ "$status" -eq 0 ]
     [ "$(cat "$T/target")" = multi-user.target ]
-    ! calls | grep -Eq '^apt-get |^snap remove ' || false
+    ! calls | grep -Eq '^apt-get |^snap remove |^systemctl (list-units|reset-failed)' || false
 }
 
 no_changes() {
