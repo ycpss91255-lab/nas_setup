@@ -17,6 +17,8 @@ batch_begin() {
     declare -gA BATCH_INDEX=()
     BATCH_CODE=(); BATCH_REASON=(); BATCH_DONE=(); BATCH_SIGNAL=""
     : "${MH_NAME:=$(basename "$SELF" .sh)}"
+    printf '#!/bin/sh\nf="${PW_FILE:-$DEPLOY_PW_FILE}"\n: > "$f.asked"\nexec cat "$f"\n' > "$WORK/askpass"
+    chmod 700 "$WORK/askpass"
     for i in "${!T_HOST[@]}"; do
         key="${T_SHOW[i]##*@}:$(ssh_resolve "${T_HOST[i]}" port || true)"
         key="${key,,}"
@@ -44,15 +46,16 @@ batch_check_one() {
     trap batch_drop EXIT
     precheck "$i" 2> "$WORK/check.$i" || rc=$?
     cat "$WORK/check.$i" >&2
-    if [ "$rc" -eq 1 ] && [ "$REASON" = "SSH 密碼登入失敗" ]; then
-        if grep -Eq 'Permission denied \([^)]*(password|keyboard-interactive)' "$WORK/check.$i"; then return 77; fi
-        return 69
-    fi
     printf '%s\0' "$rc" "$REASON" > "$MH_OUT"
     for v in "${BATCH_VARS[@]}"; do
         v="${v}[$i]"
         printf '%s\0' "${!v:-}" >> "$MH_OUT"
     done
+    [ "$rc" -eq 1 ] || return 0
+    case "$REASON" in
+        "SSH 密碼登入失敗") [ -e "$WORK/pw.$i.asked" ] && return 77 || return 69 ;;
+        *"無法使用 sudo("*) return 77 ;;
+    esac
 }
 
 batch_check() {
@@ -72,7 +75,7 @@ batch_check() {
             g="${group[i]}"; key="$g:${T_SHOW[i]%@*}"
             if [ -n "${failed[$g]:-}" ]; then
                 BATCH_CODE[i]=1
-                BATCH_REASON[i]="和 ${failed[$g]} 用同一組密碼,那台登入失敗,這台沒有試"
+                BATCH_REASON[i]="和 ${failed[$g]} 用同一組密碼,那台沒有通過,這台沒有試"
             elif [ -n "${proven[$key]:-}" ]; then
                 names+=("${T_HOST[i]}")
             elif [ -z "${tried[$g]:-}" ]; then
@@ -83,16 +86,24 @@ batch_check() {
         done
         [ ${#names[@]} -gt 0 ] || break
         rc=0; mh_run --jobs "$JOBS" -- batch_check_one "${names[@]}" || rc=$?
-        if [ "$rc" -gt 1 ]; then echo "檢查沒有做完,沒有修改任何東西" >&2; return "$rc"; fi
+        if [ "$rc" -gt 1 ]; then
+            echo "檢查沒有做完,沒有修改任何東西" >&2
+            batch_report
+            return "$rc"
+        fi
         for h in "${names[@]}"; do
             i="${BATCH_INDEX[$h]}"; g="${group[i]}"
             BATCH_CODE[i]=1
             case "${MH_STATE[$h]}" in
                 skipped) waiting+=("$i") ;;
-                auth) failed[$g]="${T_SHOW[i]}"; BATCH_REASON[i]="SSH 密碼登入失敗(密碼錯誤)" ;;
+                auth)
+                    failed[$g]="${T_SHOW[i]}"
+                    mapfile -d '' -t data < "$(mh_out "$h")"
+                    BATCH_REASON[i]="${data[1]:-SSH 密碼登入失敗}"
+                    [[ "${BATCH_REASON[i]}" == *密碼錯誤* ]] || BATCH_REASON[i]+="(密碼錯誤)" ;;
                 unreachable) BATCH_REASON[i]="SSH 密碼登入失敗" ;;
                 ok)
-                    proven["$g:${T_SHOW[i]%@*}"]=1
+                    [ ! -e "$WORK/pw.$i.asked" ] || proven["$g:${T_SHOW[i]%@*}"]=1
                     mapfile -d '' -t data < "$(mh_out "$h")"
                     BATCH_CODE[i]="${data[0]}"; BATCH_REASON[i]="${data[1]}"
                     for j in "${!BATCH_VARS[@]}"; do printf -v "${BATCH_VARS[j]}[$i]" '%s' "${data[j+2]}"; done
@@ -101,6 +112,10 @@ batch_check() {
                 *) BATCH_REASON[i]="檢查失敗,看 $MH_LOG_DIR/$h.log" ;;
             esac
         done
+        if [ ${#waiting[@]} -ge ${#pending[@]} ]; then
+            echo "無法開始檢查,沒有修改任何東西" >&2
+            return 1
+        fi
         pending=("${waiting[@]}")
     done
 }

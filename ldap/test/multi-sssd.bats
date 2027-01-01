@@ -27,8 +27,10 @@ precheck() {
     local h="${T_HOST[$1]}"
     REASON=""
     echo "$h" >> "$T/checked"
+    [[ "$h" == down* ]] || : > "$WORK/pw.$1.asked"
     case "$h" in
-        bad*) echo "x@$h: Permission denied (publickey,password)." >&2; REASON="SSH 密碼登入失敗"; return 1 ;;
+        bad*) echo "拒絕登入" >&2; REASON="SSH 密碼登入失敗"; return 1 ;;
+        nosudo*) REASON="admin 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1 ;;
         down*) echo "ssh: connect to host $h: No route to host" >&2; REASON="SSH 密碼登入失敗"; return 1 ;;
         skip*) REASON="不符合條件"; return 1 ;;
         none*) REASON="不用處理"; return 2 ;;
@@ -152,6 +154,38 @@ tmp_left() { find /tmp -maxdepth 1 \( -name 'sssd-deploy.*' -o -name 'sssd-remov
     [ ! -e "$T/ran" ]
 }
 
+@test "sudo 密碼錯誤也不拿同一組密碼試其他台" {
+    for s in $ALL; do
+        fresh
+        run go "$s" --host nosudo1-p,ok1-p,ok2-q
+        echo "$s: $output"
+        [ "$status" -eq 1 ]
+        [ "$(sort "$T/checked" | tr '\n' ' ')" = "nosudo1-p ok2-q " ]
+        [[ "$output" == *"無法使用 sudo(密碼錯誤或沒有 sudo 權限)"* ]]
+    done
+}
+
+@test "紀錄資料夾不能用時停止，不會一直重試" {
+    : > "$T/log"
+    for s in $ALL; do
+        run timeout 20 bash -c "$(declare -f go); MH_LOG_DIR=$T/log go $s --host ok1-1,ok2-2"
+        echo "$s: $output"
+        [ "$status" -ne 0 ]
+        [ "$status" -ne 124 ]
+        [ ! -e "$T/ran" ]
+    done
+}
+
+@test "全部不用處理時也列出總數" {
+    for s in remove fix cleanup; do
+        fresh
+        run go "$s" --host none1-1,none2-2
+        echo "$s: $output"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"總共 2 台,完成或不用處理 2 台,例外 0 台"* ]]
+    done
+}
+
 @test "不用處理的主機不算例外" {
     for s in remove fix cleanup; do
         fresh
@@ -183,6 +217,7 @@ tmp_left() { find /tmp -maxdepth 1 \( -name 'sssd-deploy.*' -o -name 'sssd-remov
         echo "$s: $output"
         [ "$status" -eq 143 ]
         [ ! -e "$T/ran" ]
+        [[ "$output" == *"--host a-1,b-2"* ]]
         grep -q "a-1 rm -rf '/tmp/left'" "$T/rssh"
         ! tmp_left || false
     done

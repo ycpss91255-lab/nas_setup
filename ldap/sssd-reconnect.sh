@@ -216,32 +216,32 @@ label() {
     esac
 }
 
-asked_failed() { grep -Eqi 'incorrect password|incorrect authentication|authentication fail|try again' "$1"; }
-
 check_password() {
-    local rc=0 err="$WORK/$1.err"
+    local rc=0 asked=0 err="$WORK/$1.err"
     printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "${LOGIN:+$LOGIN@}$1" "sudo -S -k -p SR-ASKED true" 2> "$err" || rc=$?
-    ! grep -q SR-ASKED "$err" || touch "$WORK/asked"
+    ! grep -q SR-ASKED "$err" || { asked=1; touch "$WORK/asked"; }
     sed -i 's/SR-ASKED//g' "$err"
     cat "$err" >&2
     echo "$rc" > "$WORK/$1.rc"
     [ "$rc" -ne 0 ] || return 0
     [ "$rc" -ne 255 ] || return 69
-    ! asked_failed "$err" || return 77
+    [ "$asked" -eq 0 ] || return 77
     return 1
 }
 
 reconnect_one() {
-    local rc=0 raw err="$WORK/$1.err"
-    printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "${LOGIN:+$LOGIN@}$1" "$remote_cmd" > "$MH_OUT" 2> "$err" || rc=$?
+    local rc=0 asked=0 raw err="$WORK/$1.err"
+    printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "${LOGIN:+$LOGIN@}$1" "${remote_cmd/-p \'\'/-p SR-ASKED}" > "$MH_OUT" 2> "$err" || rc=$?
     echo "$rc" > "$WORK/$1.rc"
+    ! grep -q SR-ASKED "$err" || asked=1
+    sed -i 's/SR-ASKED//g' "$err"
     raw="$(< "$MH_OUT")"
     printf '%s\n' "$raw"
     cat "$err" >&2
     if [[ "$raw" != *SR:begin=* ]]; then
         [ "$rc" -ne 255 ] || return 69
-        ! asked_failed "$err" || return 77
-        return 0
+        [ "$asked" -eq 0 ] || return 77
+        return 1
     fi
     [[ "$rc" -ne 255 && "$raw" == *SR:end=1* ]] || return 1
     [[ "$raw" != *SR:action=restart* ]] || return 1

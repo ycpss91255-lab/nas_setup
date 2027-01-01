@@ -72,10 +72,10 @@ case "$1" in
     restart)
         if [ -e "$S/meet" ]; then
             touch "$S/meet.$HOST"
-            for ((i=0; i<200; i++)); do if [ "$HOST" = h1 ] || [ "$(ls "$S" | grep -c '^meet\.')" -ge 3 ]; then break; fi; read -r -t .05 < <(tail -f /dev/null) || :; done
+            for ((i=0; i<200; i++)); do if [ "$HOST" = h1 ] || [ "$(ls "$S" | grep -c '^meet\.')" -ge 3 ]; then break; fi; /usr/bin/sleep .05; done
             [ "$i" -lt 200 ] || exit 1
         fi
-        if [ -e "$S/$HOST.term" ]; then kill -TERM "$(cat "$T/main")"; read -r -t 20 < <(tail -f /dev/null) || :; fi
+        if [ -e "$S/$HOST.term" ]; then kill -TERM "$(cat "$T/main")"; /usr/bin/sleep 20; fi
         [ -e "$S/$HOST.restart_rc" ] && exit "$(cat "$S/$HOST.restart_rc")"
         [ -e "$S/$HOST.delay_after" ] && cp "$S/$HOST.delay_after" "$S/$HOST.delay"
         rm -f "$S/$HOST.stale"
@@ -458,7 +458,7 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     [ "$(grep -o '^| h[1-5]' <<< "$output" | tr -d '| \n')" = h1h2h3h4h5 ]
     [[ "$output" == *"總共 5 台,OK 5 台,例外 0 台"* ]]
-    [ "$(grep -c 'sudo -S -k -p SR-ASKED' "$T/log/argv")" -eq 1 ]
+    [ "$(grep -c '^sudo -S -k -p SR-ASKED true' "$T/log/argv")" -eq 1 ]
     ! grep -rqF -- "$PW" "$T/mh" || false
 }
 
@@ -490,6 +490,17 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [[ "$(row h3)" == *"未執行"* ]]
     nocall 'systemctl restart'
     [ "$(grep -c '^ssh h3' "$T/log/argv")" -eq 0 ]
+}
+
+@test "sssd-reconnect:密碼被拒的訊息是其他語系時也停止" {
+    host h1 Online; host h2 Online
+    printf '%s' other > "$T/pw"
+    sed -i 's/sudo: 1 incorrect password attempt/密碼不對/' "$T/bin/sudo"
+    run reconnect h1 h2
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$(row h1)" == *"密碼錯誤"* ]]
+    [[ "$(row h2)" == *"未執行"* ]]
 }
 
 @test "sssd-reconnect:--dry-run 多台時，一台中途失敗其他台照查" {

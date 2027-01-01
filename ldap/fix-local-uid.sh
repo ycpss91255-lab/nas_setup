@@ -750,8 +750,8 @@ remote_main() {
     for i in "${fine[@]}"; do echo "  不用改  $i(沒有撞號的本機帳號)"; done
     for i in "${bad[@]}";  do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
-        [ ${#bad[@]} -eq 0 ] && { log "都不需要改號"; exit 0; }
         [ ${#T_HOST[@]} -eq 1 ] || batch_report
+        [ ${#bad[@]} -eq 0 ] && { log "都不需要改號"; exit 0; }
         die "沒有可以修改的機器,沒有修改任何東西"
     fi
 

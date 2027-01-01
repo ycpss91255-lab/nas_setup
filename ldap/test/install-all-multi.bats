@@ -11,10 +11,11 @@ setup() {
 #!/bin/bash
 h="${*: -2:1}"
 echo "$h" >> "$T/logins"
-cat "$PW_FILE" > "$T/seen-pw"
 case "$h" in
     down*) echo "No route to host" >&2; exit 255 ;;
-    *) [ "$MODE" != badpw ] || { echo "x@$h: Permission denied (password)." >&2; exit 255; } ;;
+    *) [ "$h" != keyonly ] || exit 0
+       "$SSH_ASKPASS" > "$T/seen-pw"
+       [ "$MODE" != badpw ] || { echo 拒絕登入 >&2; exit 255; } ;;
 esac
 SH
     chmod +x "$T/bin/ssh"
@@ -31,7 +32,8 @@ rc=0
 for h in "${list[@]}"; do
     a="${h##*@}"
     [ -r "$INSTALL_ALL_SECRETS/host-$a" ] || rc=9
-    if [[ " $FAIL " == *" $n:$a "* ]]; then echo "步驟 $n 壞在 $a"; rc=1
+    if [[ " $FAIL " == *" auth$n:$a "* ]]; then echo "alice@$a: Permission denied (publickey,password)." >&2; rc=1
+    elif [[ " $FAIL " == *" $n:$a "* ]]; then echo "步驟 $n 壞在 $a"; rc=1
     elif [ -n "${INSTALL_ALL_RESULTS:-}" ]; then echo "$a" >> "$INSTALL_ALL_RESULTS"; fi
 done
 if [ "$MODE" = overlap ] && [ "$n" -ge 3 ]; then
@@ -95,6 +97,23 @@ later() {
     [ "$(tr '\n' ' ' < "$T/logins")" = "down1 n1 " ]
     [ ! -e "$T/steps" ]
     [[ "$output" == *"密碼錯誤"*"--from 3 --host op@down1,op@n1,op@n2"* ]]
+}
+
+@test "第 3 步以後有一台密碼錯誤就不再試還沒做的" {
+    FAIL="auth3:n2" run later --from 3 --jobs 1 --host op@n1,op@n2,op@n3
+    echo "$output"
+    [ "$status" -eq 1 ]
+    ! grep -q '^3 alice@n3' "$T/steps" || false
+    grep -q '^6 alice@n1' "$T/steps"
+    [[ "$output" == *"失敗(密碼錯誤)  n2"*"未執行  n3"*"--from 3 --host op@n2,op@n3"* ]]
+}
+
+@test "沒有真的問密碼就登入成功，不算確認過密碼" {
+    MODE=badpw run later --from 3 --host op@keyonly,op@n1,op@n2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(tr '\n' ' ' < "$T/logins")" = "keyonly n1 " ]
+    [ ! -e "$T/steps" ]
 }
 
 @test "從第 3 步開始時一台確認過就繼續" {

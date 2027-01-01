@@ -365,8 +365,8 @@ remote_main() {
     for i in "${fine[@]}"; do echo "  不用移除  $i"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
-        [ ${#bad[@]} -gt 0 ] || { log "都不需要移除"; return 0; }
         [ ${#T_HOST[@]} -eq 1 ] || batch_report
+        [ ${#bad[@]} -gt 0 ] || { log "都不需要移除"; return 0; }
         die "沒有可以移除的機器,沒有修改任何東西"
     fi
 
