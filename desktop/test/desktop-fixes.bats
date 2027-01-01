@@ -43,6 +43,8 @@ teardown() {
     rm -rf "$S" "/$(dirname "$DROPIN")" "$MASK" /etc/systemd/user/xdg-document-portal.service /usr/lib/systemd/user/spice-vdagent.service /etc/X11/default-display-manager /var/lib/nas-desktop-fixes
     rm -rf "/$NOTIFIER".{service,timer}{,.d}
     rm -f /etc/apparmor.d/{,local/}fusermount3
+    rm -f /usr/share/dbus-1/system.d/org.freedesktop.MalcontentTest.conf
+    rm -f /etc/sysusers.d/malcontent-{timerd,timer-extension-agent,webd}.conf
 }
 
 fake() { { echo '#!/bin/bash'; cat; } > "$S/bin/$1"; chmod +x "$S/bin/$1"; }
@@ -108,6 +110,31 @@ masked() { [ "$(readlink "$MASK")" = /dev/null ]; }
     [ -f "$S/dropin-ready" ]
 }
 
+@test "安裝:只套用 notifier 時寫完兩個 drop-in 才重新載入一次" {
+    desktop_machine
+    rm /usr/lib/systemd/user/spice-vdagent.service
+    touch "/$NOTIFIER".{service,timer}
+    run bash /repo/desktop/install-desktop-fixes.sh here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -f "$S/dropin-ready" ]
+    [ "$(grep -Fxc 'reload user@*.service' "$S/systemctl.log")" -eq 1 ]
+    [[ "$output" == *"重新載入執行中的 user manager"*"套用 1 項"* ]]
+}
+
+@test "安裝:systemd-sysusers 失敗時已重新載入 user manager 一次" {
+    desktop_machine
+    touch "/$NOTIFIER".{service,timer}
+    mkdir -p /usr/share/dbus-1/system.d
+    touch /usr/share/dbus-1/system.d/org.freedesktop.MalcontentTest.conf
+    fake systemd-sysusers <<< 'exit 42'
+    run bash /repo/desktop/install-desktop-fixes.sh here
+    echo "$output"
+    [ "$status" -eq 42 ]
+    [ -f "$S/dropin-ready" ]
+    [ "$(grep -Fxc 'reload user@*.service' "$S/systemctl.log")" -eq 1 ]
+}
+
 @test "安裝:只套用 spice 時重新載入 user manager" {
     desktop_machine
     bash /repo/desktop/install-desktop-fixes.sh here
@@ -145,5 +172,5 @@ masked() { [ "$(readlink "$MASK")" = /dev/null ]; }
     run bash /repo/desktop/install-desktop-fixes.sh here
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"警告:重新載入 user manager 失敗"* ]]
+    [[ "$output" == *"警告:重新載入 user manager 失敗，請手動執行 sudo systemctl reload 'user@*.service'"* ]]
 }
