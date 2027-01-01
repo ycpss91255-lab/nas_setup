@@ -219,3 +219,9 @@ restore_corefile() { sh /repo/dns/set-upstream.sh restore --corefile "$C" "$@"; 
     cmp "$C" "$T/before"
     [ "$(ls "$C".bak-* | wc -l)" -eq 5 ]
 }
+
+@test "set-upstream:awk 沒有空函式,NAS 的 BusyBox 1.24 不支援" {
+    run grep -nE 'function +[a-z_]+\([^)]*\) *\{ *\}' /repo/dns/set-upstream.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+}
