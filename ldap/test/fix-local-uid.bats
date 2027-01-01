@@ -1086,11 +1086,11 @@ check_bind_unchanged() {
     [ "$(stat -c %g "$home/work/a")" = 100 ]
 }
 
-@test "restore 多台還原時先查完所有容器掛載，任一台受影響且未同意就全部不改" {
+restore_three_hosts() {
     owned /srv/work/a
     run_here
     [ "$status" -eq 0 ]
-    fake_docker /srv/work
+    fake_docker "$1"
     mkdir "$S"/{0,1,2}
     touch "$S"/{0,2}/sources
     cp "$S/sources" "$S/1/"
@@ -1101,19 +1101,38 @@ check_bind_unchanged() {
         r_open() { :; }
         r_scp() { cp "$3" "$2/"; }
         r_ssh() {
+            local fail=""
+            [ "$1" != 1 ] || fail="${FAIL_ONE:-}"
             case "$2" in
                 *"fix-local-uid.sh restore"|*"fix-local-uid.sh restore --allow-bind-mounts")
                     echo "$1" >> "$S/modified" ;;
-                *) S="$S/$1" bash -c "$2" ;;
+                *) DOCKER_FAIL="$fail" S="$S/$1" bash -c "$2" ;;
             esac
         }
-        main restore --host 0,1,2 --yes </dev/null'
-    [ ! -e "$S/modified" ]
+        main restore --host 0,1,2 --yes '"${2:-}"' </dev/null'
     [ "$status" -ne 0 ]
+}
+
+@test "restore 多台還原時先查完所有容器掛載，任一台受影響且未同意就全部不改" {
+    restore_three_hosts /srv/work
+    [ ! -e "$S/modified" ]
     [[ "$output" == */srv/work*--allow-bind-mounts* ]]
     for i in 0 1 2; do
         grep -qx inspect "$S/$i/docker-calls"
     done
+}
+
+@test "restore 多台還原時任一台查不到容器掛載就全部不改" {
+    export FAIL_ONE=ps
+    restore_three_hosts /srv/empty
+    [ ! -e "$S/modified" ]
+    [[ "$output" == *"1:無法檢查還原的容器掛載"* && "$output" == *"沒有修改任何東西"* ]]
+}
+
+@test "restore 加 --allow-bind-mounts 時跳過查不到容器掛載的機器並還原其餘機器" {
+    export FAIL_ONE=ps
+    restore_three_hosts /srv/empty --allow-bind-mounts
+    [ "$(cat "$S/modified")" = $'0\n2' ]
 }
 
 restore_with_failed_bind_check() {
