@@ -140,12 +140,12 @@ invoke() {
 
 @test "第一次連線前問完資料，計畫後只確認一次" {
     stub ssh 'echo 第一次連線 >&2; exit 255'
-    run bash "$S" <<< $'box\n\n\n\ntest\n'
-    [[ $output == *主機*版本*LDAP*備份*密碼*第一次連線* ]]
+    run bash "$S" <<< $'box\nadmin\n\n\n\ntest\n'
+    [[ $output == *主機*管理帳號*版本*LDAP*備份*密碼*第一次連線* ]]
 }
 
 @test "確認前不備份" {
-    run bash "$S" <<< $'box\n\n\n\ntest\nno\n'
+    run bash "$S" <<< $'box\nadmin\n\n\n\ntest\nno\n'
     [[ $output == *計畫*要開始嗎* ]]
     if calls | grep 'auto.sh prepare'; then false; fi
 }
@@ -268,4 +268,30 @@ invoke() {
         [ "$status" -eq 0 ]
         [[ $output == *"最多還會重開 ${pair#*:} 次"* ]]
     done
+}
+
+@test "管理帳號必須指定，不使用 SSH 設定的預設帳號" {
+    for value in '' 'a b' '-x' 'a@b'; do
+        run bash "$S" --host box --user "$value" --yes < /dev/null
+        [ "$status" -eq 1 ]
+        [[ $output == *管理帳號* ]]
+    done
+    run bash "$S" <<< $'box\n\n'
+    [ "$status" -eq 1 ]
+    [[ $output == *管理帳號* ]]
+    run bash "$S" abort --host box <<< ''
+    [ "$status" -eq 1 ]
+    [[ $output == *管理帳號* ]]
+    run bash "$S" --host admin@box --user other --yes < /dev/null
+    [ "$status" -eq 1 ]
+    [[ $output == *重複* ]]
+    if calls | grep '^ssh'; then false; fi
+}
+
+@test "指定的管理帳號用在連線與計畫" {
+    run bash "$S" --host box --user admin --yes --to 26.04 --ldap-user '' --backup-to '' <<< test
+    [ "$status" -eq 0 ]
+    calls | grep -- '-MNf admin@box'
+    [[ $output == *管理帳號*admin* ]]
+    grep -- '--user' /repo/onboard/README.md
 }
