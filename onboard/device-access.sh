@@ -61,9 +61,13 @@ here() {
     echo "GROUP=$GROUP" > "$WORK/config"
     [ ! -f "$CONFIG" ] || sed '/^GROUP=/d' "$CONFIG" >> "$WORK/config"
     install -m 0755 "$SRC" "$WORK/lab-device"
-    "$WORK/lab-device" validate --table "$WORK/table" --config "$WORK/config" || die "既有的對應表或設定不合格，沒有更換程式"
+    "$WORK/lab-device" validate --table "$WORK/table" --config "$WORK/config" || die "對應表或設定驗證失敗，沒有更換程式"
+    [ ! -f "$BIN" ] || cp "$BIN" "$WORK/old"
     install -o root -g root -m 0755 "$SRC" "$BIN"
-    "$BIN" install --table "$WORK/table" --config "$WORK/config" || die "安裝外接設備授權失敗"
+    "$BIN" install --table "$WORK/table" --config "$WORK/config" || {
+        [ ! -f "$WORK/old" ] || install -o root -g root -m 0755 "$WORK/old" "$BIN"
+        die "安裝外接設備授權失敗"
+    }
     log "完成:外接設備授權已安裝"
 }
 
