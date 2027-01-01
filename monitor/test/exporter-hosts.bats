@@ -96,3 +96,6 @@ gpu_lab() {
 @test "gpu 移除:中斷時等遠端子程序結束才清暫存" { waits_for_children $GPU_RM; }
 @test "node 安裝:密碼不會匯出到子程序" { no_exported_password $NODE; }
 @test "node 安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $NODE; }
+@test "gpu 安裝:驗證次數過多也當成密碼被拒" { too_many_failures $GPU; }
+@test "gpu 安裝:檢查時斷線不當成密碼錯誤" { dropped_during_check $GPU; }
+@test "gpu 安裝:中斷後無法確認遠端時保留暫存並提醒" { unknown_after_interrupt $GPU; }

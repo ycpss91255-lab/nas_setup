@@ -58,3 +58,6 @@ teardown() { lab_teardown; }
 @test "安裝:密碼被拒不影響密碼不同的主機" { rejected_keeps_others $ADD; }
 @test "安裝:密碼不會匯出到子程序" { no_exported_password $ADD; }
 @test "安裝:中斷時等遠端子程序結束才清暫存" { waits_for_children $ADD; }
+@test "安裝:驗證次數過多也當成密碼被拒" { too_many_failures $ADD; }
+@test "安裝:檢查時斷線不當成密碼錯誤" { dropped_during_check $ADD; }
+@test "安裝:中斷後無法確認遠端時保留暫存並提醒" { unknown_after_interrupt $ADD; }

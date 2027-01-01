@@ -50,6 +50,7 @@ if [ "$open" = 1 ]; then
         [ ! -e "$S/$HOST.nokey" ] || { echo 'Permission denied (publickey,password).' >&2; exit 255; }
     else
         echo "ssh $HOST" >> "$S/tries"
+        [ ! -e "$S/$HOST.toomany" ] || { echo 'Received disconnect: Too many authentication failures' >&2; exit 255; }
         [ "$("$SSH_ASKPASS")" = right ] || { echo 'Permission denied (publickey,password).' >&2; exit 255; }
     fi
     python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$ctl"
@@ -57,6 +58,7 @@ if [ "$open" = 1 ]; then
 fi
 if [ -z "$ctl" ]; then echo "$HOST 單台" >> "$S/runs"; exit 0; fi
 [ -S "$ctl" ] || exit 255
+export CTL="$ctl"
 export PATH="$S/remote:$PATH"
 setsid bash -c "$*" <&0 &
 pid=$!
@@ -85,6 +87,7 @@ if [ ! -e "$S/$HOST.nopw" ]; then
     [ "$pw" = 1 ] || exit 1
     IFS= read -r line || exit 1
     echo "sudo $HOST" >> "$S/tries"
+    [ ! -e "$S/$HOST.drop" ] || { rm -f "$CTL"; exit 255; }
     [ "$line" = right ] && [ ! -e "$S/$HOST.nosudo" ] || { echo 'Sorry, try again.' >&2; exit 1; }
 fi
 [ "$check" = 1 ] && exit 0
@@ -201,6 +204,32 @@ rejected_keeps_others() {
     lab_run "$@" --host b,a,c --jobs 1
     [ "$status" -ne 0 ]
     [ -e "$S/finished.a" ]; [ -e "$S/finished.c" ]; [ ! -e "$S/started.b" ]
+}
+
+too_many_failures() {
+    lab_passwords right
+    touch "$S"/{a,b,c}.nokey "$S/a.toomany"
+    lab_run "$@" --host a,b,c
+    [ "$status" -ne 0 ]
+    [ "$(grep -c '^ssh' "$S/tries")" -eq 1 ]
+}
+
+dropped_during_check() {
+    lab_passwords right
+    touch "$S/a.drop"
+    lab_run "$@" --host a,b,c
+    [ "$status" -ne 0 ]
+    [ ! -e "$S/started.a" ]; [ -e "$S/finished.b" ]; [ -e "$S/finished.c" ]
+}
+
+unknown_after_interrupt() {
+    printf '#!/bin/bash\nexit 3\n' > "$S/remote/pgrep"
+    chmod +x "$S/remote/pgrep"
+    touch "$S/hang"
+    interrupted_run "$@"
+    [ "$(grep -c '請登入確認' "$S/out")" -eq 2 ]
+    [ "$(compgen -G '/tmp/nas-*' | wc -l)" -eq 2 ]
+    pkill -f '^bash /tmp/nas-' || true
 }
 
 no_exported_password() {
