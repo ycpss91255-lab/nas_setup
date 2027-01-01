@@ -92,7 +92,7 @@ baseline() {
 }
 
 @test "check 接受兩個 exporter、無互動登入與豁免帳號" {
-    stub loginctl $'if [[ $1 == list-sessions ]]; then printf "1 1000 admin\\n2 65534 nobody\\n3 999 sys\\n4 1001 test\\n"; elif [[ $2 != 4 ]]; then echo TTY=tty1; fi'
+    stub loginctl $'if [[ $1 == list-sessions ]]; then printf "1 1000 admin\\n2 65534 nobody\\n3 999 sys\\n4 1001 test\\n5 60578 gdm-greeter\\n"; elif [[ $2 != 4 ]]; then echo TTY=tty1; fi'
     invoke check
     [ "$status" -eq 0 ]
     rm "$T/bin/dkms" "$R/run/user/1001/docker.sock"
@@ -602,4 +602,175 @@ CONF
     invoke precheck
     [ "$status" -eq 1 ]
     [[ $output == *"NG   預設核心檔案"* ]]
+}
+
+@test "abort 拒絕執行中的服務，停止後才還原設定" {
+    mkdir -p "${cfg%/*}"
+    touch "$cfg"
+    stub systemctl
+    invoke abort
+    [ "$status" -eq 1 ]
+    [ -f "$cfg" ]
+    stub systemctl 'exit 3'
+    invoke abort
+    [ "$status" -eq 1 ]
+    [ -f "$cfg" ]
+    for state in inactive failed unknown; do
+        touch "$cfg"
+        stub systemctl "if [[ \$1 == is-active ]]; then echo $state; exit 3; fi"
+        invoke abort
+        [ "$status" -eq 0 ]
+        [ ! -e "$cfg" ]
+    done
+    invoke wait-apt
+    [ "$status" -eq 0 ]
+    calls | grep '^lslocks '
+}
+
+@test "真實 check 的 NG 標籤符合自動升級 checks" {
+    stub dpkg 'echo broken'
+    stub apt-get 'echo "Inst test"'
+    stub loginctl 'exit 1'
+    stub docker 'echo extra'
+    echo libc6 > "$R/run/reboot-required.pkgs"
+    invoke check
+    [ "$status" -eq 1 ]
+    for label in '沒有待更新套件' '請先重開機' '沒有其他使用者互動登入' '沒有額外的 rootful 容器' 'dpkg --audit 無輸出' "$R/run/user/1001/docker.sock 沒有執行中的容器"; do
+        grep -Fx "  NG   $label" <<< "$output"
+    done
+    local auto=$D-auto
+    mkdir -p "$auto/repo/onboard"
+    cp "$S" "$auto/repo/onboard/"
+    echo 26.04 > "$auto/target"
+    echo running > "$auto/result"
+    echo reboot1 > "$auto/phase"
+    date +%s > "$auto/begin"
+    run bash /repo/onboard/release-upgrade-auto.sh run
+    [ "$status" -eq 1 ]
+    grep '沒有其他使用者互動登入' "$auto/reason"
+    grep '沒有額外的 rootful 容器' "$auto/reason"
+    grep 'dpkg --audit 無輸出' "$auto/reason"
+    if grep -E '沒有待更新套件|請先重開機' "$auto/reason"; then false; fi
+}
+
+sources_setup() {
+    L=$R/etc/apt/sources.list.d
+    Q=$D/apt-sources
+    stub systemctl 'if [[ $1 == is-active ]]; then echo inactive; exit 3; fi'
+    mkdir -p "$Q"
+    echo noble > "$R/etc/apt/sources.list"
+    echo noble > "$L/ubuntu.sources"
+    cp -a "$R/etc/apt/sources.list" "$L" "$Q/"
+    echo 24.04 > "$Q/version"
+}
+
+@test "start 前存下套件來源，來源已改就拒絕再啟動" {
+    sources_setup
+    rm -rf "$Q"
+    stub systemctl 'case "$*" in "is-active --quiet"*) exit 3 ;; esac'
+    invoke backup
+    [ "$status" -eq 0 ]
+    invoke start
+    [ "$status" -eq 0 ]
+    [ "$(cat "$Q/version")" = 24.04 ]
+    diff -r "$L" "$Q/sources.list.d"
+    diff "$R/etc/apt/sources.list" "$Q/sources.list"
+    invoke sources-ok
+    [ "$status" -eq 0 ]
+    touch "$L/ubuntu.sources.distUpgrade"
+    invoke sources-ok
+    [ "$status" -eq 0 ]
+    echo resolute > "$L/ubuntu.sources"
+    invoke sources-ok
+    [ "$status" -eq 1 ]
+    invoke start
+    [ "$status" -eq 1 ]
+    [[ $output == *放棄* ]]
+    grep noble "$Q/sources.list.d/ubuntu.sources"
+}
+
+@test "abort 整組還原套件來源，換下的檔另存" {
+    sources_setup
+    : > "$L/ubuntu.sources.distUpgrade"
+    echo resolute > "$L/ubuntu.sources"
+    echo resolute > "$L/new.sources"
+    rm "$R/etc/apt/sources.list"
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ "$(cat "$R/etc/apt/sources.list" "$L/ubuntu.sources")" = $'noble\nnoble' ]
+    [ ! -e "$L/new.sources" ]
+    grep resolute "$D"/apt-sources.aborted.*/sources.list.d/new.sources
+    [ ! -e "$Q" ]
+    calls | grep '^lslocks '
+    [ "$(calls | grep -c '^apt-get update')" -eq 1 ]
+}
+
+@test "abort 更新清單失敗保留快照，可以重跑" {
+    sources_setup
+    mkdir -p "${cfg%/*}"
+    touch "$cfg"
+    echo resolute > "$L/ubuntu.sources"
+    stub apt-get 'exit 100'
+    for _ in 1 2; do
+        invoke abort
+        [ "$status" -eq 1 ]
+        [[ $output == *"apt-get update"* ]]
+        grep noble "$L/ubuntu.sources"
+        [ -e "$Q/version" ]
+        [ -e "$cfg" ]
+    done
+    stub apt-get
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ ! -e "$Q" ]
+    [ ! -e "$cfg" ]
+}
+
+@test "已升級或快照不完整時不動套件來源" {
+    sources_setup
+    echo resolute > "$L/ubuntu.sources"
+    echo 'VERSION_ID=26.04' > "$R/etc/os-release"
+    invoke abort
+    [ "$status" -eq 0 ]
+    grep resolute "$L/ubuntu.sources"
+    echo 'VERSION_ID=24.04' > "$R/etc/os-release"
+    rm "$Q/version"
+    invoke abort
+    [ "$status" -eq 0 ]
+    grep resolute "$L/ubuntu.sources"
+    if calls | grep '^apt-get update'; then false; fi
+}
+
+@test "快照保存連結指到的內容，已有有效快照就不覆寫" {
+    sources_setup
+    rm -rf "$Q"
+    mv "$L/ubuntu.sources" "$T/real.sources"
+    ln -s "$T/real.sources" "$L/ubuntu.sources"
+    stub systemctl 'case "$*" in "is-active --quiet"*) exit 3 ;; is-active*) echo inactive; exit 3 ;; esac'
+    invoke backup
+    invoke start
+    [ "$status" -eq 0 ]
+    echo first > "$Q/mark"
+    invoke start
+    [ "$status" -eq 0 ]
+    [ -e "$Q/mark" ]
+    echo resolute > "$T/real.sources"
+    invoke sources-ok
+    [ "$status" -eq 1 ]
+    invoke abort
+    [ "$status" -eq 0 ]
+    grep noble "$L/ubuntu.sources"
+}
+
+@test "還原的來源落盤後才刪快照，刪除時先移除版本檔" {
+    sources_setup
+    export Q
+    echo resolute > "$L/ubuntu.sources"
+    stub sync 'if [[ $2 == */etc/apt && -e $Q/version ]]; then touch "$T/first"; fi
+        if [[ $2 != */etc/apt && ! -e $Q/version && -d $Q/sources.list.d ]]; then touch "$T/second"; fi'
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ -e "$T/first" ]
+    [ -e "$T/second" ]
+    [ ! -e "$Q" ]
 }

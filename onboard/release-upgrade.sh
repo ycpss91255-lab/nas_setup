@@ -15,6 +15,8 @@ usage() {
   sudo bash release-upgrade.sh precheck [--stage update] [--ldap-user USER]
   sudo bash release-upgrade.sh postcheck
   sudo bash release-upgrade.sh cleanup
+  sudo bash release-upgrade.sh abort
+  sudo bash release-upgrade.sh wait-apt
 TXT
     exit "${1:-1}"
 }
@@ -25,6 +27,7 @@ log() { echo "==> $*"; }
 R=${RU_ROOT:-}
 R=${R%/}
 STATE=$R/var/lib/onboard/release-upgrade
+SNAPSHOT=$STATE/apt-sources
 CFG=$R/etc/update-manager/release-upgrades.d/99-onboard.cfg
 APT=$R/etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
 UNIT=onboard-release-upgrade
@@ -78,7 +81,7 @@ sessions_clear() {
     rows=$(loginctl list-sessions --no-legend --no-pager) || return 1
     while read -r sid uid name _; do
         [[ -n $sid && $name != "${SUDO_USER:-}" ]] || continue
-        (( uid >= 1000 && uid != 65534 )) || continue
+        (( (uid >= 1000 && uid <= 60000) || uid > 65535 )) || continue
         props=$(loginctl show-session "$sid" -p TTY -p Seat) || return 1
         if grep -Eq '^(TTY|Seat)=.+' <<< "$props"; then echo "$name $sid"; return 1; fi
     done <<< "$rows"
@@ -232,7 +235,7 @@ wait_apt() {
 start_main() {
     local timer
     check_main
-    [[ -s $STATE/version.before && $(<"$STATE/version.before") == "$(version)" ]] || die "請執行 backup --force"
+    [[ -s $STATE/version.before && $(cat "$STATE/version.before") == "$(version)" ]] || die "請執行 backup --force"
     local archive found=0
     for archive in "$STATE"/backup-*.tar.gz; do
         if [[ -s $archive && -f $archive ]] && (( $(stat -c %Y "$archive") > $(date +%s) - 86400 )); then found=1; break; fi
@@ -242,6 +245,7 @@ start_main() {
     exec 9>"$STATE/start.lock"
     flock -n 9 || die "正在啟動升級"
     if active; then die "升級已在執行"; fi
+    sources_ok || die "套件來源已改成新版，請先放棄升級再從頭執行"
     trap 'if ! active; then restore_settings; fi' EXIT
     mkdir -p "$(dirname "$CFG")" "$(dirname "$APT")"
     cat > "$CFG" <<'CONF'
@@ -264,6 +268,7 @@ CONF
     done
     wait_apt
     if [[ ! $0 -ef $STATE/release-upgrade.sh ]]; then install -m0700 "$0" "$STATE/release-upgrade.sh"; fi
+    save_sources
     cp "$BOOT_ID" "$STATE/upgrade.boot-id"
     rm -f "$STATE/upgrade.rc"
     systemd-run --unit="$UNIT" --collect --property=Type=exec "$STATE/release-upgrade.sh" run
@@ -283,11 +288,11 @@ run_main() {
     return "$rc"
 }
 
-success() { [[ -f $STATE/upgrade.rc && $(<"$STATE/upgrade.rc") == 0 ]]; }
+success() { [[ -f $STATE/upgrade.rc && $(cat "$STATE/upgrade.rc") == 0 ]]; }
 
 status_main() {
     systemctl status "$UNIT" --no-pager || true
-    if [[ -f $STATE/upgrade.rc ]]; then echo "upgrade.rc=$(<"$STATE/upgrade.rc")"; fi
+    if [[ -f $STATE/upgrade.rc ]]; then echo "upgrade.rc=$(cat "$STATE/upgrade.rc")"; fi
     if [[ -f $STATE/upgrade.log ]]; then tail -15 "$STATE/upgrade.log"; fi
     echo "VERSION_ID=$(version)"
     if active; then return 3; fi
@@ -304,6 +309,60 @@ restore_settings() {
             rm "$STATE/$timer.active"
         fi
     done
+}
+
+snapshot_valid() { [[ -s $SNAPSHOT/version && $(cat "$SNAPSHOT/version") == "$(version)" ]]; }
+
+drop_snapshot() {
+    [[ -e $SNAPSHOT ]] || return 0
+    rm -f "$SNAPSHOT/version"
+    sync -f "$SNAPSHOT"
+    rm -rf "$SNAPSHOT"
+}
+
+save_sources() {
+    if snapshot_valid; then return; fi
+    drop_snapshot
+    mkdir -p "$SNAPSHOT/sources.list.d"
+    cp -aL "$R/etc/apt/sources.list.d" "$SNAPSHOT/"
+    if [[ -e $R/etc/apt/sources.list ]]; then cp -aL "$R/etc/apt/sources.list" "$SNAPSHOT/"; fi
+    sync -f "$SNAPSHOT"
+    version > "$SNAPSHOT/version"
+    sync -f "$SNAPSHOT"
+}
+
+sources_ok() {
+    snapshot_valid || return 0
+    diff -rq -x '*.distUpgrade' "$SNAPSHOT/sources.list.d" "$R/etc/apt/sources.list.d" >/dev/null 2>&1 || return 1
+    if [[ -e $SNAPSHOT/sources.list || -e $R/etc/apt/sources.list ]]; then
+        cmp -s "$SNAPSHOT/sources.list" "$R/etc/apt/sources.list"
+    fi
+}
+
+restore_sources() {
+    local old name
+    snapshot_valid || return 0
+    if ! sources_ok; then
+        old=$(mktemp -d "$STATE/apt-sources.aborted.XXXXXX")
+        for name in sources.list sources.list.d; do
+            if [[ -e $R/etc/apt/$name ]]; then mv "$R/etc/apt/$name" "$old/"; fi
+            if [[ -e $SNAPSHOT/$name ]]; then cp -a "$SNAPSHOT/$name" "$R/etc/apt/"; fi
+        done
+        log "已還原套件來源，換下的檔在 $old"
+    fi
+    wait_apt
+    apt-get update </dev/null || die "套件來源已還原，但 apt-get update 失敗，請排除後再放棄一次"
+    sync -f "$R/etc/apt"
+    drop_snapshot
+}
+
+abort_main() {
+    local state
+    state=$(systemctl is-active "$UNIT") || :
+    case $state in
+        inactive|failed|unknown) restore_sources; restore_settings ;;
+        *) die "升級仍在執行或無法確認狀態" ;;
+    esac
 }
 
 finish_main() {
@@ -383,7 +442,7 @@ disk_driver() {
 boot_order() {
     local first
     first=$(efibootmgr | awk -F'[ ,]+' '/^BootOrder:/ {print $2}') || return 1
-    [[ -n $first && -f $STATE/boot.before && $first == "$(<"$STATE/boot.before")" ]]
+    [[ -n $first && -f $STATE/boot.before && $first == "$(cat "$STATE/boot.before")" ]]
 }
 
 boot_checks() {
@@ -482,7 +541,7 @@ no_cycle() {
 
 same_target() {
     local target
-    target=$(systemctl get-default) && [[ -n $target && -f $STATE/target.before && $target == "$(<"$STATE/target.before")" ]]
+    target=$(systemctl get-default) && [[ -n $target && -f $STATE/target.before && $target == "$(cat "$STATE/target.before")" ]]
 }
 
 ssh_enabled() { systemctl is-enabled --quiet ssh.service || systemctl is-enabled --quiet ssh.socket; }
@@ -551,7 +610,7 @@ rootless_checks() {
 
 rebooted() {
     local id
-    id=$(cat "$BOOT_ID") && [[ -n $id && -s $STATE/upgrade.boot-id && $id != "$(<"$STATE/upgrade.boot-id")" ]]
+    id=$(cat "$BOOT_ID") && [[ -n $id && -s $STATE/upgrade.boot-id && $id != "$(cat "$STATE/upgrade.boot-id")" ]]
 }
 
 postcheck_main() {
@@ -596,11 +655,14 @@ cleanup_main() {
     apt-get clean
     rm -rf -- "$R"/tmp/ubuntu-release-upgrader-* "$R"/var/tmp/ubuntu-release-upgrader-*
     rm -f "$R/etc/apt/sources.list.distUpgrade" "$R"/etc/apt/sources.list.d/*.{list,sources}.distUpgrade
+    drop_snapshot
 }
 
 cmd=${1:-}
 case $cmd in
-    check|backup|update|start|run|status|finish|precheck|postcheck|cleanup) shift ;;
+    check|backup|update|start|run|status|finish|precheck|postcheck|cleanup|abort) shift ;;
+    wait-apt) [[ $# == 1 ]] || usage; cmd=wait_apt; shift ;;
+    sources-ok) [[ $# == 1 ]] || usage; cmd=sources_ok; shift ;;
     help|-h|--help) usage 0 ;;
     *) usage ;;
 esac
@@ -615,4 +677,5 @@ while (( $# )); do
     shift
 done
 [[ $(id -u) == 0 ]] || die "要用 root 執行(sudo)"
+if [[ $cmd == wait_apt || $cmd == sources_ok ]]; then "$cmd"; exit; fi
 "${cmd}_main"
