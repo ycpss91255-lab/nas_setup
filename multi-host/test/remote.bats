@@ -153,6 +153,14 @@ SH
     ln own-password 'src/data files/link'
     cli "${remote[@]}" --hosts node1 --sudo --password-file "$T/own-password" --with "$T/src/data files" "$script" a
     [ "$status" = 2 ]
+    [ ! -e log ]
+    chmod -R a+rX "$T" && chmod 000 src/config
+    run runuser -u nobody -- env MH_LOG_DIR=/tmp/mh-nobody setsid --wait bash "$MH" "${remote[@]}" --hosts node1 --with "$T/src/config" "$script"
+    printf '%s\n' "$output"
+    [ "$status" = 1 ]
+    [[ $output == *沒有連線* && $output == *'未執行 1 台'* && $output == *只重跑這些主機* ]]
+    [ -z "$(ls -A /tmp/mh-nobody)" ]
+    rmdir /tmp/mh-nobody
     cli "${remote[@]}" --hosts node1 "$script" --dry-run
     [ "$status" = 0 ]
     grep -Fx '收到 --dry-run' log/node1.log

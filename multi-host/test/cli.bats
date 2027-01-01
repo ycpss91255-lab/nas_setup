@@ -15,6 +15,8 @@ load helper
         cli each --hosts a --jobs "$jobs" --yes -- true
         [ "$status" = 2 ]
     done
+    cli each --only a.b --yes -- true
+    [ "$status" = 2 ]
     mkdir root
     touch root/ok outside
     cli run --hosts a --dry-run --root root outside
