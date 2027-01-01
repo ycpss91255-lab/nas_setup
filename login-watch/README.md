@@ -15,7 +15,15 @@
 
 SSH 同時接受 `sshd` 和 `sshd-session`。來源取自紀錄尾端最後一組 IP 與連接埠，無法解析 IP 時略過整行。登入成功的 `Accepted` 紀錄允許在 `ssh2` 後接 `: 金鑰類型 指紋`，`Failed password` 紀錄仍須以 `ssh2` 結尾。依密碼失敗次數計算，包含合併紀錄的重複次數。
 
-SSH 只計算密碼錯誤。連線在認證中關閉不計，因為分不出是使用者自己取消。限制：SSH 公鑰被拒不會通知。
+要記錄 SSH 公鑰被拒的事件，請依[主機納管說明](../onboard/README.md)將主機的 sshd 設為 `LogLevel VERBOSE`。未設定的主機只計算密碼錯誤。用公鑰登入不存在的帳號時，sshd 只記錄 `Invalid user`，不計入失敗。`Failed none`、自行取消或單純斷線也不計。
+
+以目標主機、來源 IP 和來源埠識別同一條 SSH 連線，前後紀錄的 PID 可以不同。
+
+- 收到 `Failed publickey` 時，先記下帳號與最早被拒的時間。同一條連線即使有多把公鑰被拒，或紀錄合併為 `message repeated N times`，也只保留一筆待定紀錄。待定紀錄最多 1,000 筆，超過時先丟棄最舊的紀錄。
+- 同一條連線若出現 `Accepted`，就清除待定紀錄並照常處理登入成功。若出現 `Failed password`，就清除待定紀錄，逐次計算密碼錯誤。這條連線後續被拒的公鑰也不再計次。
+- 收到含 `authenticating user` 或 `invalid user` 的 `Connection closed by`、`Connection reset by`、`Disconnected from` 或 `Disconnecting` 時，有待定紀錄才計一次公鑰失敗。若未收到結束紀錄，待定滿 180 秒也計一次。兩者都以首次被拒的時間為失敗時間。每輪輪詢都依容器時間檢查，即使沒有新紀錄也會處理，並沿用上述時差修正與補讀規則。
+
+同一來源 IP、目標主機和帳號的公鑰與密碼失敗合併計算，共用上述 3 次門檻、通知上限、恢復與靜默重設規則。信件類型只看達到門檻時仍在 10 分鐘內的失敗紀錄，分為 `(ssh password)`、`(ssh key)` 和 `(ssh key and password)`。恢復信沿用發生信的類型。sudo 仍顯示 `(sudo)`。
 
 sudo 來源顯示為 `local`。每行 `pam_sss(sudo:auth): authentication failure` 計一次，帳號取行尾的 `user=`。同主機若前一筆 sudo 紀錄為 `pam_unix(sudo:auth): auth could not identify password`，略過緊接的這次失敗。忽略 `incorrect password attempts` 彙總與 `pam_unix` 失敗，避免重複計數或誤報 LDAP 登入。若主機只有 `pam_unix` 失敗紀錄，未使用 `pam_sss`，此工具無法偵測該主機的 sudo 失敗。成功紀錄需含 PWD、USER 與 COMMAND，可省略 TTY，排除含 `incorrect password` 或 `(command continued)` 的紀錄。
 

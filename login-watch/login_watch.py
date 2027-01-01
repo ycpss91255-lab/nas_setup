@@ -85,24 +85,42 @@ def parse(message):
         if not int(repeated[1]):
             return
         message = repeated[2].rstrip()
-    if message.startswith("Accepted "):
+    if message.startswith(("Accepted ", "Failed publickey ")):
         prefix, separator, suffix = message.partition(" ssh2: ")
         if separator:
             if not re.fullmatch(r"\S+ (?:SHA256|MD5):\S+|"
                                 r"\S+-CERT SHA256:\S+ ID .+ \(serial [0-9]+\) CA \S+ SHA256:\S+", suffix):
                 return
             message = prefix + " ssh2"
-    login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2", message)
-    if not login:
-        return
-    method, user, ip = login.groups()
+    login = re.fullmatch(r"(Failed password|Failed publickey|Accepted \S+) for (?:invalid user )?(.+) "
+                         r"from (\S+) port ([0-9]+) ssh2", message)
+    if login:
+        action, user, ip, port = login.groups()
+        method = {"Failed password": "password", "Failed publickey": "key"}.get(action, "accepted")
+    else:
+        end = re.fullmatch(r"(?:Connection (?:closed|reset) by|Disconnected from|Disconnecting) "
+                           r"(?:authenticating|invalid) user (.+) (\S+) port ([0-9]+)"
+                           r"(?:: Too many authentication failures)? \[preauth\]", message)
+        if not end:
+            return
+        user, ip, port = end.groups()
+        method = "end"
     try:
         ip = str(ipaddress.ip_address(ip))
     except ValueError:
         return
-    if method == "Failed password":
-        return ip, user, int(repeated[1]) if repeated else 1
-    return ip, user, 0
+    count = int(repeated[1]) if repeated and method == "password" else 1
+    return ip, user, port, method, 0 if method == "accepted" else count
+
+
+def timestamp(stamp):
+    return datetime.fromisoformat(stamp).timestamp()
+
+
+def confirm_key(state, connection, now):
+    entry = state["pending"].pop(connection)
+    host, ip, port = json.loads(connection)
+    return record(state, host, ip, entry["user"], "key", 1, entry["stamp"], now)
 
 
 def sudo_event(message, host, missing):
@@ -151,23 +169,53 @@ def process(state, line):
         event_time = now
         when = datetime.fromtimestamp(now, when.tzinfo)
         stamp = when.isoformat()
-    stale = now - event_time > 1800
-    groups = state["groups"]
     cleanup = state.get("cleanup", 0)
     if now >= cleanup or cleanup > now + 60:
-        groups = state["groups"] = {k: g for k, g in groups.items() if now - g["last"] < 1800}
+        state["groups"] = {k: g for k, g in state["groups"].items() if now - g["last"] < 1800}
         state["alerts"] = {k: v for k, v in state.get("alerts", {}).items() if v and now - v[-1] < 600}
         state["suppressed"] = {k: t for k, t in state.get("suppressed", {}).items() if t > now}
         state["cleanup"] = now + 60
+        state["counted"] = {k: t for k, t in state.get("counted", {}).items() if now - t < 1800}
     if program == "sudo":
-        kind = "sudo"
         event = sudo_event(message, host, state.setdefault("missing", {}))
-    else:
-        kind = "ssh"
-        event = parse(message)
+        if event:
+            ip, user, count = event
+            return record(state, host, ip, user, "sudo", count, stamp, now)
+        return
+    event = parse(message)
     if not event:
         return
-    ip, user, count = event
+    ip, user, port, method, count = event
+    connection = json.dumps([host, ip, port])
+    pending = state.setdefault("pending", {})
+    counted = state.setdefault("counted", {})
+    if method == "key":
+        if connection in counted:
+            return
+        if connection not in pending or event_time < timestamp(pending[connection]["stamp"]):
+            pending[connection] = {"user": user, "stamp": stamp}
+            if len(pending) > 1000:
+                del pending[min(pending, key=lambda k: timestamp(pending[k]["stamp"]))]
+        return
+    if method == "end":
+        counted.pop(connection, None)
+        if connection in pending:
+            return confirm_key(state, connection, now)
+        return
+    pending.pop(connection, None)
+    if method == "password":
+        counted[connection] = now
+    else:
+        counted.pop(connection, None)
+    return record(state, host, ip, user, method, count, stamp, now)
+
+
+def record(state, host, ip, user, method, count, stamp, now):
+    when = datetime.fromisoformat(stamp)
+    event_time = when.timestamp()
+    stale = now - event_time > 1800
+    groups = state["groups"]
+    kind = "sudo" if method == "sudo" else "ssh"
     source = host if kind == "sudo" else ip
     key = json.dumps([ip, host, user, kind])
     if key not in groups or now - groups[key]["last"] >= 1800:
@@ -180,16 +228,20 @@ def process(state, line):
         if "target" in group:
             return when, f"Login recovered at {when:%H:%M}: {group['target']}, failing since {group['since']}."
         return
-    group["last"] = event_time
+    group["last"] = max(event_time, group.get("last", event_time))
     if "target" in group:
         return
-    times = [t for t in group["times"] if abs(event_time - datetime.fromisoformat(t).timestamp()) <= 600]
-    times.extend([stamp] * min(count, 3))
-    group["times"] = times
-    if len(times) >= 3:
-        group["since"] = datetime.fromisoformat(times[0]).strftime("%H:%M")
+    methods = group.get("methods", ["password"] * len(group["times"]))
+    attempts = [(t, m) for t, m in zip(group["times"], methods) if abs(event_time - timestamp(t)) <= 600]
+    attempts.extend([(stamp, method)] * min(count, 3))
+    attempts.sort(key=lambda item: timestamp(item[0]))
+    group["times"] = [t for t, m in attempts]
+    group["methods"] = [m for t, m in attempts]
+    if len(attempts) >= 3:
+        group["since"] = datetime.fromisoformat(group["times"][0]).strftime("%H:%M")
         origin = "local" if kind == "sudo" else f"{device(ip, when)} ({ip})"
-        group["target"] = f"{origin} -> {host} as {clean(user)} ({kind})"
+        label = "sudo" if kind == "sudo" else "ssh " + " and ".join(sorted(set(group["methods"])))
+        group["target"] = f"{origin} -> {host} as {clean(user)} ({label})"
         if stale:
             group["silent"] = True
             return
@@ -214,12 +266,30 @@ def load():
         raise ValueError("timestamp")
     if not all(v is True for v in state.get("missing", {}).values()):
         raise ValueError("missing")
+    pending = state.get("pending", {})
+    if not isinstance(pending, dict) or len(pending) > 1000:
+        raise ValueError("pending")
+    for connection, entry in pending.items():
+        parts = json.loads(connection)
+        if (not isinstance(parts, list) or len(parts) != 3 or not all(isinstance(p, str) and p for p in parts)
+                or not parts[2].isdigit() or not isinstance(entry, dict)
+                or not isinstance(entry.get("user"), str) or not isinstance(entry.get("stamp"), str)):
+            raise ValueError("pending")
+        ipaddress.ip_address(parts[1])
+        timestamp(entry["stamp"])
+    if not all(number(t) for t in state.get("counted", {}).values()):
+        raise ValueError("counted")
     for times in state.get("alerts", {}).values():
         if not isinstance(times, list) or not all(number(t) for t in times):
             raise ValueError("alerts")
     for group in state["groups"].values():
         if not number(group["last"]) or not isinstance(group["times"], list):
             raise ValueError("group")
+        if "methods" in group:
+            methods = group["methods"]
+            if (not isinstance(methods, list) or len(methods) != len(group["times"])
+                    or any(m not in ("key", "password", "sudo") for m in methods)):
+                raise ValueError("methods")
         for stamp in group["times"]:
             datetime.fromisoformat(stamp).timestamp()
         if type(group.get("silent", False)) is not bool:
@@ -255,20 +325,42 @@ def read_log(source, state, final=False):
             save(state)
 
 
+def expire_pending(state):
+    now = time.time()
+    pending = state.get("pending", {})
+    expired = [k for k, entry in pending.items() if now - timestamp(entry["stamp"]) >= 180]
+    for connection in sorted(expired, key=lambda k: timestamp(pending[k]["stamp"])):
+        state.setdefault("counted", {})[connection] = now
+        alert = confirm_key(state, connection, now)
+        if alert:
+            syslog_err(*alert)
+            save(state)
+    return bool(expired)
+
+
+STATE_ERRORS = (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError)
+
+
 def poll():
     try:
         current = LOG.open("rb")
     except FileNotFoundError:
+        try:
+            state = load()
+        except STATE_ERRORS:
+            return
+        if expire_pending(state):
+            save(state)
         return
     with current:
         info = os.fstat(current.fileno())
         try:
             state = load()
-        except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as error:
+        except STATE_ERRORS as error:
             corrupt = not isinstance(error, FileNotFoundError)
             if corrupt:
                 STATE.replace(STATE.with_name(STATE.name + ".bad"))
-            save(dict(inode=info.st_ino, offset=info.st_size, groups={}))
+            save(dict(inode=info.st_ino, offset=info.st_size, groups={}, pending={}))
             if corrupt:
                 syslog_err(datetime.now(), "Login watch state was corrupt and has been reset.")
             return
@@ -286,7 +378,7 @@ def poll():
                         read_log(old, state, final=True)
             state.update(inode=info.st_ino, offset=0)
         read_log(current, state)
-        if before != (state["inode"], state["offset"]):
+        if expire_pending(state) or before != (state["inode"], state["offset"]):
             save(state)
 
 
