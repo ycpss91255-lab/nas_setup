@@ -324,11 +324,21 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--password-login-ok'
 }
 
+@test "onboard here:驗證帶入這個類別應該掛的 NAS 資料夾" {
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -Eq -- '--folders homes,share( |$)'
+    run h --class jump
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -Eq -- '--folders homes( |$)'
+}
+
 @test "onboard here:個人與共用資料夾都是 none 時驗證帶 --no-folders" {
     printf 'CLASS_bare_ALLOW=grp-a\nCLASS_bare_SUDO=grp-a\nCLASS_bare_PERSONAL=none\nCLASS_bare_SHARED=none\n' >> "$T/onboard.conf"
     run h --class bare --from verify
     [ "$status" -eq 0 ]
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-folders'
+    ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--folders' || false
 }
 
 @test "onboard here:傳給 verify 的 WIFI_GROUP 會去掉結尾空白" {
