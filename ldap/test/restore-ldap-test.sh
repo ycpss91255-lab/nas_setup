@@ -54,6 +54,9 @@ else
     docker image inspect "$drill" >/dev/null
 fi
 
+check '演練映像檔的 samba schema 是 slapd 格式' \
+    docker run --rm --network none --entrypoint grep "$drill" -qi '^attributetype' /schema/samba.schema
+
 stage='產生 BDB 4.8 備份並用原演練工具匯入'
 for i in root 1 2 3 wrong; do
     openssl rand -hex 24 | tr -d '\n' > "$work/$i.pw"
