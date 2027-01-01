@@ -228,12 +228,14 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 }
 
 folders_here() {
-    stub findmnt 'exit 0'
+    stub findmnt 'while [ $# -gt 0 ] && [ "$1" != -M ]; do shift; done; grep "^$2 " "$T/live" | cut -d" " -f2- | grep .'
+    stub getent 'case "$2" in nas|nas-old) echo "192.0.2.10 STREAM $2" ;; other) echo "192.0.2.99 STREAM $2" ;; multi) printf "192.0.2.10 STREAM multi\n192.0.2.99 STREAM multi\n" ;; *) exit 2 ;; esac'
     cp -a /etc/fstab "$T/fstab.orig"
     printf '# BEGIN nas-folders\n' > /etc/fstab
-    for f in "$@"; do printf 'nas:/%s /mnt/nas/%s nfs4 nofail 0 0\n' "${f%=*}" "${f#*=}" >> /etc/fstab; done
+    for f in "$@"; do printf '%s:/%s /mnt/nas/%s nfs4 nofail 0 0\n' "${FROM:-nas}" "${f%=*}" "${f#*=}" >> /etc/fstab; done
     printf '# END nas-folders\n' >> /etc/fstab
-    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --folders homes,lab-share,public-share \
+    [ -e "$T/live" ] || sed -n 's|^\([^ ]*\) \(/mnt/nas/[^ ]*\) .*|\2 \1 rw,addr=192.0.2.10|p' /etc/fstab > "$T/live"
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --nas nas --folders homes,lab-share,public-share \
         --skip hostname,admin,tailscale,timesync,apthold,ldap,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
     cat "$T/fstab.orig" > /etc/fstab
     echo "$output"
@@ -264,6 +266,53 @@ folders_here() {
     folders_here homes old-share=lab-share public-share
     [ "$status" -eq 1 ]
     [[ "$output" == *"NG   /etc/fstab 沒有 NAS 資料夾 lab-share"* ]]
+}
+
+@test "verify:fstab 的來源是另一台 NAS 時列為問題" {
+    FROM=other folders_here homes lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   /etc/fstab 的 /mnt/nas/homes 來源是 other,不是設定的 NAS nas"* ]]
+}
+
+@test "verify:fstab 用同一台 NAS 的另一個名稱時通過" {
+    FROM=nas-old folders_here homes lab-share public-share
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:實際掛載用同一台 NAS 的舊名稱時通過" {
+    for f in homes lab-share public-share; do echo "/mnt/nas/$f nas-gone:/$f rw,addr=192.0.2.10"; done > "$T/live"
+    folders_here homes lab-share public-share
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:實際掛載是別的資料夾或別台 NAS 時列為問題" {
+    printf '/mnt/nas/homes nas:/homes rw,addr=192.0.2.99\n/mnt/nas/lab-share nas:/old-share rw,addr=192.0.2.10\n/mnt/nas/public-share nas:/public-share rw,addr=192.0.2.10\n' > "$T/live"
+    folders_here homes lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   /mnt/nas/homes 實際掛載的是 nas:/homes(192.0.2.99)"* ]]
+    [[ "$output" == *"NG   /mnt/nas/lab-share 實際掛載的是 nas:/old-share(192.0.2.10)"* ]]
+    [[ "$output" == *"OK   已掛載 /mnt/nas/public-share"* ]]
+}
+
+@test "verify:fstab 來源有多個位址,實際掛在設定以外的 NAS 時列為問題" {
+    for f in homes lab-share public-share; do echo "/mnt/nas/$f multi:/$f rw,addr=192.0.2.99"; done > "$T/live"
+    FROM=multi folders_here homes lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   /mnt/nas/homes 實際掛載的是 multi:/homes(192.0.2.99)"* ]]
+}
+
+@test "verify:查不到 fstab 來源的位址時說明無法核對" {
+    FROM=nas-gone folders_here homes lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   查不到 nas-gone 的位址,無法核對 /mnt/nas/homes 的來源"* ]]
+    [[ "$output" != *"不是設定的 NAS"* ]]
+}
+
+@test "verify:fstab 有列但沒有掛載時列為問題" {
+    : > "$T/live"
+    folders_here homes lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   沒有掛載 /mnt/nas/homes"* ]]
 }
 
 @test "verify:monitor 與 GPU exporter 的埠沒有回應時列為問題" {
