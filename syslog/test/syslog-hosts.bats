@@ -1,0 +1,50 @@
+#!/usr/bin/env bats
+
+load ../../multi-host/test/batch
+
+ADD="syslog/install-syslog.sh --yes --nas nas.example"
+RM="syslog/remove-syslog.sh --yes"
+CONF=/etc/rsyslog.d/90-nas-syslog.conf
+
+setup() {
+    lab_setup
+    if [[ "$BATS_TEST_DESCRIPTION" == 移除* ]]; then
+        export LAB_TTY=1
+        mkdir -p "${CONF%/*}"; touch "$CONF"
+    fi
+}
+teardown() { lab_teardown; rm -f "$CONF"; }
+
+@test "安裝:三台同時執行" { runs_together $ADD; }
+@test "安裝:主機清單和同時數量" { limits_jobs $ADD; }
+@test "安裝:一台失敗,其他繼續,列出重跑指令" {
+    one_fails $ADD --port 1514
+    grep -q -- '--nas nas.example --port 1514 --timezone Asia/Taipei' <<< "$retry"
+}
+@test "安裝:一台連不上,其他繼續" { one_offline $ADD; }
+@test "安裝:密碼錯誤只試一台,相同密碼不再試" { wrong_password $ADD; }
+@test "安裝:密碼不同的機器照常執行,密碼不進紀錄" { other_password_continues $ADD; }
+@test "安裝:中斷時停下遠端工作並清掉暫存" { interrupted $ADD; }
+@test "安裝:同一台寫兩次就停下" { same_host_twice $ADD; }
+@test "安裝:單台不載入共用模組,輸出和原本一樣" {
+    lab_passwords right
+    lab_run $ADD --host a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"==> 檢查 "*"==> ========== "*"==> 結果"*完成* ]]
+    [[ "$output" != *同時檢查* ]]
+    [ ! -e "$S/state" ]
+}
+
+@test "移除:三台同時執行" { runs_together $RM; }
+@test "移除:主機清單和同時數量" { limits_jobs $RM; }
+@test "移除:一台失敗,其他繼續,列出重跑指令" { one_fails $RM; }
+@test "移除:一台連不上,其他繼續" { one_offline $RM; }
+@test "移除:密碼錯誤只試一台,相同密碼不再試" { wrong_password $RM; }
+@test "移除:中斷時停下遠端工作並清掉暫存" { interrupted $RM; }
+@test "移除:單台照原本的流程" {
+    lab_passwords right
+    lab_run $RM --host a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"==> 檢查 "*"==> 結果"*完成* ]]
+    [ ! -e "$S/state" ]
+}
