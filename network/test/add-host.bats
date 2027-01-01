@@ -715,6 +715,16 @@ CASES
     grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
 }
 
+@test "add-host:NAS 上固定的 ARP 紀錄是別的 MAC 時，不當成這台" {
+    echo 192.0.2.47 > "$T/up"
+    echo '192.0.2.47 02:00:00:00:00:01' > "$T/neigh"
+    printf '192.0.2.47       0x1         0x6         02:aa:00:00:00:47     *        eth0\n' > "$T/nas/arp"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
+}
+
 @test "add-host:NAS 記得這台的好幾個 IP 時，只用現在有回應的" {
     printf '192.0.2.%s       0x1         0x2         02:00:00:00:00:01     *        eth0\n' 47 70 > "$T/nas/arp"
     printf '192.0.2.47 none\n192.0.2.70 02:00:00:00:00:01\n' > "$T/neigh"
