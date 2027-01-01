@@ -9,6 +9,7 @@ fi
 conf=${2:-$(dirname "$0")/sim-watchdog.conf}
 [[ -r $conf ]] || { echo '無法讀取設定檔' >&2; exit 1; }
 . "$conf"
+SYSLOG_PORT=${SYSLOG_PORT:-514}
 CHECK_INTERVAL=${CHECK_INTERVAL:-15}
 CHECKS_PER_RUN=${CHECKS_PER_RUN:-4}
 DOWN_SECONDS=${DOWN_SECONDS:-75}
@@ -31,18 +32,24 @@ if ! mkdir "$lock" 2>/dev/null; then
     (( now - modified > 300 )) || exit 0
     rmdir "$lock" && mkdir "$lock" || exit 0
 fi
-trap 'rm -f "$cookies" "$state.new" "$pending.new"; rmdir "$lock"' EXIT
+cleanup() {
+    rm -f "$cookies" "$state.new" "$pending.new"
+    rmdir "$lock"
+}
+trap cleanup EXIT
 umask 077
 
 send() {
     local pri=133 sender timer result=0
     if [[ $1 == err ]]; then pri=131; fi
+    trap - EXIT
     {
         printf '<%d>%s %s sim-watchdog: %s\n' "$pri" "$(date '+%b %e %H:%M:%S')" "$(hostname)" "$2" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"
     } >/dev/null 2>&1 &
     sender=$!
     { sleep 2; kill "$sender"; } >/dev/null 2>&1 &
     timer=$!
+    (( BASH_SUBSHELL )) || trap cleanup EXIT
     wait "$sender" 2>/dev/null || result=$?
     kill "$timer" 2>/dev/null || :
     wait "$timer" 2>/dev/null || :
@@ -176,8 +183,13 @@ recover() {
         up_checks=$((up_checks + 1))
         (( up_checks >= RECOVER_CHECKS )) || return 0
         msg="Lab uplink was down from $(fmt "$down_since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
-        printf '%s\n' "$msg" > "$pending.new"
-        mv -f "$pending.new" "$pending"
+        if [[ ! -f $pending ]] || ! grep -Fxq -- "$msg" "$pending"; then
+            {
+                if [[ -f $pending ]]; then cat "$pending"; fi
+                printf '%s\n' "$msg"
+            } > "$pending.new"
+            mv -f "$pending.new" "$pending"
+        fi
         append_event "$msg"
         clear_event
         save_state
@@ -270,9 +282,13 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     last_tick=$now
     if online; then
         recover
-        if [[ -f $pending ]] && send err "$(<"$pending")"; then
-            rm -f "$pending"
-        fi
+        while [[ -s $pending ]]; do
+            IFS= read -r msg < "$pending" || [[ -n $msg ]]
+            tail -n +2 "$pending" > "$pending.new" || break
+            send err "$msg" || break
+            mv -f "$pending.new" "$pending"
+        done
+        if [[ -f $pending && ! -s $pending ]]; then rm -f "$pending"; fi
     else
         outage
     fi

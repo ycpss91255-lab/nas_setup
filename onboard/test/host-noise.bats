@@ -202,8 +202,7 @@ TXT
     mkdir "$ROOT/system"
     find /usr/sbin -mindepth 1 -maxdepth 1 ! -name networkctl -exec ln -sf -t "$ROOT/system" {} +
     find /usr/bin -mindepth 1 -maxdepth 1 ! -name networkctl -exec ln -sf -t "$ROOT/system" {} +
-    export PATH="$ROOT/bin:$ROOT/system"
-    run noise check
+    PATH="$ROOT/bin:$ROOT/system" run noise check
     [[ "$output" == *networkctl*"跳過 networkd"* ]]
 }
 

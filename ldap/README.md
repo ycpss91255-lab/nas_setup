@@ -373,13 +373,38 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --renew
 
 NAS 換成這張憑證後,QTS 網頁(443)在還沒信任 CA 的瀏覽器會出現「連線不是私人連線」。在自己的電腦做一次就不會再警告。只匯入產生 CA 時的 `ca.pem`(CA 憑證),**不要匯入、也不要複製 `ca.key`**。
 
+**一鍵匯入(Linux)**:在自己的電腦、用自己的帳號執行(不要加 `sudo`)。會自動找 Chrome、Chromium、Edge 和 Firefox(含 snap 版),顯示 CA 的指紋讓你核對,再匯入。
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --ca <資料夾>/ca.pem
+```
+
+看有沒有匯入:
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --check
+```
+
+不再信任時移除:
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --remove
+```
+
+- 執行前先關閉瀏覽器,完成後再開。Firefox 要先開過一次,才有設定檔可以匯入;有多個設定檔時每個都匯入。
+- 換過 CA 時,要先移除舊的那張才能匯入新的;腳本會停下並列出是哪一張。Firefox 有設主密碼時,執行中會要你輸入。
+- 缺 `libnss3-tools` 時會先問再安裝。含私鑰的檔案會拒絕。重跑不會重複匯入。
+- `--check` 和 `--remove` 只看名稱是 `lab CA` 的憑證;用網頁手動匯入的名稱不同,要在瀏覽器裡刪。
+
+要自己手動匯入,照下面做。
+
 匯入前先確認指紋和產生 CA 時記下的一致:
 
 ```sh
 openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
 ```
 
-**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。
+**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。沒有這個資料夾而有 `~/.local/share/pki/nssdb` 時,下面指令的路徑換成後者。
 
 - 網頁操作:設定 → 隱私權和安全性(Edge:隱私權、搜尋與服務)→ 安全性 → 管理憑證。
   - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
@@ -555,9 +580,11 @@ bash fix-local-uid.sh check
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
 - 每個帳號:強制登出、`usermod -u`(家目錄一起改)、本地可寫磁碟上屬於舊編號的檔案改擁有者、linger 保留;有檔案改不了就列出來並算失敗
-- 中途失敗或斷線:重跑同一個指令,會先把沒做完的做完。動手前把帳號與新舊編號記在 `/var/lib/fix-local-uid/<帳號>`,全部做完才刪除;`check` 會列出沒做完的帳號。舊編號已經給了別的帳號時分不出檔案是誰的,會停止並提示手動處理
+- 中途失敗或斷線:重跑同一個指令,檢查通過後會先把沒做完的做完。動手前把帳號與新舊編號記在 `/var/lib/fix-local-uid/<帳號>`,全部做完才刪除;`check` 會列出沒做完的帳號。舊編號已經給了別的帳號時分不出檔案是誰的,會停止並提示手動處理
 - 不動容器的檔案:掃描本地磁碟時不進入 `CFG_SKIP_DIRS` 列的目錄(預設 `/var/lib/docker`、`/var/lib/containerd`、`/var/lib/rancher`(K3s 與它的 local-path volume)、`/var/lib/kubelet`;在腳本最上面的預設值區塊,逗號分隔),以及從設定讀到的 docker `data-root`、k3s `data-dir`,掛在這些目錄底下的掛載點也略過。那裡是映像層與 volume,檔案屬於容器裡的使用者,不跟著主機帳號改號;併入 LDAP 時一樣略過
-  - 其他位置的容器資料(bind mount 的來源、local-path 改到別的路徑)偵測不到,要自己加進 `CFG_SKIP_DIRS`;在家目錄裡的會被 `usermod -u` 一起改
+  - docker bind mount 的來源不會自動略過。改號或併入 LDAP 前會列出受影響的來源(含停止的容器)並另外確認,可先用 `sudo bash fix-local-uid.sh bind-mounts` 查看(可加 `--merge-to-ldap LIST`)
+  - 非互動時要加 `--allow-bind-mounts` 才算同意,`--yes` 不算。只查系統的 docker,不含 rootless docker 和 K3s 的 hostPath,來源是 `/` 的不列。查詢失敗時,`here` 也要確認,從自己的電腦執行會跳過那台
+  - 要略過的其他容器資料(例如改到別的路徑的 local-path)要自己加進 `CFG_SKIP_DIRS`;在家目錄裡的會被 `usermod -u` 一起改
 - 不動容器的程序:容器裡 uid 1000 的程序在主機上也是 uid 1000。依 cgroup 判斷,docker、K3s 等系統容器的程序不結束;使用者自己跑的 rootless 容器仍算他的程式
 - 之後新增的本機帳號也從 5000 起、不加入群組 100:`/etc/login.defs` 的 `UID_MIN`、`GID_MIN`(`useradd` 用),`/etc/adduser.conf` 的 `FIRST_UID`、`FIRST_GID`、`USERS_GID=-1`(`adduser` 用,兩個都要改)。原檔第一次修改前備份成 `<檔名>.bak-fix-local-uid`;已經設好或設得更大就不動
 - **登入用的帳號不能是要改號的帳號**(例如不能用本機管理員改它自己),請用另一個有 sudo 的帳號,例如有 sudo 的 LDAP 帳號
