@@ -490,9 +490,15 @@ share_log() {
 }
 
 wait_previous() {
-    local t=0 units
-    while units="$(systemctl list-units --no-legend --state=active,activating,deactivating 'onboard-*.service' 2>/dev/null)" && [ -n "$units" ]; do
-        [ "$t" -lt "${ONBOARD_PREVIOUS_WAIT:-15}" ] || die "上一次上線還沒結束，請等它做完再執行"
+    local t=0 units msg
+    while :; do
+        msg="上一次上線還沒結束，請等它做完再執行"
+        if units="$(systemctl list-units --no-legend --state=active,activating,deactivating 'onboard-*.service' 2>/dev/null)"; then
+            [ -n "$units" ] || return 0
+        else
+            msg="查不到 onboard 服務的狀態，請確認 systemctl 正常再執行"
+        fi
+        [ "$t" -lt "${ONBOARD_PREVIOUS_WAIT:-15}" ] || die "$msg"
         sleep 1
         t=$((t + 1))
     done
