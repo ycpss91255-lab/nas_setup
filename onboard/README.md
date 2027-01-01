@@ -528,6 +528,8 @@ SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 sh
 
 若信中顯示受監看的目錄路徑，表示該目錄內有異動。實際檔名請查 NAS 上同一時間、同一主機的 `PATH` 紀錄。auditd 將 `SYSCALL` 和 `PATH` 分成兩筆 syslog 訊息傳送，rsyslog 範本一次只能讀取一筆訊息，而 interpreted 格式沒有事件序號可供配對，因此信中無法列出實際檔名。
 
+Ubuntu 26.04 的 sssd 每次啟動都會由 systemd 對 `/etc/sssd` 執行 `chown` 和 `chmod`。這類事件只記錄不寄信，也不佔用下述的 5 分鐘限流。判斷條件是 `ppid=1`、沒有登入帳號（`auid`），且程式是 `chown` 或 `chmod`。`/etc/sssd` 的其他異動仍會寄信。
+
 第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
 
 `check` 會比對完整的過濾設定。腳本更新告警訊息後，請在每台已開啟轉送的主機重跑 `sudo bash onboard/host-audit.sh here`。
