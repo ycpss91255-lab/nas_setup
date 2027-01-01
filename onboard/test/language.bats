@@ -24,6 +24,7 @@ setup() {
         list-sessions) awk "{print \$1}" "$T/sessions" ;;
         show-session) awk -v id="$2" "\$1==id{print \"Name=\"\$2; print \"Class=\"\$3; print \"State=\"\$4}" "$T/sessions" ;;
     esac'
+    mkdir -p /run/systemd/system
     useradd -m -s /bin/bash langa
     H=/home/langa
     setup_done
@@ -32,7 +33,7 @@ setup() {
 teardown() {
     setup_ok || return 0
     [ ! -f "$T/pid" ] || kill "$(cat "$T/pid")" 2>/dev/null || true
-    rm -rf "$STATE" /etc/default/locale /etc/locale.conf /etc/systemd/system/lang-test.service
+    rm -rf "$STATE" /etc/default/locale /etc/locale.conf /etc/systemd/system/lang-test.service /var/spool/cron/crontabs/langa /run/systemd/system
     cat "$T/environment" > /etc/environment
     userdel -rf langa 2>/dev/null || true
     rm -rf /home/langa
@@ -270,6 +271,12 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
     [[ "$output" == *"compose.yaml"* ]]
     untouched
     rm "$H/compose.yaml"
+    mkdir -p /var/spool/cron/crontabs
+    echo '0 * * * * ~/桌面/run.sh' > /var/spool/cron/crontabs/langa
+    run l here
+    [[ "$output" == *"crontabs/langa"* ]]
+    untouched
+    rm /var/spool/cron/crontabs/langa
     l here
     [ -d "$H/Desktop" ]
 }
@@ -324,7 +331,7 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
     l here
     mkdir -p "$T/fake/.config" "$T/fake/Desktop"; cp "$H/.config/user-dirs.dirs" "$T/fake/.config/"
     good="$(cat "$STATE/dirs")"
-    { printf '%s\t0\t%s\tDESKTOP\t桌面\tDesktop\n' "$T/fake" "$(stat -c %i "$T/fake/Desktop")"
+    { printf '%s\t0\t%s\tDESKTOP\t桌面\tDesktop\n' "$T/fake" "$(stat -c %i:%W "$T/fake/Desktop")"
       awk -F'\t' -v OFS='\t' 'NR==1{$4="DESKTOP|e touch /tmp/lang-pwned|"; print}' <<< "$good"
       awk -F'\t' -v OFS='\t' 'NR==1{$2=$2+1; print}' <<< "$good"; } > "$STATE/dirs"
     run l remove
@@ -335,7 +342,7 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
 @test "language:改名後、更新設定前中斷，重跑會接完，remove 可以改回" {
     linked 'LANG=en_US.UTF-8'; zh_dirs
     mkdir -p "$STATE"
-    printf '%s\t%s\t%s\tDESKTOP\t桌面\tDesktop\n' "$H" "$(id -u langa)" "$(stat -c %i "$H/桌面")" > "$STATE/dirs"
+    printf '%s\t%s\t%s\tDESKTOP\t桌面\tDesktop\n' "$H" "$(id -u langa)" "$(stat -c %i:%W "$H/桌面")" > "$STATE/dirs"
     mv "$H/桌面" "$H/Desktop"
     run l here
     [ "$status" -eq 0 ]
@@ -372,4 +379,45 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
     [ "$status" -ne 0 ]
     run l here --nope
     [ "$status" -ne 0 ]
+}
+
+@test "language:使用者的設定檔讀不到時只列出，不算失敗" {
+    linked 'LANG=en_US.UTF-8'; zh_dirs
+    chown root:root "$H/.config/user-dirs.dirs"; chmod 600 "$H/.config/user-dirs.dirs"
+    run l here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"讀不到 $H/.config/user-dirs.dirs"* ]]
+    untouched
+}
+
+@test "language:同一個 inode 但建立時間不同，不當成原本的目錄" {
+    linked 'LANG=en_US.UTF-8'; zh_dirs
+    l here
+    sed -i -E 's/:[0-9]+\t/:1\t/' "$STATE/dirs"
+    run l remove
+    [ "$status" -eq 1 ]
+    [ -d "$H/Desktop" ]; [ ! -e "$H/桌面" ]
+}
+
+@test "language:systemd 查不到語言環境變數時列為問題" {
+    linked 'LANG=en_US.UTF-8'
+    l check
+    stub systemctl 'exit 1'
+    run l check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"systemd"* ]]
+}
+
+@test "language:還原 systemd 失敗時保留備份，之後可以重試" {
+    linked 'LANG=zh_TW.UTF-8'
+    l here
+    cp "$T/bin/systemctl" "$T/systemctl.ok"
+    stub systemctl 'exit 1'
+    run l remove
+    [ "$status" -eq 1 ]
+    cp "$T/systemctl.ok" "$T/bin/systemctl"
+    l remove
+    [ "$(cat "$T/manager")" = LANG=zh_TW.UTF-8 ]
+    [ "$(cat /etc/locale.conf)" = LANG=zh_TW.UTF-8 ]
+    [ ! -e "$STATE" ]
 }
