@@ -37,7 +37,7 @@ setup() {
             "refresh --time --abs-time")
                 echo "timer: 00:00~24:00/4"
                 cat "$T/hold" ;;
-            "refresh --hold") echo "hold: 2318-04-12T00:00:00Z" > "$T/hold" ;;
+            "refresh --hold") echo "hold: forever" > "$T/hold" ;;
             "refresh --unhold") : > "$T/hold" ;;
             *) exit 1 ;;
         esac'
