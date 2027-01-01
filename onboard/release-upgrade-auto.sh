@@ -496,14 +496,6 @@ require_complete() {
     fi
 }
 
-sources_changed() {
-    local file
-    for file in "$R/etc/apt/sources.list.distUpgrade" "$R"/etc/apt/sources.list.d/*.{list,sources}.distUpgrade; do
-        if [[ $file -nt $BASE/upgrade.boot-id ]] && ! cmp -s "$file" "${file%.distUpgrade}"; then return 0; fi
-    done
-    return 1
-}
-
 upgrade_stage() {
     local retry=0 cut=0 path before times marked=0
     if [[ -e $A/started ]]; then marked=1; fi
@@ -526,7 +518,7 @@ upgrade_stage() {
     elif [[ -e $A/started && -f $BASE/upgrade.boot-id ]]; then
         cut=1
     fi
-    if (( retry || cut )) && audit_clean && sources_changed; then
+    if (( retry || cut )) && audit_clean && ! ru sources-ok; then
         reason="升級中斷，套件來源已改成新版，請先放棄升級再從頭執行"
         exit 1
     fi

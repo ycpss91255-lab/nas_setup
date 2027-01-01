@@ -27,6 +27,7 @@ log() { echo "==> $*"; }
 R=${RU_ROOT:-}
 R=${R%/}
 STATE=$R/var/lib/onboard/release-upgrade
+SNAPSHOT=$STATE/apt-sources
 CFG=$R/etc/update-manager/release-upgrades.d/99-onboard.cfg
 APT=$R/etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
 UNIT=onboard-release-upgrade
@@ -244,6 +245,7 @@ start_main() {
     exec 9>"$STATE/start.lock"
     flock -n 9 || die "正在啟動升級"
     if active; then die "升級已在執行"; fi
+    sources_ok || die "套件來源已改成新版，請先放棄升級再從頭執行"
     trap 'if ! active; then restore_settings; fi' EXIT
     mkdir -p "$(dirname "$CFG")" "$(dirname "$APT")"
     cat > "$CFG" <<'CONF'
@@ -266,6 +268,7 @@ CONF
     done
     wait_apt
     if [[ ! $0 -ef $STATE/release-upgrade.sh ]]; then install -m0700 "$0" "$STATE/release-upgrade.sh"; fi
+    save_sources
     cp "$BOOT_ID" "$STATE/upgrade.boot-id"
     rm -f "$STATE/upgrade.rc"
     systemd-run --unit="$UNIT" --collect --property=Type=exec "$STATE/release-upgrade.sh" run
@@ -308,24 +311,40 @@ restore_settings() {
     done
 }
 
+snapshot_valid() { [[ -s $SNAPSHOT/version && $(cat "$SNAPSHOT/version") == "$(version)" ]]; }
+
+save_sources() {
+    rm -rf "$SNAPSHOT"
+    mkdir -p "$SNAPSHOT/sources.list.d"
+    cp -a "$R/etc/apt/sources.list.d" "$SNAPSHOT/"
+    if [[ -e $R/etc/apt/sources.list ]]; then cp -a "$R/etc/apt/sources.list" "$SNAPSHOT/"; fi
+    sync -f "$SNAPSHOT"
+    version > "$SNAPSHOT/version"
+    sync -f "$SNAPSHOT"
+}
+
+sources_ok() {
+    snapshot_valid || return 0
+    diff -rq -x '*.distUpgrade' "$SNAPSHOT/sources.list.d" "$R/etc/apt/sources.list.d" >/dev/null 2>&1 || return 1
+    if [[ -e $SNAPSHOT/sources.list || -e $R/etc/apt/sources.list ]]; then
+        cmp -s "$SNAPSHOT/sources.list" "$R/etc/apt/sources.list"
+    fi
+}
+
 restore_sources() {
-    local file files=()
-    [[ -f $STATE/upgrade.boot-id && -s $STATE/version.before && $(cat "$STATE/version.before") == "$(version)" ]] || return 0
-    for file in "$R/etc/apt/sources.list.distUpgrade" "$R"/etc/apt/sources.list.d/*.{list,sources}.distUpgrade; do
-        if [[ $file -nt $STATE/upgrade.boot-id ]]; then files+=("$file"); fi
-    done
-    (( ${#files[@]} )) || return 0
-    for file in "${files[@]}"; do cp -f "$file" "${file%.distUpgrade}"; done
-    for file in "$R"/etc/apt/sources.list.d/*.{list,sources}; do
-        if [[ $file -nt $STATE/upgrade.boot-id && ! -e $file.distUpgrade ]]; then
-            mv -f "$file" "$file.onboard-disabled"
-            log "停用升級中新增的來源 $file.onboard-disabled"
-        fi
-    done
-    log "已還原套件來源"
+    local old name
+    snapshot_valid || return 0
+    if ! sources_ok; then
+        old=$(mktemp -d "$STATE/apt-sources.aborted.XXXXXX")
+        for name in sources.list sources.list.d; do
+            if [[ -e $R/etc/apt/$name ]]; then mv "$R/etc/apt/$name" "$old/"; fi
+            if [[ -e $SNAPSHOT/$name ]]; then cp -a "$SNAPSHOT/$name" "$R/etc/apt/"; fi
+        done
+        log "已還原套件來源，換下的檔在 $old"
+    fi
     wait_apt
     apt-get update </dev/null || die "套件來源已還原，但 apt-get update 失敗，請排除後再放棄一次"
-    rm -f "${files[@]}"
+    rm -rf "$SNAPSHOT"
 }
 
 abort_main() {
@@ -627,12 +646,14 @@ cleanup_main() {
     apt-get clean
     rm -rf -- "$R"/tmp/ubuntu-release-upgrader-* "$R"/var/tmp/ubuntu-release-upgrader-*
     rm -f "$R/etc/apt/sources.list.distUpgrade" "$R"/etc/apt/sources.list.d/*.{list,sources}.distUpgrade
+    rm -rf "$SNAPSHOT"
 }
 
 cmd=${1:-}
 case $cmd in
     check|backup|update|start|run|status|finish|precheck|postcheck|cleanup|abort) shift ;;
     wait-apt) [[ $# == 1 ]] || usage; cmd=wait_apt; shift ;;
+    sources-ok) [[ $# == 1 ]] || usage; cmd=sources_ok; shift ;;
     help|-h|--help) usage 0 ;;
     *) usage ;;
 esac
@@ -647,5 +668,5 @@ while (( $# )); do
     shift
 done
 [[ $(id -u) == 0 ]] || die "要用 root 執行(sudo)"
-if [[ $cmd == wait_apt ]]; then wait_apt; exit; fi
+if [[ $cmd == wait_apt || $cmd == sources_ok ]]; then "$cmd"; exit; fi
 "${cmd}_main"
