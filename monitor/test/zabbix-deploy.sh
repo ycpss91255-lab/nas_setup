@@ -241,6 +241,17 @@ cat > "$work/docker" <<'WRAPPER'
 #!/bin/sh
 case " $* " in
     *" compose "*" run "*" setup python - "*) touch /home/nas/api-check ;;
+    *" exec zabbix-db pg_dump "*)
+        if [ -f /home/nas/fail-dump ]; then
+            rm /home/nas/fail-dump
+            exit 1
+        fi ;;
+    *" wait zabbix-setup "*)
+        if [ -f /home/nas/after-up ]; then
+            /opt/docker "$@" >/dev/null
+            kill -KILL "$(cat /home/nas/after-up)"
+            exit 1
+        fi ;;
     *" wait zabbix-alert "*)
         if [ -f /home/nas/fail-alert ]; then
             rm /home/nas/fail-alert
@@ -375,17 +386,17 @@ check "密碼與 token 不變" cmp -s "$work/secrets" "$work/after"
 
 nas cp input/access saved.access
 nas sed -i /super/d input/access
-run_case "沒有 super 時 setup 失敗" 1 deploy here --conf full --replace -y
+run_case "不合規的 access 在換檔前就拒絕" 1 deploy here --conf full --replace -y
 mentions "needs one 'super' line"
 nas mv saved.access input/access
-check "還原 access" nas cmp -s input/access "$dir/access"
+check "保留原本的 access" nas cmp -s input/access "$dir/access"
 healthy
 nas cp input/alert.env saved.env
 nas sed -i 's/192.0.2.22/127.0.0.1/' input/alert.env
-run_case "無效的 syslog 位址使 alert 失敗" 1 deploy here --conf full --replace -y
+run_case "不合規的 alert.env 在換檔前就拒絕" 1 deploy here --conf full --replace -y
 mentions 'SYSLOG_HOST must'
 nas mv saved.env input/alert.env
-check "還原 alert.env" nas cmp -s input/alert.env "$dir/alert.env"
+check "保留原本的 alert.env" nas cmp -s input/alert.env "$dir/alert.env"
 healthy
 
 for kind in link directory; do
@@ -425,21 +436,45 @@ next_image="${server_image%:*}:test-update"
 base="$(nas_docker create "$server_image")"
 next_id="$(nas_docker commit --change 'LABEL test=update' "$base" "$next_image")"
 nas_docker rm -v "$base" >/dev/null
-nas cp "$module/images.lock" saved.lock
-nas cp "$module/compose.yaml" saved.compose
-nas sed -i "s|$server_image|$next_image|g" "$module/compose.yaml" "$module/images.lock"
-nas sed -i "s/$server_id/$next_id/" "$module/images.lock"
+next_server() {
+    nas cp "$module/images.lock" saved.lock
+    nas cp "$module/compose.yaml" saved.compose
+    nas sed -i "s|$server_image|$next_image|g" "$module/compose.yaml" "$module/images.lock"
+    nas sed -i "s/$server_id/$next_id/" "$module/images.lock"
+}
+original_server() {
+    nas mv saved.lock "$module/images.lock"
+    nas mv saved.compose "$module/compose.yaml"
+}
+interrupt_before_start() {
+    nas bash -c '
+        mv() {
+            case "${!#}" in */.deploy-old/started) kill -KILL $$ ;; esac
+            command mv "$@"
+        }
+        source "$0" here --conf full --replace -y
+    ' "$module/deploy.sh"
+}
+interrupt_after_start() {
+    nas bash -c 'echo $$ > after-up; exec bash monitor/zabbix/deploy.sh here --conf full -y'
+}
+next_server
 nas cp input/nodes.yml saved.nodes
 nas bash -c "sed 's/node-1/node-rollback/' saved.nodes >> input/nodes.yml"
+run_case "更新 server 在備份後、啟動前中斷" 137 interrupt_before_start here
+check "尚未記錄新版啟動" nas test ! -e "$dir/.deploy-old/started"
+dump="$(nas awk '$1=="dump" {print $2}' "$dir/.deploy-old/recovery")"
+check "中斷前已備份" nas test -s "$data/dump/$dump"
+sql "CREATE TABLE deploy_test (id integer); INSERT INTO deploy_test VALUES (703)"
 nas touch fail-alert
 nas_docker run -d --name live-db --network zabbix_default --label com.docker.compose.project=zabbix-https \
     -v "$dir/secrets:/s:ro" --entrypoint sh "$postgres_image" \
     -c 'export PGPASSWORD="$(cat /s/db_password)"; while :; do psql -h db -U zabbix -c "SELECT pg_sleep(600)"; sleep 1; done' >/dev/null
-run_case "更新 server 後告警失敗，還原資料庫與舊版" 1 deploy here --conf full --replace -y
+run_case "重跑更新時 alert 失敗，還原最新備份與舊版" 1 deploy here --conf full --replace -y
 mentions 'zabbix-alert 執行失敗'
 omits 還原失敗
-nas mv saved.lock "$module/images.lock"
-nas mv saved.compose "$module/compose.yaml"
+check "還原後保留中斷期間寫入的資料" test "$(sql 'SELECT id FROM deploy_test')" = 703
+original_server
 nas mv saved.nodes input/nodes.yml
 check "dump 目錄權限 700" test "$(nas stat -c %a "$data/dump")" = 700
 dump="$(nas find "$data/dump" -name '*.dump' -type f | sort | tail -1)"
@@ -454,6 +489,30 @@ healthy
 run_case "zabbix-https 專案還有容器時拒絕移除" 1 deploy remove -y
 mentions zabbix-https
 nas_docker rm -f live-db >/dev/null
+
+next_server
+run_case "新版 server 啟動後中斷" 137 interrupt_after_start here
+nas rm after-up
+check "新版 server 已啟動" test "$(nas_docker inspect -f '{{.Image}}' zabbix-server)" = "$next_id"
+check "啟動記錄權限 600" test "$(nas stat -c %a "$dir/.deploy-old/started")" = 600
+sql "INSERT INTO deploy_test VALUES (704)"
+nas touch fail-alert fail-dump
+run_case "還原前備份失敗時保留目前資料庫" 1 deploy here --conf full -y
+mentions '還原前備份失敗'
+check "備份失敗保留 pending" nas test -f "$dir/.deploy-pending"
+check "未切換資料庫" test "$(sql 'SELECT max(id) FROM deploy_test')" = 704
+nas touch fail-alert
+run_case "新版啟動後重跑遇到 alert 失敗" 1 deploy here --conf full -y
+mentions 'zabbix-alert 執行失敗'
+omits 還原失敗
+dump="$(awk '/before-restore.*\.dump$/ {print $NF}' "$work/output")"
+check "列出還原前備份且權限 600" test "$(nas stat -c %a "$dump")" = 600
+check "還原前備份保留新版寫入的資料" nas bash -c '/opt/docker exec -i zabbix-db pg_restore -a -t deploy_test -f - < "$1" | grep -qx 704' _ "$dump"
+check "回到新版啟動前的資料" test "$(sql 'SELECT id FROM deploy_test')" = 703
+sql "DROP TABLE deploy_test"
+check "中斷後還原原版 server" test "$(nas_docker inspect -f '{{.Image}}' zabbix-server)" = "$server_id"
+original_server
+healthy
 
 ids="$(running_ids)"
 nas_docker run -d --name zabbix-https "$python_image" sleep 86400 >/dev/null
@@ -479,6 +538,29 @@ nas mv "$dir/secrets/db_password" saved.db
 unchanged "移除後資料仍在，缺密碼時不可重設" 1 deploy here --conf full -y
 mentions db_password
 nas mv saved.db "$dir/secrets/db_password"
+nas mv "$dir/secrets/admin_password" saved.admin
+unchanged "移除後資料仍在，缺管理員密碼時不可重設" 1 deploy here --conf defaults -y
+mentions admin_password
+nas mv saved.admin "$dir/secrets/admin_password"
+
+next_server
+nas cp input/nodes.yml saved.nodes
+nas bash -c "sed 's/node-1/node-after-remove/' saved.nodes >> input/nodes.yml"
+nas touch fail-alert
+run_case "移除後換新版 server，alert 失敗時還原資料庫並移除容器" 1 deploy here --conf full --replace -y
+mentions 'zabbix-alert 執行失敗'
+mentions '用原本版本的 repo 重跑即可'
+dump="$(awk '/\.dump$/ && !/before-restore/ {print $NF; exit}' "$work/output")"
+check "保留本次更新前的備份" nas test -s "$dump"
+check "還原後移除容器" test -z "$(nas_docker ps -aq --filter label=com.docker.compose.project=zabbix)"
+finished
+original_server
+nas mv saved.nodes input/nodes.yml
+run_case "移除後升級失敗，用原版重新部署" 0 deploy here --conf full -y
+check "已復原移除後新版 setup 的寫入" test "$(sql "SELECT count(*) FROM hosts WHERE host='node-after-remove'")" = 0
+check "原版讀到同一筆歷史資料" test "$sample" = "$(first_sample)"
+healthy
+run_case "切換掛載方式前移除" 0 deploy remove -y
 
 if grep -q '/secrets:/run/zabbix/secrets:ro' "$module/compose.yaml"; then
     variant=file
@@ -550,11 +632,11 @@ check "還原後保留同一筆歷史資料" test "$sample" = "$(first_sample)"
 permissions
 healthy
 sed -i '/super/d' "$restore/access"
-run_case "SSH 更新時 setup 失敗" 1 remote_deploy here
+run_case "SSH 更新時不合規的 access 在換檔前就拒絕" 1 remote_deploy here
 mentions "needs one 'super' line"
 check "SSH 失敗後暫存已清除" test "$before" = "$(temporaries)"
 check "SSH 失敗時程序參數沒有密碼" test ! -e "$work/leak"
-check "SSH 更新失敗還原 access" nas cmp -s /data/previous/access "$dir/access"
+check "SSH 更新失敗保留原本的 access" nas cmp -s /data/previous/access "$dir/access"
 healthy
 
 cat > "$work/ssh" <<'SSH_WRAPPER'
