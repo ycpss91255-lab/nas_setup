@@ -21,6 +21,7 @@ ADMIN_PUBKEY=$T/key.pub
 CLASS_cluster_ALLOW=grp-a
 CLASS_cluster_SUDO=grp-a
 CONF
+    printf '#!/bin/bash\n[ "$1" = list-units ]\n' > /usr/local/bin/systemctl; chmod +x /usr/local/bin/systemctl
     useradd -m -s /bin/bash -G sudo installer
     printf 'installer:Inst-pw-1x\n' | chpasswd
     printf 'Inst-pw-1x\n' > "$T/lpw"; chmod 600 "$T/lpw"
@@ -45,6 +46,7 @@ CONF
     setup_done
 }
 teardown() {
+    rm -f /usr/local/bin/systemctl
     setup_ok || return 0
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     rm -f /etc/sudoers.d/90-test
