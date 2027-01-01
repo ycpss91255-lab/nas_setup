@@ -87,7 +87,7 @@ bash sim-watchdog/deploy.sh remove --nas SSH名稱
 
 每個已成立的事件在確認恢復後，會送出 `local0.err`，由 NAS Syslog 寄出一封告警信。其他訊息都使用 `local0.notice`。
 
-恢復信若送不到 NAS Syslog，會保存在狀態目錄的 `pending-mail`。寫入待寄檔後會先保存已清除的事件狀態再送出。之後每次檢查到外網正常時都會重送，送達後才刪除檔案。
+恢復信會依序加到狀態目錄的 `pending-mail` 末尾，每行一封。寫入後會先保存已清除的事件狀態，再依序逐封送出。每送出一封就移除該行，全部送完後刪除檔案。若傳送失敗，會保留該封和後續的信，等下次檢查到外網正常時再補寄。
 
 > Lab uplink was down from 2026-12-01 08:00:00 to 2026-12-01 08:07:00, SIM router recovery attempts: 2.
 
