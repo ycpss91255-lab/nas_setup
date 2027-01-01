@@ -6,7 +6,7 @@ usage() {
 用法
   bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> [選項]
 
-linger 留下的管理程序、Docker 服務與登入畫面可放行。
+linger 留下的管理程序、使用者服務與登入畫面可放行。
 其他使用者的工作階段、工作程序或執行中的工作容器會擋下移除。
 NFS 允許名單只剩這台時，預檢會停止。
 Docker socket 權限不符 root:docker 660 時，install-docker-access.sh 會停止。
@@ -85,7 +85,7 @@ check_host() {
             (uid < 60578 || uid > 60705) && (uid < 61184 || uid > 65519)
     }'
     processes="$(ps -eo uid=,user:256=,unit=,uunit=,comm= | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
-        $3 == ("user@" $1 ".service") && ($4 == "init.scope" || $4 == "docker.service") {next}
+        $3 == ("user@" $1 ".service") && ($4 == "init.scope" || $4 ~ /\.service$/) {next}
         eligible($1, $2) && !seen[$2]++ {print $2}')"
     if command -v loginctl >/dev/null; then
         candidates="$(loginctl list-sessions --no-legend | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
@@ -105,6 +105,10 @@ check_host() {
     if [[ -n $users ]]; then echo "其他登入者：$users"; blocked=1; fi
     if [[ -n $processes ]]; then echo "仍有程序的帳號：$processes"; blocked=1; fi
     if [[ -n $sessions ]]; then echo "其他工作階段：$sessions"; blocked=1; fi
+    if ((blocked)); then
+        printf '%s\n' "$users" "$processes" "${sessions// /$'\n'}" |
+            awk 'NF && !seen[$1]++ {print "可用 loginctl terminate-user " $1 " 結束該帳號的程序"}'
+    fi
     if [[ -n $rootless ]]; then echo "rootless 容器：$rootless"; blocked=1; fi
     if [[ -n $other ]]; then echo "其他系統容器：$other"; blocked=1; fi
     if [[ -n $moby && ! -S /var/run/docker.sock ]]; then
@@ -132,9 +136,11 @@ module() {
 }
 
 here() {
+    local check_only=0
     ((EUID == 0)) || die "here 需要 root"
     while (($#)); do
         case "$1" in
+            --check-only) check_only=1; shift; continue ;;
             --name) NAME="${2:?}" ;;
             --admin) ADMIN="${2:?}" ;;
             *) die "here 不接受 $1" ;;
@@ -143,6 +149,7 @@ here() {
     done
     check_name
     check_host here
+    if ((check_only)); then return 0; fi
     module monitor/client/remove-gpu-exporter.sh here
     module monitor/client/remove-node-exporter.sh here
     if [[ -e /etc/audit/rules.d/50-nas-audit.rules || -e /etc/profile.d/nas-history.sh ||
@@ -169,7 +176,7 @@ here() {
     if [[ -d /var/lib/rootless-docker ]]; then echo "/var/lib/rootless-docker 存在"; else echo "/var/lib/rootless-docker 不存在"; fi
 }
 
-if [[ ${1:-} == here && ( ${2:-} == --name || ${2:-} == --admin ) ]]; then
+if [[ ${1:-} == here && ( ${2:-} == --name || ${2:-} == --admin || ${2:-} == --check-only ) ]]; then
     shift
     here "$@"
     exit 0
@@ -257,8 +264,16 @@ network=(bash "$ROOT/network/add-host.sh" remove "$NAME" --config "$AH_CONF")
 plan="$("${network[@]}" --dry-run </dev/null)" || { echo "$plan"; die "add-host 預檢失敗"; }
 network_status=要做
 if [[ $plan == *"沒有 $NAME 的設定，沒有變更"* ]]; then network_status=已經沒有; fi
-plan_ip="$(awk '/^IP:/{sub(/^IP:/,"",$1); print $1}' <<< "$plan")"
-if [[ $plan_ip == 無 ]]; then plan_ip=""; fi
+plan_field() {
+    awk -v key="$1:" '/^(IP|MAC):/ {
+        for (i=1; i<=NF; i++) if (index($i, key)==1) {
+            value=substr($i, length(key)+1)
+            if (value!="無") print value
+        }
+    }' <<< "$2"
+}
+plan_ip="$(plan_field IP "$plan")"
+plan_mac="$(plan_field MAC "$plan")"
 resolved="$(getent hosts "$ALIAS" 2>/dev/null | awk 'NR==1{print $1}' || true)"
 IP=${plan_ip:-${resolved:-${IP_ARG:-$saved}}}
 [[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
@@ -268,15 +283,14 @@ IP=${plan_ip:-${resolved:-${IP_ARG:-$saved}}}
 for octet in ${IP//./ }; do ((10#$octet <= 255)) || die "IPv4 格式不正確 $IP"; done
 [[ -z $IP_ARG || $IP_ARG == "$IP" ]] || die "--ip 與查到的 $IP 不同"
 if [[ $saved == "$IP" && $completed == "done" ]]; then DONE_HOST=1; fi
-if [[ -z $plan_ip || -n $IP_ARG || -n $saved && -n ${A[DNS_HOSTS]:-} ]]; then
+check_ip_owner() {
+    local dns dhcpd_conf dhcpd
     [[ ${A[DNS_HOSTS]:-} =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DNS_HOSTS 不正確"
     dns="$(rssh "cat ${A[DNS_HOSTS]}")" || die "讀不到 NAS DNS"
     awk -v ip="$IP" -v alias="$ALIAS" -v fqdn="$NAME.${A[DOMAIN]:-}" '
         {sub(/#.*/, "")}
         $1==ip {for(i=2;i<=NF;i++) if($i!=alias && $i!=fqdn) exit 1}
     ' <<< "$dns" || die "$IP 在 NAS DNS 屬於別的名稱"
-fi
-if [[ -z $plan_ip ]]; then
     dhcpd_conf=${A[DHCPD_CONF]:-}
     if [[ -z $dhcpd_conf ]]; then
         [[ ${A[DHCP_IF]:-} =~ ^[A-Za-z0-9._-]+$ ]] || die "DHCP_IF 不正確"
@@ -285,29 +299,42 @@ if [[ -z $plan_ip ]]; then
     [[ $dhcpd_conf =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DHCPD_CONF 不正確"
     dhcpd="$(rssh "cat $dhcpd_conf")" || die "讀不到 NAS DHCP 設定 $dhcpd_conf"
     python3 -c '
+import re
 import shlex
 import sys
 
-tokens = shlex.shlex(sys.stdin, posix=True, punctuation_chars="{};")
+ip, name = sys.argv[1:]
+config = re.sub(r"(?m)^([^#\n]*)#dev_name[ \t]+(\"[^\"\n]*\")[ \t]*;?", r"\1 dev_name \2;", sys.stdin.read())
+tokens = shlex.shlex(config, posix=True, punctuation_chars="{};")
 tokens.whitespace_split = True
 statement = []
 blocks = []
+host = None
 for token in tokens:
     if token[0:1] not in ("{", "}", ";"):
         statement.append(token)
         continue
     for mark in token:
         if mark == "{":
-            blocks.append(statement[:1] == ["host"])
+            blocks.append(host)
+            if statement[:1] == ["host"]:
+                host = {"name": statement[1], "matched": False}
         elif mark == "}":
-            blocks.pop()
-        elif any(blocks) and statement == ["fixed-address", sys.argv[1]]:
-            sys.exit(f"NAS DHCP 仍有保留 IP {sys.argv[1]} 的 host 區塊")
+            parent = blocks.pop()
+            if host is not parent and host["matched"] and host["name"] != name:
+                sys.exit(f"NAS DHCP 保留 IP {ip} 的 host 區塊屬於別的名稱")
+            host = parent
+        elif host is not None:
+            if statement[:1] == ["dev_name"]:
+                host["name"] = statement[1]
+            elif statement == ["fixed-address", ip]:
+                host["matched"] = True
         statement.clear()
 if blocks:
     sys.exit("DHCP 設定的區塊未結束")
-' "$IP" <<< "$dhcpd" || die "NAS DHCP 預檢失敗"
-fi
+' "$IP" "$NAME" <<< "$dhcpd" || die "NAS DHCP 預檢失敗"
+}
+check_ip_owner
 
 echo "移除預覽 $NAME（$IP）"
 echo "$plan"
@@ -464,7 +491,7 @@ if [[ -n $shares || $z_status == 要做 ]]; then
     [[ $NAS_USER =~ ^[A-Za-z0-9._-]+$ ]] || die "請用 --nas-user 指定有效的 NAS 帳號"
     command -v setsid >/dev/null || die "找不到 setsid"
 fi
-if [[ $host_status == 要做 && -z $SUDO_PW ]]; then
+if [[ $OFFLINE == 0 && -z $SUDO_PW ]]; then
     ask_secret "$ADMIN 的 sudo" sudo
     SUDO_PW="$WORK/sudo"
 fi
@@ -479,27 +506,33 @@ save_state() {
 }
 
 remove_remote() {
-    local dir rc=0
+    local dir rc=0 mode=here
+    if ((DONE_HOST)); then mode="here --check-only"; fi
     dir="$("${HOST_SSH[@]}" 'mktemp -d /tmp/remove-host.XXXXXX' </dev/null)" || die "主機端建立暫存目錄失敗"
     [[ $dir =~ ^/tmp/remove-host\.[a-zA-Z0-9]{6}$ ]] || die "主機端暫存目錄不正確"
     REMOTE=$dir
     tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' \
         -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh |
         "${HOST_SSH[@]}" "tar -xf - -C $dir" || die "複製主機端腳本失敗"
-    head -n1 -- "$SUDO_PW" | "${HOST_SSH[@]}" "sudo -S -p '' bash $dir/onboard/remove-host.sh here --name $NAME --admin $ADMIN" || rc=$?
+    head -n1 -- "$SUDO_PW" | "${HOST_SSH[@]}" "sudo -S -p '' bash $dir/onboard/remove-host.sh $mode --name $NAME --admin $ADMIN" || rc=$?
     if ((rc == 3)); then exit 3; fi
     ((rc == 0)) || die "主機端移除或 sudo 失敗，NAS 尚未修改"
-    save_state "done"
+    if ((!DONE_HOST)); then save_state "done"; fi
     "${HOST_SSH[@]}" "rm -rf -- $dir" </dev/null || die "主機端刪除暫存目錄失敗"
     REMOTE=""
 }
 
-if [[ $host_status == 要做 ]]; then
+if ((!OFFLINE)); then
     remove_remote
-    host_status=完成
+    if ((!DONE_HOST)); then host_status=完成; fi
 elif ((!DONE_HOST)); then
     save_state pending
 fi
+
+latest="$("${network[@]}" --dry-run </dev/null)" || die "add-host 複查失敗，請重新預覽"
+latest_ip="$(plan_field IP "$latest")"
+latest_mac="$(plan_field MAC "$latest")"
+[[ $latest_ip == "$plan_ip" && $latest_mac == "$plan_mac" ]] || die "IP 或 MAC 已變更，請重新預覽"
 
 auth=(--user "$NAS_USER" --password-file "$NAS_PW" --yes)
 if [[ $z_status == 要做 ]]; then
