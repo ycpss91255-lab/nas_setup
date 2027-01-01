@@ -17,6 +17,7 @@ setup() {
     cat > "$S/run.py" <<'PY'
 import ast
 import datetime
+import fcntl
 import os
 from pathlib import Path
 import pwd
@@ -59,6 +60,15 @@ def audit(event, args):
 sys.addaudithook(audit)
 offset = datetime.timedelta(days=int(os.environ.get("ADVANCE_DAYS", "0")))
 time.time = lambda: float(os.environ["NOW"]) + offset.total_seconds()
+
+def sleep(seconds):
+    lock = (root / "state/history.json.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        (root / "slept").write_text(str(seconds))
+
+time.sleep = sleep
 
 class DateTime(datetime.datetime):
     @classmethod
@@ -178,6 +188,17 @@ alerts() {
         diff -r "$S/before" "$logs"
     done
     [ "$(wc -l < "$S/calls")" -eq 3 ]
+    [ ! -e "$S/slept" ]
+}
+
+@test "時鐘回調數分鐘仍算同一事件，不重複寄信" {
+    later=$((NOW + 300))
+    printf '{"started":%s.0,"last_active":%s.0,"pending":null}\n' "$later" "$later" > "$state"
+    echo 90 > "$S/usage"
+    for _ in 1 2; do
+        cleanup_run --space-only
+        [ ! -s "$S/wire" ]
+    done
 }
 
 @test "每分鐘檢查剛達門檻時先刪過期檔，空間足夠就不提前刪除也不寄信" {
@@ -190,6 +211,7 @@ alerts() {
     [ "$(wc -l < "$S/calls")" -eq 1 ]
     [ "$(wc -l < "$S/wire")" -eq 1 ]
     grep '^<30>.*過期紀錄 1 個.*提前刪除 0 個' "$S/wire"
+    [ "$(<"$S/slept")" -eq 15 ]
     alerts 0
 }
 
@@ -442,6 +464,26 @@ PY
     check_state
     ADVANCE_DAYS=8 cleanup_run
     recovered 'Syslog storage: back to normal;'
+}
+
+@test "待寄的信超過七天後又達門檻，改寄新事件的發生信" {
+    echo 90 > "$S/usage"
+    touch "$S/offline"
+    cleanup_run --space-only
+    rm "$S/offline"
+    ADVANCE_DAYS=8 cleanup_run --space-only
+    alerts 1
+    check_state 8 8
+    echo 50 > "$S/usage"
+    touch "$S/offline"
+    ADVANCE_DAYS=16 cleanup_run --space-only
+    grep -F 'back to normal' "$state"
+    rm "$S/offline"
+    echo 90 > "$S/usage"
+    ADVANCE_DAYS=17 cleanup_run --space-only
+    alerts 1
+    grep '^<27>.*space reached 90% and there are no old logs' "$S/wire"
+    check_state 17 17
 }
 
 @test "每分鐘檢查的判讀、讀取、刪除、狀態寫入及整體失敗警告只送標準錯誤" {
