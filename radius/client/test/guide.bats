@@ -719,7 +719,7 @@ list_item_glued_to_paragraph() {
 
 @test "Linux 圖形介面與指令設定都說明之後跳出信任憑證要選否並告訴管理員" {
     doc="$(chapter Linux)"
-    warn='連線時如果跳出視窗，問要不要信任憑證或繼續連線：
+    warn='連線時如果跳出詢問憑證的視窗：
 
 1. 選「否(No)」。
 2. 告訴實驗室管理員。'
@@ -868,7 +868,7 @@ PY
 @test "說明文字用全形標點(程式碼和連結網址除外)" {
     run python3 -I -c '
 import re, sys, pathlib
-TOKEN = re.compile(r"(`[^`]*`|\]\([^)]*\)|(?<=[一-鿿） CS`…？.])\([A-Za-z][^()，（）「」]*(?:\([^()]*\))?\))")
+TOKEN = re.compile(r"(`[^`]*`|\]\([^)]*\)|(?<=[一-鿿） CSi`…？.])\([A-Za-z][^()，（）「」]*(?:\([^()]*\))?\))")
 for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     fence = False
     for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):

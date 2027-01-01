@@ -42,7 +42,7 @@ teardown() { rm -rf "$T"; }
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     run grep -c 'PRIVATE KEY' "$T/out/nas/nas-ca.crt"
     [ "$output" = 0 ]
-    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Sample Leaf' -addext basicConstraints=critical,CA:FALSE -keyout "$T/k" -out "$T/leaf" 2>/dev/null
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/O=CA:TRUE/CN=Sample Leaf' -addext basicConstraints=critical,CA:FALSE -keyout "$T/k" -out "$T/leaf" 2>/dev/null
     run bash "$N" --nas-host nas.example.org --nas-ca "$T/leaf" --out "$T/out2"
     [ "$status" -ne 0 ]
     [ ! -e "$T/out2" ]
