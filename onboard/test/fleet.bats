@@ -547,9 +547,14 @@ pty_fleet() {
 
 @test "fleet 多台:密碼只問一次,每台都用同一個密碼" {
     fx host-a; fx host-b; echo 1000 > "$T/hosts/host-a.uid"; echo 1000 > "$T/hosts/host-b.uid"; multi_ssh
+    printf '#!/bin/bash\nenv >> "%s/log/stty-env"\nexec %s "$@"\n' "$T" "$(command -v stty)" > "$T/bin/stty"
+    chmod +x "$T/bin/stty"
+    export mh_value=x mh_part=x SUDO_PW=x
     pty_fleet good --hosts host-a,host-b
     echo "$output"
     [ "$status" -eq 0 ]
+    [ -s "$T/log/stty-env" ]
+    ! grep -Eq '=good$' "$T/log/stty-env" || false
     [ "$(grep -o 'sudo 密碼' <<< "$output" | wc -l)" -eq 1 ]
     grep -q '^| host-b | Ubuntu' <<< "$(tr -d '\r' <<< "$output")"
     ! calls | grep -q good || false

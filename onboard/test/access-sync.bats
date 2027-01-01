@@ -951,6 +951,12 @@ case "$all" in *"access-sync-host ${WAITFOR:-none} "*) skip='' ;; *) skip=1 ;; e
 STUB
       echo 'if [ -z "$skip" ]; then'; meet_code; echo fi
       printf 'if [ -e "%s/hang-$meet" ] && [[ "$all" == *"access-sync-host apply "* ]]; then : > "%s/started"; exec sleep 60; fi\n' "$T" "$T"
+      cat <<'STUB'
+if [ -e "$T/race-$meet" ] && [[ "$all" == *"access-sync-host collect"* ]]; then
+    if [ -e "$T/race-seen" ]; then sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins/' "$T/hosts/$meet/etc/sssd/sssd.conf"; fi
+    : > "$T/race-seen"
+fi
+STUB
       printf 'exec "%s/bin/ssh-real" "$@"\n' "$T"
     } > "$T/bin/ssh-new"
     chmod +x "$T/bin/ssh-new"
@@ -1004,6 +1010,17 @@ STUB
     [ "$before" = "$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)" ]
     [ "$(grep -c ' apply$' "$T/log/order")" -eq 2 ]
     [ "$(grep -o '^== host-.' <<< "$output" | tr -d '\n')" = '== host-1== host-2== host-3== host-4== host-5' ]
+}
+
+@test "apply 多台:檢查後第一台被別人改好時停下，其他台不動" {
+    many host-1 host-2 host-3 host-4
+    touch "$T/race-host-1"
+    run_sync apply --csv "$T/a.csv" --hosts host-1,host-2,host-3,host-4
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"可能有人同時在改"* ]]
+    not_applied="$(grep -c ' apply$' "$T/log/order" || true)"
+    [ "$not_applied" -eq 0 ]
 }
 
 @test "apply 多台:第一台驗證失敗時還原，其他台不動，結束碼 1" {
