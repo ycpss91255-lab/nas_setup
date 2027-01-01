@@ -49,7 +49,7 @@ bash security/vpn-check.sh --config /path/to/vpn-check.conf --hosts host-a,host-
 | 遠端桌面 | AnyDesk、RustDesk、TeamViewer 等。只列出，不算例外 |
 | 已允許 | 符合設定檔的 `ALLOW` |
 | 沒讀到的項目 | 連不上、逾時或權限不足。不代表沒有 VPN |
-| 例外主機 | 有執行中的 VPN、有沒讀到的項目，或設定為跳過 |
+| 例外主機 | 有執行中的 VPN 或打洞程式、有沒讀到的項目，或設定為跳過 |
 
 最後一行是總台數、通過和例外。結束碼 0 是全部通過，1 是有例外，2 是參數或設定錯誤。
 

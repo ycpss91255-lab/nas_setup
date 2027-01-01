@@ -15,8 +15,8 @@ usage() {
   -h, --help         顯示說明
 
 結束碼
-  0 全部讀完，沒有執行中的 VPN
-  1 有執行中的 VPN，或有主機沒檢查完
+  0 全部讀完，沒有執行中的 VPN 或打洞程式
+  1 有執行中的 VPN 或打洞程式，或有主機沒檢查完
   2 參數或設定錯誤
 TXT
 }
@@ -89,7 +89,7 @@ read_host() {
     fi
     if (( run || gaps )); then
         line=$host
-        (( run )) && line+="  執行中的 VPN $run 項"
+        (( run )) && line+="  執行中的 VPN 或打洞程式 $run 項"
         (( gaps )) && line+="  沒讀到 $gaps 項"
         exceptions+=("$line")
     else

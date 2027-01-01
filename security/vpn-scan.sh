@@ -6,7 +6,7 @@ R=${VPN_SCAN_ROOT:-}
 (( EUID == 0 )) || { echo '需要 root' >&2; exit 1; }
 [[ ${VPN_SCAN_CHILD:-} ]] || VPN_SCAN_CHILD=1 exec timeout -k 10 "${VPN_SCAN_LIMIT:-900}" bash "$0"
 
-NAMES='tailscaled?|derper|headscale|wg|wg-quick|wireguard(-go)?|boringtun(-cli)?|amneziawg(-go)?|openvpn3?|openvpn3-.*|openvpn-(client|server)|zerotier(-one|-cli)?|cloudflared|warp-(svc|cli|taskbar)|frpc|frps|ngrok|nebula|netbird(-ui)?|netclient|twingated?|softether.*|vpn(client|server|bridge|cmd|c|agentd?)|hamachid?|v2ray|v2raya|xray|sing-box|clash(-verge.*|-meta.*|-premium.*|-linux.*)?|mihomo|hysteria2?|tuic-(client|server)|trojan(-go)?|ss-(local|redir|server|tunnel)|ssserver|sslocal|shadowsocks.*|chisel|rathole|tincd?|n2n|supernode|protonvpn.*|nordvpnd?|mullvad.*|expressvpnd?|surfshark.*|windscribe.*|openconnect|ocserv|gpclient|globalprotect.*|pangp.*|openfortivpn|forticlient.*|charon(-nm|-systemd)?|strongswan.*|swanctl|xl2tpd|pptpd?|pppd|sshuttle|tun2socks|iodined?|innernet|firezone.*|easytier.*|tor|autossh|bore|npc|nps|gost|cpolar|natapp|localxpose|loclx|pinggy|playit.*|zrok|ziti(-edge-tunnel|-router)?|inlets(-pro)?|tunnelto|pagekite|sshx|tmate|gs-netcat|code-tunnel|openp2p'
+NAMES='tailscaled?|derper|headscale|wg|wg-quick|wireguard(-go)?|boringtun(-cli)?|amneziawg(-go)?|openvpn3?|openvpn3-.*|openvpn-(client|server)|zerotier(-one|-cli)?|cloudflared|warp-(svc|cli|taskbar)|frpc|frps|ngrok|nebula|netbird(-ui)?|netclient|twingated?|softether.*|vpn(client|server|bridge|cmd|c|agentd?)|hamachid?|v2ray|v2raya|xray|sing-box|clash(-verge.*|-meta.*|-premium.*|-linux.*)?|mihomo|hysteria2?|tuic-(client|server)|trojan(-go)?|ss-(local|redir|server|tunnel)|ssserver|sslocal|shadowsocks.*|chisel|rathole|tincd?|n2n|supernode|protonvpn.*|nordvpnd?|mullvad.*|expressvpnd?|surfshark.*|windscribe.*|openconnect|ocserv|gpclient|globalprotect.*|pangp.*|openfortivpn|forticlient.*|charon(-nm|-systemd)?|strongswan.*|swanctl|xl2tpd|pptpd?|pppd|sshuttle|tun2socks|iodined?|innernet|firezone.*|easytier.*|tor|autossh|bore|npc|gost|cpolar|natapp|localxpose|loclx|pinggy|playit.*|zrok|ziti(-edge-tunnel|-router)?|inlets(-pro)?|tunnelto|pagekite|sshx|tmate|gs-netcat|code-tunnel|openp2p'
 DESKTOPS='anydesk|rustdesk|teamviewer.*|todesk.*|sunlogin.*|parsecd?|nxserver(\.bin)?|chrome-remote-desktop.*|dwagent|dwagsvc|splashtop.*'
 PACKAGES='tailscale|wireguard(-tools|-go|-dkms)?|amneziawg.*|openvpn3?(-client)?|zerotier-one|strongswan(-starter|-swanctl)?|libreswan|xl2tpd|pptpd|cloudflared|cloudflare-warp|frp[cs]?|ngrok|nebula|netbird(-ui)?|twingate.*|softether.*|logmein-hamachi|v2raya?|xray|sing-box|clash.*|mihomo|hysteria|trojan(-go)?|shadowsocks.*|sshuttle|tinc|n2n|nordvpn.*|protonvpn.*|proton-vpn.*|mullvad.*|expressvpn|openconnect|ocserv|openfortivpn|forticlient|globalprotect.*|vpnc|iodine|chisel|tor|autossh|gost|cpolar|zrok|ziti.*|pagekite|tmate'
 IMAGES='(^|[^a-z0-9])(tailscale|derper|headscale|wireguard|wg-easy|amneziawg|openvpn|zerotier|cloudflared|frpc|frps|ngrok|netbird|nebula|softether|strongswan|ipsec|gluetun|xray|v2ray|v2raya|sing-box|clash|mihomo|shadowsocks|hysteria|trojan|openconnect|ocserv|rathole|chisel|bore|gost|cpolar|localxpose|playit|zrok|ziti|inlets|pagekite|openp2p)([^a-z0-9]|$)'
@@ -245,7 +245,7 @@ reverse_ssh() {
                 [BbcDEeFIiJLlmOopPQSW])
                     value=$flags flags=
                     if [[ ! $value ]]; then value=${1:-}; shift; fi
-                    [[ $flag == o && ${value,,} == remoteforward* ]] && return 0 ;;
+                    [[ $flag == o && ${value,,} =~ ^[[:space:]]*remoteforward ]] && return 0 ;;
             esac
         done
     done
@@ -271,7 +271,7 @@ scan_processes() {
         hit='' desktop=''
         for word; do
             [[ ${word,,} =~ ^($NAMES)(\.exe|\.py|\.appimage)?$ ]] && hit=$word
-            [[ ${word,,} =~ ^($DESKTOPS)$ ]] && desktop=$word
+            [[ ${word,,} =~ ^($DESKTOPS)(\.exe|\.appimage)?$ ]] && desktop=$word
         done
         [[ $hit ]] && emit RUN 程序 "$(runner "$p")" "$hit" "程式 $exe"
         [[ $desktop ]] && emit DESK 程序 "$(runner "$p")" "$desktop" 執行中
@@ -462,7 +462,7 @@ scan_files() {
         while IFS=$'\t' read -r user line; do
             [[ $line ]] || continue
             file=${line##*/} kind=INST
-            [[ ${file,,} =~ ^($DESKTOPS)$ ]] && kind=DESK
+            [[ ${file,,} =~ ^($DESKTOPS)(\.exe|\.appimage)?$ ]] && kind=DESK
             emit "$kind" 檔名 "$user" "$file" "${line#"$R"}"
         done <<< "$out"
         judge 檔名 "${path#"$R"}" "$rc" 1
