@@ -7,13 +7,15 @@ usage() {
 
 用法:
   bash ssh-guide.sh collect --hosts FILE [--password-file FILE]
-  bash ssh-guide.sh build --template FILE --map FILE --access FILE --out DIR [--pdf-cmd CMD] [--strict]
+  bash ssh-guide.sh hostkeys --hosts FILE --domain DOMAIN
+  bash ssh-guide.sh build --template FILE --map FILE --access FILE --known-hosts FILE --out DIR [--pdf-cmd CMD] [--strict]
   bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR --gid-host ADDR [--admin-group NAME] [--dry-run|--diff]
 
   collect  主機清單每行「主機名稱 ssh目的地」。輸出以 Tab 分隔的主機名稱與群組清單，有略過時回傳 3。
-  build    對照檔每行「代號=群組」。每個代號產生 README.md 並複製 user-ssh-key.sh。轉檔指令從 stdin 讀 README.md 的 tar，從 stdout 回傳 README.pdf 的 tar。
+  hostkeys 使用相同主機清單，透過已驗證的 SSH 連線輸出 known_hosts，略過主機時回傳 3。
+  build    對照檔每行「代號=群組」。每個代號產生 README.md、known_hosts 並複製 user-ssh-key.sh。轉檔指令從 stdin 讀 README.md 的 tar，從 stdout 回傳 README.pdf 的 tar。
            --strict 要求範本與主機清單的主機名稱完全一致。
-  publish  發布 README.md、README.pdf 和 user-ssh-key.sh 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。--diff 連線唯讀比對內容、擁有者及 ACL。
+  publish  發布 README.md、README.pdf、known_hosts 和 user-ssh-key.sh 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。--diff 連線唯讀比對內容、擁有者及 ACL。
 TXT
     exit "${1:-1}"
 }
@@ -21,7 +23,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD="" STRICT=0
-NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0
+NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0 DOMAIN="" KNOWN=""
 CODES=()
 declare -A GROUP_MAP=() GIDS=()
 
@@ -35,7 +37,9 @@ parse() {
         esac
         [[ -n ${2:-} ]] || die "參數不完整:$1"
         case "$ACTION:$1" in
-            collect:--hosts) HOSTS=$2 ;;
+            hostkeys:--domain) DOMAIN=$2 ;;
+            build:--known-hosts) KNOWN=$2 ;;
+            collect:--hosts|hostkeys:--hosts) HOSTS=$2 ;;
             collect:--password-file) PASSWORD_FILE=$2 ;;
             build:--template) TEMPLATE=$2 ;;
             build:--access) ACCESS=$2 ;;
@@ -62,14 +66,35 @@ read_config() {
     fi
 }
 
+read_hostkeys() {
+    ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -- "$2" \
+        'cat /etc/ssh/ssh_host_*_key.pub' </dev/null |
+        LC_ALL=C awk -v host="$1.$DOMAIN" '
+            $1 ~ /^(ssh-ed25519|ecdsa-sha2-[a-zA-Z0-9-]+|ssh-rsa)$/ &&
+            $2 ~ /^[A-Za-z0-9+\/]+=?=?$/ && length($2) % 4 == 0 {
+                print tolower(host), $1, $2
+                valid = 1
+            }
+            END { if (!valid) exit 1 }
+        '
+}
+
 collect() {
-    local host target extra groups status=0
+    local host target extra groups keys status=0
+    [[ $ACTION != hostkeys || -n $DOMAIN ]] || die "要給 --domain"
     [[ -f $HOSTS && -r $HOSTS ]] || die "讀不到主機清單:$HOSTS"
     [[ -z $PASSWORD_FILE || ( -f $PASSWORD_FILE && -r $PASSWORD_FILE ) ]] || die "讀不到密碼檔:$PASSWORD_FILE"
     while read -r host target extra || [[ -n $host ]]; do
         [[ -z $host || $host == '#'* ]] && continue
         [[ -n $target && -z $extra ]] || die "主機清單格式不對:$host"
-        if groups=$(read_config "$target" | awk '
+        if [[ $ACTION == hostkeys ]]; then
+            if keys=$(read_hostkeys "$host" "$target"); then
+                printf '%s\n' "$keys"
+            else
+                echo "略過 $host:連線失敗或沒有有效的主機公鑰" >&2
+                status=3
+            fi
+        elif groups=$(read_config "$target" | awk '
             /^[[:space:]]*simple_allow_groups[[:space:]]*=/ {
                 sub(/^[^=]*=[[:space:]]*/, "")
                 sub(/[[:space:]]+$/, "")
@@ -100,6 +125,32 @@ load_map() {
         GROUP_MAP[$code]=$group
     done < "$MAP"
     (("${#CODES[@]}")) || die "對照檔是空的"
+}
+
+filter_keys() {
+    awk '
+        FILENAME == ARGV[1] {
+            if (!/\|/) { col = 0; next }
+            n = split($0, cells, /\|/)
+            for (i = 1; i <= n; i++) {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", cells[i])
+                if (cells[i] == "完整名稱") col = i
+            }
+            if (col && cells[col] ~ /^`[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z0-9-]+`$/)
+                wanted[tolower(substr(cells[col], 2, length(cells[col])-2))] = 1
+            next
+        }
+        !NF || /^[[:space:]]*#/ { next }
+        $1 ~ /^[|@]/ || $1 ~ /,/ {
+            print "錯誤:known_hosts 格式不支援:" $1 > "/dev/stderr"
+            exit 1
+        }
+        tolower($1) in wanted { print; found[tolower($1)] = 1 }
+        END {
+            for (host in wanted)
+                if (!(host in found)) print "警告:known_hosts 缺少 " host > "/dev/stderr"
+        }
+    ' "$WORK/$1/README.md" - < "$KNOWN" > "$WORK/$1/known_hosts"
 }
 
 render() {
@@ -172,6 +223,7 @@ render() {
     ' "${inputs[@]}"
     for code in "${CODES[@]}"; do
         sed -f "$WORK/$code/filter" -- "$TEMPLATE" > "$WORK/$code/README.md"
+        filter_keys "$code"
         cp -- "$(dirname "$0")/user-ssh-key.sh" "$WORK/$code/user-ssh-key.sh"
         rm -- "$WORK/$code/filter"
     done
@@ -195,6 +247,7 @@ convert_pdf() {
 build() {
     local code
     [[ -f $TEMPLATE && -r $TEMPLATE ]] || die "讀不到範本:$TEMPLATE"
+    [[ -f $KNOWN && -r $KNOWN ]] || die "請用 --known-hosts 指定可讀的檔案:$KNOWN"
     [[ -f $ACCESS && -r $ACCESS ]] || die "讀不到登入清單:$ACCESS"
     WORK=$(mktemp -d)
     trap 'rm -rf -- "$WORK"' EXIT
@@ -204,6 +257,7 @@ build() {
         [[ ! -L $OUT/$code ]] || die "子資料夾是符號連結:$OUT/$code"
         mkdir -p -- "$OUT/$code"
         mv -fT -- "$WORK/$code/README.md" "$OUT/$code/README.md"
+        mv -fT -- "$WORK/$code/known_hosts" "$OUT/$code/known_hosts"
         mv -fT -- "$WORK/$code/user-ssh-key.sh" "$OUT/$code/user-ssh-key.sh"
         if [[ -n $PDF_CMD ]]; then
             mv -fT -- "$WORK/.pdf/$code/README.pdf" "$OUT/$code/README.pdf"
@@ -276,7 +330,7 @@ SH
 }
 
 remote_commands() {
-    local i code file hash args
+    local i code file hash args sources targets
     local checks=()
     cat <<SH
 set -eu
@@ -332,6 +386,12 @@ SH
     for i in "${!CODES[@]}"; do
         code=${CODES[i]}
         if ((!DRY)); then echo "if [ \"\$update$i\" = 1 ]; then"; fi
+        sources=""
+        targets=""
+        for file in "${GUIDE_FILES[@]}"; do
+            sources+=" \"\$tmp/$code/$file\""
+            targets+=" './$code/$file'"
+        done
         cat <<SH
 gid=\$gid$i
 mkdir -p './$code'
@@ -340,10 +400,10 @@ setfacl -b './$code'
 chmod 700 './$code'
 setfacl -k './$code'
 setfacl -m 'u::rwx,g::---,o::---' './$code'
-mv "\$tmp/$code/README.md" "\$tmp/$code/README.pdf" "\$tmp/$code/user-ssh-key.sh" './$code/'
-setfacl -b './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh'
-chmod 600 './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh'
-setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--" './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh'
+mv$sources './$code/'
+setfacl -b$targets
+chmod 600$targets
+setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--"$targets
 setfacl -d -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
 setfacl -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
 SH
@@ -357,7 +417,7 @@ SH
     fi
 }
 
-GUIDE_FILES=(README.md README.pdf user-ssh-key.sh)
+GUIDE_FILES=(README.md README.pdf known_hosts user-ssh-key.sh)
 
 publish() {
     local code file cmd
@@ -393,12 +453,12 @@ publish() {
 ACTION=${1:-}
 case "$ACTION" in
     -h|--help) usage 0 ;;
-    collect|build|publish) shift ;;
+    collect|hostkeys|build|publish) shift ;;
     *) usage ;;
 esac
 parse "$@"
 case "$ACTION" in
-    collect) collect ;;
+    collect|hostkeys) collect ;;
     build) load_map; build ;;
     publish) load_map; publish ;;
 esac
