@@ -595,8 +595,8 @@ NFS(sec=sys)只看編號。NAS 本機帳號用 uid 1000 起,群組 100 是 every
 bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 sudo bash fix-local-uid.sh here
 bash fix-local-uid.sh check
-sudo bash fix-local-uid.sh restore [--dry-run]
-bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--yes]
+sudo bash fix-local-uid.sh restore [--dry-run] [--allow-bind-mounts]
+bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--allow-bind-mounts] [--yes]
 ```
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
@@ -616,7 +616,7 @@ bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--yes]
 
 ## 在這台還原
 
-先在目標機器執行 `sudo bash fix-local-uid.sh restore --dry-run` 只列出要還原的項目。確認後執行 `sudo bash fix-local-uid.sh restore`。還原會讓編號回到可能與 NAS 撞號的範圍。
+先在目標機器執行 `sudo bash fix-local-uid.sh restore --dry-run` 只列出要還原的項目。確認後執行 `sudo bash fix-local-uid.sh restore`。還原會讓編號回到可能與 NAS 撞號的範圍。還原 uid 也會改到 docker bind mount 來源裡的檔案，和改號一樣先列出並另外確認，非互動或用 `--host` 執行時要加 `--allow-bind-mounts`。
 
 - `here` 把還原記錄另外放在 `/var/lib/fix-local-uid-restore/`，只有 root 能讀。再次改號時，只有目前 uid 與上次改完的 uid 相同才保留第一次的舊 uid。改號前就屬於新編號、沒有對應帳號的檔案，還原時會一起改成舊編號。舊版改過的 uid 沒有記錄，`restore` 只還原這版起改過的部分。沒有記錄就停止。`--merge-to-ldap` 併入的本機帳號和密碼已刪除，無法還原，也不列入記錄。
 - 動手前先檢查全部帳號。還原 uid 或主要群組只查本機帳號，不能還原執行 sudo 的本人。加回群組 100 的成員用 `id -u` 核對，也能加回 LDAP 帳號或執行 sudo 的本人。有未完成的 `here`、查不到帳號、uid 與記錄不符或舊 uid 已被其他帳號使用，就整批停止。群組 100 有 LDAP 成員時，先 `restore` 再移除 LDAP。

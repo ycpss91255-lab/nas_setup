@@ -15,9 +15,9 @@
 # 第 2 步確認之前,任何機器都不會被修改。
 #
 # 遠端還原(沒有記錄的機器不用還原,不能搭配 --uid 或 --merge-to-ldap):
-#   bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--yes]
+#   bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--allow-bind-mounts] [--yes]
 # 在目標機器上直接執行:
-#   sudo bash fix-local-uid.sh restore [--dry-run]
+#   sudo bash fix-local-uid.sh restore [--dry-run] [--allow-bind-mounts]
 #   --dry-run 只列出要還原的項目。--merge-to-ldap 已刪除本機帳號與密碼,無法還原。
 #   sudo bash fix-local-uid.sh here    # 改這一台
 #   sudo bash fix-local-uid.sh bind-mounts [--merge-to-ldap LIST]
@@ -635,14 +635,18 @@ restore_uid_free() {
 }
 
 restore_tool() {
-    local dry=0 restoring=1 rec u cur uid old new saved_linger created gid group members pending
+    local dry=0 restoring=1 binds plan=() mplan=() rec u cur uid old new saved_linger created gid group members pending
     local file bak hash orig previous actual found=0 nas_group
     local -A targets=()
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF restore"
-    if [ $# -gt 0 ]; then
-        [ $# -eq 1 ] && [ "$1" = --dry-run ] || die "restore 只接受 --dry-run"
-        dry=1
-    fi
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) dry=1 ;;
+            --allow-bind-mounts) ALLOW_BIND_MOUNTS=1 ;;
+            *) die "restore 只接受 --dry-run 和 --allow-bind-mounts" ;;
+        esac
+        shift
+    done
     [ -z "$(pending_names)" ] || die "上次 here 沒做完,請先重跑 here"
     nas_group="$(awk -F: -v g="$NAS_GID" '$3==g {print $1}' /etc/group)"
     for rec in "$RESTORE_DIR"/{conf,gid,member,uid}:*; do
@@ -656,6 +660,7 @@ restore_tool() {
                 read -r old uid saved_linger < "$rec"
                 [ -z "${targets[$old]:-}" ] || stale_restore "$u 和 ${targets[$old]} 要還原成同一個 uid $old,停止"
                 targets[$old]="$u"
+                plan+=("$u $uid")
                 ;;
             gid:*)
                 read -r uid old new created pending < "$rec"
@@ -690,6 +695,14 @@ restore_tool() {
         [ "$cur" = "$uid" ] || stale_restore "$u:目前 uid $cur 與記錄 $uid 不符"
     done
     [ "$found" = 1 ] || die "沒有可還原的記錄"
+    if ! binds="$(affected_binds)"; then
+        warn "查不到受影響的 bind mount 來源"
+        [ "$dry" = 1 ] || confirm_binds here
+    elif [ -n "$binds" ]; then
+        warn "以下 bind mount 來源裡的檔案會改擁有者或群組:"
+        printf '%s\n' "$binds" >&2
+        [ "$dry" = 1 ] || confirm_binds here
+    fi
 
     for file in /etc/login.defs /etc/adduser.conf; do
         rec="$RESTORE_DIR/conf:${file##*/}"
@@ -993,6 +1006,7 @@ remote_script() {
     if [ "$restoring" = 1 ]; then
         cmd+=" restore"
         [ "$DRY_RUN" = 0 ] || cmd+=" --dry-run"
+        [ "$ALLOW_BIND_MOUNTS" = 0 ] || cmd+=" --allow-bind-mounts"
     else
         cmd+=" $2 --uid ${NEW_UID_START}"
     fi
