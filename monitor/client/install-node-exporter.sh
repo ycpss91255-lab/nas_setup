@@ -8,7 +8,8 @@
 # 主要用法:在你自己的電腦上執行,可以一次多台。
 #   bash install-node-exporter.sh --host [SSH_USER@]IP[,[SSH_USER@]IP...]
 #   能用 SSH key 登入就直接用;不行才問密碼(sudo 也用同一個密碼)。
-#   逐台檢查(SSH、docker),顯示摘要,輸入 y 後全部自動完成;確認之前不會改任何機器。
+#   多台時同時檢查、同時安裝,每台的輸出各自寫在紀錄檔。
+#   檢查每台(SSH、docker),顯示摘要,輸入 y 後全部自動完成;確認之前不會改任何機器。
 #   ldap/install-all.sh 的第 5 步就是呼叫這支。
 #
 # 在目標機器上直接執行:
@@ -19,6 +20,8 @@
 #
 # 參數(沒給的先用下面「預設值」區塊的值)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
+#   --hosts-file FILE      機器清單,每行「名稱 [SSH 目標]」,可重複
+#   --jobs N               多台時同時執行的上限,1 到 50,預設 10
 #   --port N               node_exporter 的埠,預設 9100
 #   --textfile-dir DIR     開啟 textfile collector,讀主機上 DIR 裡的 *.prom(絕對路徑);
 #                          也可以用環境變數 NODE_EXPORTER_TEXTFILE_DIR。
@@ -40,9 +43,10 @@ IMAGE="prom/node-exporter:v1.13.1"
 NAME="nas-node-exporter"
 FS_EXCLUDE='^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs|nfs4?)$'
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BATCH="$(dirname "$SELF")/../../multi-host/batch.sh"
 
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=(); T_RDIR=()
 SO=(); REASON=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
@@ -145,10 +149,13 @@ r_scp()    { local i="$1" dest="$2"; shift 2; set_so "$i"; scp -q "${SO[@]}" -o 
 # 先試 SSH key;不行再用密碼(install-all.sh 給的,或現在問)
 r_open() {
     local i="$1"
+    [ ! -S "${WORK}/cm-$i" ] || return 0
     set_so "$i"
-    if ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>/dev/null; then
+    if [ ! -e "${WORK}/nokey.$i" ] \
+       && ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>"${WORK}/key.$i"; then
         T_KEY[i]=1; return 0
     fi
+    [ -z "${MH_OUT:-}" ] || batch_no_key "$i" || return 1
     check_ssh_version
     get_pw "$i" || return 1
     set_so "$i"
@@ -166,6 +173,7 @@ check_ssh_version() {
 get_pw() {
     local i="$1"
     [ -s "${WORK}/pw.$i" ] && return 0
+    [ -z "${MH_OUT:-}" ] || exit 3
     preset_secret "host-${T_HOST[$i]}" pw || read_secret pw "${T_SHOW[$i]} 的密碼:"
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     ( umask 077; printf '%s\n' "$pw" > "${WORK}/pw.$i" )
@@ -201,6 +209,7 @@ precheck() {
 run_on() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-node-exporter.XXXXXX')" || return 1
+    T_RDIR[i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here --port $(printf '%q' "$PORT")"
     [ -z "$TEXTFILE_DIR" ] || cmd+=" --textfile-dir $(printf '%q' "$TEXTFILE_DIR")"
@@ -214,7 +223,7 @@ run_on() {
 }
 
 remote_main() {
-    local h i a ok=() bad=() results=() names=()
+    local h i a check=precheck ok=() bad=() results=() names=() args=()
     command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
     WORK="$(mktemp -d /tmp/nas-node-exporter-deploy.XXXXXX)"; chmod 700 "$WORK"
     trap cleanup EXIT
@@ -222,9 +231,14 @@ remote_main() {
 
     for h in "${HOSTS[@]}"; do add_host "$h"; done
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        source "$BATCH"
+        log "同時檢查 ${#T_HOST[@]} 台"
+        batch_check; check=batch_result
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        [ "$check" = batch_result ] || log "檢查 ${T_SHOW[$i]}"
+        if "$check" "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
@@ -244,6 +258,7 @@ EOF
         read -rp "確定套用?[y/N] " a
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
+    if [ "$check" = batch_result ]; then batch_run "${ok[@]}"; ok=(); fi
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
@@ -252,14 +267,22 @@ EOF
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "記得把這些機器加進 NAS 的 Container/monitor/zabbix/nodes.yml,再重跑 zabbix-setup 容器"
+    if [ "$check" = batch_result ]; then
+        args=(bash "$0" --port "$PORT" --jobs "$JOBS")
+        [ -z "$TEXTFILE_DIR" ] || args+=(--textfile-dir "$TEXTFILE_DIR")
+        [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
+        batch_finish "${args[@]}"; return
+    fi
     for i in "${results[@]}" "${bad[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
-MODE=remote; PORT=""; HOSTS=(); ASSUME_YES=0; TEXTFILE_DIR="${NODE_EXPORTER_TEXTFILE_DIR:-}"
+MODE=remote; PORT=""; HOSTS=(); HOST_FILES=(); JOBS=10; ASSUME_YES=0; TEXTFILE_DIR="${NODE_EXPORTER_TEXTFILE_DIR:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         here|check) MODE="$1" ;;
         --host) [ $# -ge 2 ] || die "--host 要給值"; IFS=, read -ra h <<<"$2"; HOSTS+=("${h[@]}"); shift ;;
+        --hosts-file) [ $# -ge 2 ] || die "--hosts-file 要給值"; HOST_FILES+=("$2"); shift ;;
+        --jobs) [[ "${2:-}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50"; JOBS="$2"; shift ;;
         --port) [ $# -ge 2 ] || die "--port 要給值"; PORT="$2"; shift ;;
         --textfile-dir) [ $# -ge 2 ] || die "--textfile-dir 要給值"; TEXTFILE_DIR="$2"; shift ;;
         --yes|-y) ASSUME_YES=1 ;;
@@ -280,6 +303,7 @@ case "$MODE" in
     here)  install_here "$PORT" "$TEXTFILE_DIR" ;;
     check) check_here ;;
     remote)
+        if [ ${#HOST_FILES[@]} -gt 0 ]; then source "$BATCH"; batch_hosts_files HOSTS "${HOST_FILES[@]}"; fi
         if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=, read -ra HOSTS <<<"$CFG_HOSTS"; fi
         [ ${#HOSTS[@]} -gt 0 ] || usage 1
         remote_main
