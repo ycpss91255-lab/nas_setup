@@ -20,7 +20,7 @@
 
 ```
 [server] NAS 的 Container Station 應用程式 zabbix
-         zabbix-web(網頁、LDAP 登入,:8081)── zabbix-server ── 每分鐘 HTTP 抓 ──┐
+         zabbix-web(網頁、LDAP 登入) ─────── zabbix-server ── 每分鐘 HTTP 抓 ──┐
                                                                                  ▼
 [client] 每台機器                                              nas-node-exporter 容器(:9100/metrics)
 ```
@@ -29,7 +29,8 @@
 |---|---|---|
 | node_exporter | 回答「這台現在的狀態」,不存資料 | 每台機器,一個容器 |
 | GPU exporter | 回答「這台 GPU 現在的狀態」,不存資料 | 有 NVIDIA GPU 的機器,一個 systemd 服務(見 [GPU](#gpu)) |
-| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,開 8081 |
+| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,網頁 8081 只聽 NAS 本機 |
+| HTTPS 入口 | 用自己的 IP 提供不帶 port 的 HTTPS 網址 | NAS,容器 `zabbix-https*`,見 [`zabbix-https/README.md`](zabbix-https/README.md) |
 
 - **node-exporter 用 docker**:client 只有一個容器和它的映像檔,不裝套件、不改系統設定。
 - **GPU exporter 用 systemd**:容器要讀 GPU 得先裝 NVIDIA container toolkit(Jetson 還要掛 jtop 的 socket),所以改成固定版本的檔案加 systemd 服務,用非 root 的系統帳號跑。
@@ -163,3 +164,4 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 | `client/install-node-exporter.sh`、`remove-node-exporter.sh` | 在每台機器啟動 / 移除 node_exporter 容器 |
 | `client/install-gpu-exporter.sh`、`remove-gpu-exporter.sh` | 在有 NVIDIA GPU 的機器安裝 / 移除 GPU exporter(systemd 服務) |
 | `zabbix/` | NAS 上的 Zabbix:compose、設定腳本、範例檔,說明見 [`zabbix/README.md`](zabbix/README.md) |
+| `zabbix-https/` | 不帶 port 的 HTTPS 入口:compose、部署腳本、憑證自動換發，說明見 [`zabbix-https/README.md`](zabbix-https/README.md) |

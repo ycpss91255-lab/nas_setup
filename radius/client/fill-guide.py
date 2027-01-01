@@ -4,7 +4,7 @@ import sys
 
 src, dst, ssid, sha256, sha1, top, server = sys.argv[1:]
 HINT = "。說明(radius/guide/)改版了的話，要更新 radius/client/fill-guide.py"
-TOP = "連線說明.md"
+TOP = "README.md"
 docs = {}
 images = {}
 for root, dirs, names in os.walk(src):
