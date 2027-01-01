@@ -338,7 +338,7 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     csv 'host-a,管理者,管理者,' > "$T/a.csv"
     run_sync check --csv "$T/a.csv"
     [ "$status" -eq 0 ]
-    ! grep -q 'SUDOERS_FILE' "$T/log/ssh"
+    ! grep -q 'SUDOERS_FILE' "$T/log/ssh" || false
     grep -q 'sudo -S -k' "$T/log/ssh"
     [ "$(wc -c < "$T/log/ssh")" -lt 2000 ]
 }

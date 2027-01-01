@@ -11,6 +11,7 @@ server default {
 		if (!&EAP-Message) {
 			reject
 		}
+		wifi_mac_check
 		eap
 	}
 

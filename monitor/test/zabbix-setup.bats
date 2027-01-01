@@ -34,6 +34,17 @@ write_team() {
 YML
 }
 
+@test "LDAP_PORT 改成 10636 仍用 LDAPS,不開 StartTLS" {
+    write_team
+    export LDAP_PORT=10636
+    run_setup
+    [ "$status" -eq 0 ]
+    q "directory=find('userdirectory.create')[0]
+assert directory['host']=='ldaps://192.0.2.10', directory['host']
+assert directory['port']=='10636', directory['port']
+assert directory['start_tls']=='0', directory['start_tls']"
+}
+
 @test "nodes.yml 的 access 標籤把主機放進 Nodes/<名稱>,不放 unassigned" {
     write_team
     run_setup
@@ -131,4 +142,72 @@ assert u['hostgroup_rights']==[], u"
 @test "zabbix 的測試檔沒有註解" {
     found="$(grep -nE '(^|[[:space:]])#([[:space:]]|$)' /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py || true)"
     [ -z "$found" ] || { echo "$found"; false; }
+}
+
+@test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'items=find("item.create", hostid="11", key_="net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]")
+assert len(items)==1, items
+item=items[0]
+assert item["name"]=="Node exporter TCP" and int(item["type"])==3 and item["delay"]=="1m", item'
+}
+
+@test "Node extras by Prom 預設 NODE_EXPORTER_PORT 為 9100" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'macros=[m for t in find("template.update", templateid="11") for m in t.get("macros", [])]
+macros+=find("usermacro.create", hostid="11")
+assert [m["value"] for m in macros if m["macro"]=="{$NODE_EXPORTER_PORT}"]==["9100"], macros'
+}
+
+check_host_down_trigger() {
+    q "triggers=$1
+assert len(triggers)==1, triggers
+t=triggers[0]
+assert t['tags']==[{'tag':'lab-mail','value':'host-down'}], t
+assert t['description']=='Host down: no response for 3 checks' and int(t['priority'])==4, t
+assert t['expression']=='count(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EXPORTER_HOST},{\$NODE_EXPORTER_PORT}],#3,\"eq\",0)=3', t"
+}
+
+@test "Node extras by Prom 連續 3 次無回應建立 High 的 Host down trigger" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    check_host_down_trigger "find('trigger.create', description='Host down: no response for 3 checks')"
+}
+
+@test "Host down 只在最近 3 筆檢查都失敗時觸發" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'import re
+triggers = find("trigger.create") + find("trigger.update")
+expr, = [t["expression"] for t in triggers if t["description"] == "Host down: no response for 3 checks"]
+match = re.fullmatch(r"count\(.+,#(\d+),\"eq\",(\d+)\)=(\d+)", expr)
+assert match, expr
+size, value, threshold = map(int, match.groups())
+def fired(history):
+    return history[-size:].count(value) == threshold
+assert not fired([0]) and not fired([0, 0])
+assert fired([0, 0, 0]) and fired([1, 0, 0, 0])
+assert not fired([0, 1, 0])'
+}
+
+@test "重跑沿用範本自訂 port 並更新原本的 TCP item 和 Host down trigger" {
+    write_team
+    export FAKE_HOST_DOWN=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'for t in find("template.update", templateid="11"):
+    if "macros" in t:
+        assert any(m["macro"]=="{$NODE_EXPORTER_PORT}" and m["value"]=="9200" for m in t["macros"]), t
+assert not find("usermacro.create", hostid="11", macro="{$NODE_EXPORTER_PORT}")
+assert not find("usermacro.update", hostmacroid="81") and not find("usermacro.delete")
+assert not find("item.delete") and not find("item.create", hostid="11", name="Node exporter TCP")
+assert len(find("item.update", itemid="82", name="Node exporter TCP", delay="1m"))==1
+assert not any(t["description"].startswith("Host down:") for t in find("trigger.create"))'
+    check_host_down_trigger "find('trigger.update', triggerid='83')"
 }

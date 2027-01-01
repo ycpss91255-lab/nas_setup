@@ -21,6 +21,7 @@ setup() {
     for f in ca.pem server.pem server.key ldap-ca.pem; do echo test > "/opt/wifi/certs/$f"; done
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
+    printf 'MAC,名稱,使用者,類別\n' > /opt/wifi/wifi-macs.csv
     echo 'auth = no' > /etc/freeradius/radiusd.conf
     [ -e /usr/share/zoneinfo/Asia/Taipei ] || { mkdir -p /usr/share/zoneinfo/Asia && touch /usr/share/zoneinfo/Asia/Taipei; }
     getent group freerad >/dev/null || groupadd freerad
@@ -99,7 +100,7 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     [ "$(alerts)" = 0 ]
     module 02-00-00-00-02-00
     [ "$(alerts)" = 1 ]
-    grep -qF -- "--priority authpriv.err -- repeated login failures: [member] count=$((limit + 1)) within ${window}m (client wifi_ap cli 02-00-00-00-02-00)" "$T/sent"
+    grep -qF -- "--priority authpriv.err -- Wi-Fi login failures: account member failed $((limit + 1)) times in $window min (AP wifi_ap, device 02-00-00-00-02-00)." "$T/sent"
 }
 
 @test "次數和分鐘數換成和預設不同的值，也經 start.sh、wifi_syslog 交給 wifi-log.sh 使用" {
@@ -111,7 +112,7 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     [ "$(alerts)" = 0 ]
     module 02-00-00-00-03-03
     [ "$(alerts)" = 1 ]
-    grep -qF -- "--priority authpriv.err -- repeated login failures: [member] count=3 within 3m (client wifi_ap cli 02-00-00-00-03-03)" "$T/sent"
+    grep -qF -- "--priority authpriv.err -- Wi-Fi login failures: account member failed 3 times in 3 min (AP wifi_ap, device 02-00-00-00-03-03)." "$T/sent"
 }
 
 @test "setup 跳過時,teardown 不動真實位置的檔案" {

@@ -21,15 +21,19 @@ usage() {
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --ldap-ca            LDAP 要用 CA 驗證 NAS 憑證(ldap/install-ldap-ca.sh check)
-  --docker MODE        install = LDAP 帳號可以用 docker,remove = 不可以,skip = 不檢查
+  --docker MODE        remove(預設)= LDAP 帳號不能用 rootful docker,install = 舊做法(socket ACL),skip = 不檢查
+  --rootless yes|no    yes(預設)= 用 ../ldap/install-rootless-docker.sh check 檢查(有 --ldap-user 時也檢查該帳號),
+                       no = 這台不該有 rootless 設定
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
+  --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
   - sudoers(/etc/sudoers 與它 include 的檔案)裡不存在或不是管理用的帳號、群組(User_Alias 會展開)
   - NOPASSWD、Defaults !authenticate
+  - sssd 每個網域都要用 access_provider = simple,且 simple_allow_groups 或 simple_allow_users 至少一份非空
   - Wi-Fi 群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers
 TXT
@@ -39,7 +43,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -61,8 +65,10 @@ parse() {
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --ldap-ca)     LDAP_CA=1; shift ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
+            --rootless)    ROOTLESS="${2:?}"; shift 2 ;;
             --wifi-group)  WIFI_GROUP="${2:?}"; shift 2 ;;
             --everyone-group) EVERYONE_GROUP="${2:-}"; shift 2 ;;
+            --password-login-ok) PASSWORD_LOGIN_OK=",${2:-},"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
             -h|--help)     usage 0 ;;
             *)             die "不認得的參數:$1(請看 --help)" ;;
@@ -71,6 +77,7 @@ parse() {
     [[ "$ADMIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "要給 --admin"
     [[ "$SUBNET" =~ ^[0-9.]+/[0-9]+$ ]] || die "要給 --subnet(CIDR)"
     case "$DOCKER" in install|remove|skip) ;; *) die "--docker 只能是 install、remove、skip" ;; esac
+    case "$ROOTLESS" in yes|no) ;; *) die "--rootless 只能是 yes、no" ;; esac
 }
 
 ok() { echo "  OK   $*"; PASS=$((PASS+1)); }
@@ -96,7 +103,7 @@ outside_ip() {
 }
 
 audit_password_ssh() {
-    local u hash shell eff found=0 addr
+    local u hash shell eff found=0 kept=0 addr
     while IFS=: read -r u _ _ _ _ _ shell; do
         case "$shell" in ""|*/nologin|*/false|*/sync) continue ;; esac
         hash="$(awk -F: -v u="$u" '$1==u{print $2}' /etc/shadow 2>/dev/null)"
@@ -107,11 +114,12 @@ audit_password_ssh() {
             grep -Eq "^denyusers( .*)? ${u}( |$)" <<< "$eff" && continue
             if [ "$u" = root ] && ! grep -qx 'permitrootlogin yes' <<< "$eff"; then continue; fi
             if grep -Eqx '(passwordauthentication|kbdinteractiveauthentication) yes' <<< "$eff"; then
+                if [[ "$PASSWORD_LOGIN_OK" == *",$u,"* ]]; then ok "本機帳號 $u 可以用密碼 SSH 登入(設定為 owner 同意保留)"; kept=1; break; fi
                 ng "本機帳號 $u 有密碼,SSH 從 $addr 也接受密碼登入"; found=1; break
             fi
         done
     done < /etc/passwd
-    [ "$found" -eq 1 ] || ok "沒有可以用密碼 SSH 登入的本機帳號"
+    [ "$found" -eq 1 ] || [ "$kept" -eq 1 ] || ok "沒有可以用密碼 SSH 登入的本機帳號"
 }
 
 SEEN=","
@@ -211,48 +219,142 @@ audit_sudoers() {
     [ "$found" -eq 1 ] || ok "sudoers 只有 root、${ADMIN} 與管理用的群組,沒有 NOPASSWD"
 }
 
+sssd_domains() {
+    local LC_ALL=C f
+    local -a files=(/etc/sssd/sssd.conf)
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    while IFS= read -r f; do files+=("$f"); done < <(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' \
+        -user root -group root -perm -0400 ! -perm /7077 2>/dev/null | sort)
+    awk '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        FNR == 1 { section = "" }
+        /^[[:space:]]*[#;]/ { next }
+        /^[[:space:]]*\[/ {
+            section = $0
+            sub(/^[[:space:]]*\[[[:space:]]*/, "", section)
+            sub(/[[:space:]]*\].*$/, "", section)
+            if (section ~ /^domain\/[^\/]+$/) { if (!(section in domains)) order[++n] = section; domains[section] = 1 }
+            next
+        }
+        section in domains && (pos = index($0, "=")) {
+            key = tolower(trim(substr($0, 1, pos - 1)))
+            value[section,key] = trim(substr($0, pos + 1))
+        }
+        END {
+            for (i = 1; i <= n; i++) { d = order[i]
+                printf "%s\034%s\034%s\034%s\n", d, value[d,"access_provider"], value[d,"simple_allow_groups"], value[d,"simple_allow_users"]
+            }
+        }' "${files[@]}"
+}
+
+audit_login_allowlist() {
+    local domain provider groups users found=0 count=0
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    while IFS=$'\034' read -r domain provider groups users; do
+        count=$((count + 1))
+        if [[ ${provider,,} != simple ]]; then
+            ng "sssd $domain 的 access_provider 應為 simple，目前為 ${provider:-未設定}"
+            found=1
+        elif [[ ! $groups$users =~ [^,[:space:]] ]]; then
+            ng "sssd $domain 的 simple_allow_groups 和 simple_allow_users 都是空的"
+            found=1
+        fi
+    done < <(sssd_domains)
+    [ "$count" -gt 0 ] || { ng "sssd 的設定讀不到任何網域"; found=1; }
+    [ "$found" -eq 1 ] || ok "sssd 每個網域都用 simple 限制登入帳號或群組"
+}
+
 group_in_list() {
     local x
     IFS=',' read -ra _lx <<< "$1"
     for x in "${_lx[@]}"; do
         x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"; x="${x//\"/}"
         [ "${x,,}" = "${2,,}" ] && return 0
+        x="${x%%@*}"
+        [ "${x,,}" = "${2,,}" ] && return 0
         [ -n "$3" ] && [ "$x" = "$3" ] && return 0
     done
     return 1
 }
 
-group_in_words() {
-    local v=" ${1//\"/} " w="$2"
-    v="${v//$'\t'/ }"
-    [[ "${v,,}" == *" ${w,,} "* ]] && return 0
-    [ -n "$3" ] && [[ "$v" == *" $3 "* ]]
+sshd_config_groups() {
+    local file directive item path IFS=
+    file="$(realpath -e -- "$1" 2>/dev/null)" || return 0
+    [[ -f $file && -r $file && ! ${seen[$file]+yes} ]] || return 0
+    seen[$file]=1
+    while IFS=' ' read -r directive item; do
+        if [ "$directive" = allowgroups ]; then
+            printf '%s\n' "$item"
+        else
+            [[ $item == /* ]] || item="/etc/ssh/$item"
+            for path in $item; do
+                sshd_config_groups "$path"
+            done
+        fi
+    done < <(awk '
+        {
+            sub(/#.*/, "")
+            sub(/^[[:space:]]+/, "")
+            if (!match(tolower($0), /^(allowgroups|include)[[:space:]=]/)) next
+            key = tolower(substr($0, 1, RLENGTH - 1))
+            sub(/^[^[:space:]=]+[[:space:]]*=?[[:space:]]*/, "")
+            while (match($0, /"[^"]*"|[^"[:space:]]+/)) {
+                item = substr($0, RSTART, RLENGTH)
+                gsub(/"/, "", item)
+                if (item != "") print key, item
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+        }' "$file")
+}
+
+sshd_groups() {
+    local -A seen=()
+    sshd_config_groups /etc/ssh/sshd_config
+    "$SSHD" -T 2>/dev/null | sed -nE 's/^allowgroups[[:space:]]+//Ip' || true
+}
+
+group_matches_sshd() {
+    local pattern="${1,,}"
+    [[ $pattern != !* ]] || return 1
+    [ -n "$3" ] && [ "$1" = "$3" ] && return 0
+    pattern="$(sed 's/[][\.^$+(){}|]/\\&/g; s/\*/.*/g; s/?/./g' <<< "$pattern")"
+    [[ ${2,,} =~ ^${pattern}$ ]]
 }
 
 group_in_sudoers_line() {
-    local v w="${2,,}"
-    v="$(sed -E 's/\\ / /g; s/"//g; s/[=,]/ /g; s/[[:space:]]+/ /g' <<< "$1")"
+    local v="${1%%##*}" w="${2,,}"
+    [[ $v == *=* ]] || return 1
+    if [[ $v =~ ^[[:space:]]*User_Alias[[:space:]] ]]; then
+        v="$(sed -E 's/^[[:space:]]*User_Alias[[:space:]]+//; s/(^|:)[[:space:]]*[A-Z][A-Z0-9_]*[[:space:]]*=/ /g' <<< "$v")"
+    else
+        v="${v%%=*}"
+    fi
+    v="$(sed -E 's/#([^0-9].*)?$//; s/\\ / /g; s/"//g; s/![[:space:]]+/!/g; s/!!//g; s/,/ /g; s/[[:space:]]+/ /g' <<< "$v")"
     v=" ${v,,} "
-    [[ "$v" == *" %${w} "* || "$v" == *" !%${w} "* || "$v" == *" %:${w} "* || "$v" == *" !%:${w} "* ]] && return 0
-    [ -n "$3" ] && [[ "$v" == *" %#$3 "* || "$v" == *" !%#$3 "* || "$v" == *" %:#$3 "* ]]
+    [[ "$v" == *" %${w} "* || "$v" == *" %:${w} "* ]] && return 0
+    [ -n "$3" ] && [[ "$v" == *" %#$3 "* || "$v" == *" %:#$3 "* ]]
 }
 
 audit_group_absent() {
     local w="$1" label="$2" docker="$3" gid="" found=0 f line v sock=/var/run/docker.sock
     [ -n "$w" ] || return 0
     gid="$(getent group "$w" 2>/dev/null | cut -d: -f3 || true)"
-    if [ -r /etc/sssd/sssd.conf ]; then
-        while IFS= read -r v; do
-            group_in_list "$v" "$w" "$gid" && { ng "${label} ${w} 在 sssd 的 simple_allow_groups"; found=1; }
-        done < <(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2}' /etc/sssd/sssd.conf)
-    fi
+    while IFS=$'\034' read -r _ _ v _; do
+        if group_in_list "$v" "$w" "$gid"; then
+            ng "${label} ${w} 在 sssd 的 simple_allow_groups"; found=1
+        fi
+    done < <(sssd_domains)
     while IFS= read -r v; do
-        group_in_words "$v" "$w" "$gid" && { ng "${label} ${w} 在 sshd 的 AllowGroups"; found=1; break; }
-    done < <(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sed -nE 's/^[[:space:]]*[Aa][Ll][Ll][Oo][Ww][Gg][Rr][Oo][Uu][Pp][Ss][[:space:]]+//p'; "$SSHD" -T 2>/dev/null | sed -n 's/^allowgroups //p')
+        if group_matches_sshd "$v" "$w" "$gid"; then
+            ng "${label} ${w} 在 sshd 的 AllowGroups"; found=1; break
+        fi
+    done < <(sshd_groups)
     while IFS= read -r f; do
         while IFS= read -r line; do
-            [[ "$line" =~ ^[[:space:]]*($|#[^#0-9]|#$|Defaults|@include|#include) ]] && continue
-            group_in_sudoers_line "$line" "$w" "$gid" && { ng "${label} ${w} 在 sudoers(${f})"; found=1; }
+            [[ "$line" =~ ^[[:space:]]*($|#[^0-9]|#$|Defaults|@include|(Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
+            if group_in_sudoers_line "$line" "$w" "$gid"; then
+                ng "${label} ${w} 在 sudoers(${f})"; found=1
+            fi
         done < <(sudoers_lines "$f")
     done < <(sudoers_files)
     if [ "$docker" = 1 ] && { [ -e "$sock" ] || command -v getfacl >/dev/null 2>&1; }; then
@@ -271,7 +373,7 @@ audit_wifi_group() {
     [ "${EVERYONE_GROUP,,}" = "${WIFI_GROUP,,}" ] || audit_group_absent "$EVERYONE_GROUP" "所有 LDAP 帳號都有的群組" 0
 }
 
-audit() { audit_password_ssh; audit_sudoers; audit_wifi_group; }
+audit() { audit_password_ssh; audit_sudoers; audit_login_allowlist; audit_wifi_group; }
 
 norm_groups() { tr ',' '\n' <<< "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tr '[:upper:]' '[:lower:]' | sort -u | paste -sd, -; }
 
@@ -286,7 +388,7 @@ check_ldap() {
         fi
     fi
     if [ -n "$ALLOW_GROUPS" ]; then
-        have="$(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2; exit}' /etc/sssd/sssd.conf 2>/dev/null)"
+        IFS=$'\034' read -r _ _ have _ < <(sssd_domains) || true
         if [ "$(norm_groups "$have")" = "$(norm_groups "$ALLOW_GROUPS")" ]; then ok "可登入群組是 ${ALLOW_GROUPS}"
         else ng "可登入群組是 ${have:-<沒有設定>},應該是 ${ALLOW_GROUPS}"; fi
         first="${ALLOW_GROUPS%%,*}"
@@ -314,17 +416,65 @@ check_folders() {
     fi
 }
 
+docker_issues() {
+    local dg u uid min
+    dg="$(getent group docker | cut -d: -f3)"; [ -n "$dg" ] || return 0
+    while read -r u; do
+        [ -n "$u" ] || continue
+        if ! uid="$(id -u "$u" 2>/dev/null)"; then echo "本機 docker 群組的成員 ${u} 查不到(LDAP 連不到?),無法確認它不是 LDAP 帳號"; continue; fi
+        [ "$uid" -lt 1000000 ] || echo "LDAP 帳號在本機 docker 群組(等同 root):$u"
+    done < <(getent group docker | cut -d: -f4 | tr ',' '\n' | sort -u)
+    while read -r u; do
+        [ -n "$u" ] && echo "LDAP 帳號的主要群組是本機 docker 群組(等同 root):$u"
+    done < <(getent passwd | awk -F: -v g="$dg" '$4 == g && $3 >= 1000000 {print $1}')
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    min="$(awk '/^[[:space:]]*\[domain\// { d++; c = d; has[d] = 0; next }
+         /^[[:space:]]*\[/ { c = 0; next }
+         c && /^[[:space:]]*min_id[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]].*$/, "", v); val[c] = v; has[c] = 1 }
+         END { m = ""; for (i = 1; i <= d; i++) { x = has[i] ? val[i] + 0 : 1; if (m == "" || x < m) m = x } print m }' /etc/sssd/sssd.conf)"
+    if [ -n "$min" ] && [ "$dg" -ge "$min" ]; then
+        echo "docker 群組的 gid ${dg} 在 sssd 的 LDAP id 範圍內(min_id ${min}),sssd 不列舉帳號,無法確認沒有 LDAP 帳號以它為主要群組"
+    fi
+}
+
 check_docker() {
-    local sock=/var/run/docker.sock
+    local sock=/var/run/docker.sock u bad=""
     case "$DOCKER" in
         install)
             [ -f "$DOCKER_CONF" ] || { ng "沒有 LDAP 帳號的 docker 權限設定"; return; }
             if getfacl -p "$sock" 2>/dev/null | grep -q '^group:[^:]'; then ok "docker socket 有 LDAP 群組的 ACL"; else ng "docker socket 沒有 LDAP 群組的 ACL"; fi ;;
         remove)
             if [ -f "$DOCKER_CONF" ]; then ng "還有 LDAP 帳號的 docker 權限設定 $DOCKER_CONF"
-            elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -q '^group:[^:]'; then ng "docker socket 還有額外群組的 ACL"
-            else ok "LDAP 帳號不能直接用 docker"; fi ;;
+            elif [ -S "$sock" ] && ! getfacl -p "$sock" >/dev/null 2>&1; then ng "getfacl 讀不到 docker socket 的 ACL(沒有 acl 套件?),無法確認"
+            elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]'; then ng "docker socket 還有額外使用者或群組的 ACL(install-docker-access.sh remove)"
+            else ok "LDAP 帳號不能直接用 docker"; fi
+            if [ -S "$sock" ]; then
+                if [ "$(stat -Lc '%U:%G %a' "$sock")" = "root:docker 660" ]; then ok "docker socket 是 root:docker 660"
+                else ng "docker socket 是 $(stat -Lc '%U:%G %a' "$sock"),應該是 root:docker 660"; fi
+            fi
+            bad="$(docker_issues)"
+            if [ -z "$bad" ]; then ok "本機 docker 群組沒有 LDAP 帳號"
+            else while IFS= read -r u; do ng "$u"; done <<< "$bad"; fi ;;
     esac
+}
+
+check_rootless() {
+    local line args=(check) rc=0 out
+    if [ "$ROOTLESS" = no ]; then
+        if [ -e /usr/local/sbin/lab-rootless-docker ]; then ng "這台不應該有 rootless docker 的設定(/usr/local/sbin/lab-rootless-docker)"
+        else ok "這台沒有 rootless docker 的設定"; fi
+        return
+    fi
+    [ -z "$LDAP_USER" ] || args+=(--user "$LDAP_USER")
+    out="$(bash "$DIR/../ldap/install-rootless-docker.sh" "${args[@]}" 2>&1)" || rc=$?
+    while IFS= read -r line; do
+        case "$line" in
+            "  OK   "*) ok "rootless:${line#  OK   }" ;;
+            "  NG   "*) ng "rootless:${line#  NG   }" ;;
+            "  --   "*) echo "  --   rootless:${line#  --   }" ;;
+        esac
+    done <<< "$out"
+    [ "$rc" -eq 0 ] || grep -q '^  NG   ' <<< "$out" || ng "rootless:check 失敗:$(tail -n1 <<< "$out")"
 }
 
 check_syslog() {
@@ -353,7 +503,9 @@ here() {
     skipped ldap    || check_ldap
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
+    skipped rootless || check_rootless
     skipped syslog  || check_syslog
+    skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }
     skipped monitor || check_monitor
     skipped audit   || audit
 }

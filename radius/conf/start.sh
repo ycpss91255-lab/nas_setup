@@ -54,9 +54,80 @@ LDAP_BIND_PW="$(read_secret ldap_bind_pw)"
 RADIUS_SECRET="$(read_secret radius_secret)"
 export LDAP_BIND_PW RADIUS_SECRET
 
-rm -f "$R"/sites-enabled/* "$R"/mods-enabled/eap
+[ -f "$C/wifi-macs.csv" ] || { echo "缺少白名單 wifi-macs.csv(沒有裝置也要建立表頭)" >&2; exit 1; }
+WIFI_MAC_MODE=enforce
+mode_file="$C/wifi-mode.conf"
+if [ -e "$mode_file" ] || [ -L "$mode_file" ]; then
+    [ -f "$mode_file" ] && WIFI_MAC_MODE="$(awk '
+        { sub(/\r$/, "") }
+        NR == 1 && /^WIFI_MAC_MODE=(report|enforce)$/ { split($0, a, "="); mode=a[2] }
+        END { if (NR != 1 || !mode) exit 1; print mode }
+    ' "$mode_file")" || { echo "wifi-mode.conf 只能寫一行 WIFI_MAC_MODE=report 或 WIFI_MAC_MODE=enforce" >&2; exit 1; }
+fi
+mkdir -p "$R"/mods-config/files
+MACS="$R/mods-config/files/wifi_macs"
+rm -f "$R/mods-config/files/wifi_mac_users"
+LC_ALL=C awk -v bom="$BOM" '
+function fail(msg) {
+    print "白名單 wifi-macs.csv 第 " first " 行:" msg > "/dev/stderr"
+    failed=1
+    exit 1
+}
+function record(    m,n,i,out) {
+    if (col != 4) fail("需要 4 欄")
+    if (first == 1) {
+        if (a[1] != "MAC" || a[2] != "名稱" || a[3] != "使用者" || a[4] != "類別") fail("表頭不正確")
+        return
+    }
+    m=toupper(a[1])
+    n=split(m,parts,/[:-]/)
+    if (n == 1) { n=split(m,parts,/[.]/); if (n != 3) fail("MAC 不合法") }
+    else if (n != 6) fail("MAC 不合法")
+    for (i=1;i<=n;i++)
+        if (length(parts[i]) != 12/n || parts[i] ~ /[^A-F0-9]/) fail("MAC 不合法")
+    if (a[3] != "" && a[3] !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/) fail("使用者不合法")
+    gsub(/[:.-]/,"",m)
+    for (i=1;i<=12;i+=2) out=out (i==1 ? "" : "-") substr(m,i,2)
+    if (seen[out]++) fail("MAC " out " 重複")
+    print out
+}
+BEGIN { first=1 }
+{
+    if (NR == 1 && index($0,bom)==1) $0=substr($0,length(bom)+1)
+    sub(/\r$/, "")
+    if (!quoted) { first=NR; col=1; a[col]=""; closed=0 }
+    for (i=1;i<=length($0);i++) {
+        c=substr($0,i,1)
+        if (quoted) {
+            if (c != "\"") a[col]=a[col] c
+            else if (substr($0,i+1,1)=="\"") { a[col]=a[col] c; i++ }
+            else { quoted=0; closed=1 }
+        } else if (c==",") {
+            a[++col]=""
+            closed=0
+        } else if (closed || c=="\r") fail("欄位格式不合法")
+        else if (c=="\"") {
+            if (a[col]!="") fail("引號位置不合法")
+            quoted=1
+        } else a[col]=a[col] c
+    }
+    if (quoted) a[col]=a[col] "\n"
+    else record()
+}
+END {
+    if (!failed && !NR) fail("缺少表頭")
+    if (!failed && quoted) fail("引號未結束")
+}
+' "$C/wifi-macs.csv" > "$MACS.new"
+mv -f "$MACS.new" "$MACS"
+chown root:freerad "$MACS"
+chmod 640 "$MACS"
+[ -s "$MACS" ] || echo "注意：白名單沒有任何裝置(模式 $WIFI_MAC_MODE)"
+export WIFI_MAC_MODE
+
+rm -f "$R"/sites-enabled/* "$R"/mods-enabled/eap "$R"/mods-enabled/wifi_macs
 cp "$C"/sites/default "$C"/sites/inner-tunnel "$R"/sites-enabled/
-cp "$C"/mods/ldap "$C"/mods/eap "$C"/mods/wifi_syslog "$R"/mods-enabled/
+cp "$C"/mods/ldap "$C"/mods/eap "$C"/mods/wifi_syslog "$C"/mods/wifi_macs "$R"/mods-enabled/
 cp "$C"/policy/wifi "$R"/policy.d/wifi
 cp "$C"/clients.conf "$R"/clients.conf
 

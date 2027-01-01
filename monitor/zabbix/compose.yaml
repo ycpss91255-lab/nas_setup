@@ -47,10 +47,11 @@ services:
       PHP_TZ: Asia/Taipei
     volumes:
       - /share/Container/monitor/zabbix/ldap.conf:/etc/openldap/ldap.conf:ro
+      - /share/Container/monitor/zabbix/ldap-ca.pem:/etc/openldap/ldap-ca.pem:ro
       - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
     logging: *log
   setup:
-    image: python:3.13-alpine
+    image: python:3.13.18-alpine
     container_name: zabbix-setup
     restart: "no"
     depends_on: [web]
@@ -71,7 +72,7 @@ services:
       - /share/Container/monitor/zabbix/nodes.yml:/run/zabbix/nodes.yml:ro
     logging: *log
   provision:
-    image: python:3.13-alpine
+    image: python:3.13.18-alpine
     container_name: zabbix-provision
     restart: unless-stopped
     depends_on: [web]
@@ -97,6 +98,7 @@ services:
     volumes:
       - /share/Container/monitor/zabbix/zabbix-alert.py:/opt/zabbix/zabbix-alert.py:ro
       - /share/Container/monitor/zabbix/alert.env:/run/zabbix/alert.env:ro
+      - /share/Container/monitor/zabbix/ldap-ca.pem:/run/zabbix/ldap-ca.pem:ro
       - /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro
     logging: *log
   agent:
@@ -114,5 +116,10 @@ services:
       ZBX_ACTIVE_ALLOW: "false"
       ZBX_ALLOWKEY_0: "net.dns[*]"
       ZBX_ALLOWKEY_1: "net.dns.record[*]"
-      ZBX_DENYKEY_2: "*"
+      ZBX_ALLOWKEY_2: "web.certificate.get[*]"
+      ZBX_DENYKEY_3: "*"
+      SSL_CERT_FILE: /etc/ldap-ca/ldap-ca.pem
+      SSL_CERT_DIR: /etc/ldap-ca
+    volumes:
+      - /share/Container/monitor/zabbix/ldap-ca.pem:/etc/ldap-ca/ldap-ca.pem:ro
     logging: *log
