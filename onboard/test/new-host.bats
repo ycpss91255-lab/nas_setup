@@ -1246,8 +1246,14 @@ auto_setup() {
 case "${!#}" in
     *"/sys/bus/pci/devices"*)
         echo probe >> "$T/log/probes"
-        [[ "$*" == *StrictHostKeyChecking=yes* && "$*" == *NumberOfPasswordPrompts=1* ]] || exit 1
-        [ "$SSH_ASKPASS_REQUIRE" = force ] && [ "$("$SSH_ASKPASS" Password:)" = sample ] || exit 1
+        [[ "$*" == *StrictHostKeyChecking=yes* ]] || exit 1
+        if [[ "$*" == *opsadmin@* ]]; then
+            [[ "$*" == *PreferredAuthentications=publickey* && "$*" == *"-i $T/key"* ]] || exit 1
+            [[ "$*" != *IdentitiesOnly=yes* && "$*" != *PubkeyAuthentication=no* && -z "${ONBOARD_SSH_PW:-}" ]] || exit 1
+        else
+            [[ "$*" == *NumberOfPasswordPrompts=1* ]] || exit 1
+            [ "$SSH_ASKPASS_REQUIRE" = force ] && [ "$("$SSH_ASKPASS" Password:)" = sample ] || exit 1
+        fi
         [ ! -f "$T/fail" ] || exit 255
         if [ -f "$T/noise" ]; then echo noise; exit 0; fi
         cmd="${!#}"
@@ -1255,6 +1261,17 @@ case "${!#}" in
     *) exec "$T/bin/original" "$@" ;;
 esac'
     auto=(--class auto --login installer --yes box-01 02:00:00:00:00:01)
+}
+
+@test "new-host:auto 用備援帳號的金鑰重新上線，未設 LDAP_CHECK_USER 也保留帳號" {
+    personal
+    auto_setup
+    sed -i '/^LDAP_CHECK_USER=/d' "$T/onboard.conf"
+    run nh --class auto --login opsadmin --session-pw-file "$T/default.pw" --yes box-01 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/log/probes")" = probe ]
+    [[ "$output" == *保留*opsadmin* ]]
+    [[ "$(steps)" == *"--login opsadmin"* && "$(steps)" != *--remove-account* ]]
 }
 
 @test "new-host:auto 偵測 NVIDIA 顯示卡，接續指令使用實際類別" {
