@@ -51,6 +51,8 @@ case "$action" in
         for path in "$SYSLOG_DIR" "$NODES_FILE"; do
             [[ $path == /* && $path != *:* ]] || exit 1
         done
+        NODES_DIR=$(dirname "$NODES_FILE")
+        NODES_NAME=$(basename "$NODES_FILE")
         command="$setup
 umask 077
 DOCKER_CONFIG=\$(mktemp -d)
@@ -60,12 +62,15 @@ mkdir -p $dir/state
 cd $dir
 test -f '$SYSLOG_DIR/messages'
 test -f '$NODES_FILE'
+test -d '$NODES_DIR/secrets'
+chgrp 0 $dir/state
+chmod 770 $dir/state
 tar -xf -
 docker compose up -d --build --force-recreate"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in SILENCE_MINUTES SYSLOG_HOST SYSLOG_DIR NODES_FILE; do
+        for key in SILENCE_MINUTES SYSLOG_HOST SYSLOG_DIR NODES_DIR NODES_NAME; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
         tar -cf - syslog_watch.py Dockerfile compose.yaml -C "$tmp" .env | remote "$command" ;;
