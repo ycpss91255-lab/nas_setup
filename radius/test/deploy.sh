@@ -616,7 +616,7 @@ run_case "遠端部署並存實例" 0 instance here --conf "$work/instance"
 instance_id="$(nas_docker inspect -f '{{.Id}}' wifi-radius-test-1)"
 check "實例限制 0.5 CPU 和 256 MiB" test "$(nas_docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' wifi-radius-test-1)" = '500000000 268435456'
 run_case "遠端檢查實例" 0 instance check --conf "$work/instance"
-run_case "實例不能改用正式埠" 1 deploy here --conf full --instance test-1 --port 1812 -y
+run_case "實例不能改用正式埠" 2 deploy here --conf full --instance test-1 --port 1812 -y
 run_case "重跑實例" 0 instance here --conf "$work/instance"
 check "重跑實例不重建" test "$instance_id" = "$(nas_docker inspect -f '{{.Id}}' wifi-radius-test-1)"
 check "假路由器在 UDP 11812 收到非 EAP 請求的拒絕回應" instance_reply
