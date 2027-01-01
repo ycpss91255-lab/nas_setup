@@ -268,7 +268,7 @@ teardown() { common_teardown; }
     [ "$status" -eq 0 ]
     refute_calls '^systemctl enable'
     calls | grep -qx 'systemctl start nvidia-cdi-refresh.path'
-    ! grep -qx refresh "$R/var/lib/rootless-gpu/state"
+    ! grep -qx refresh "$R/var/lib/rootless-gpu/state" || false
     echo generated > "$R/var/run/cdi/nvidia.yaml"
     : > "$T/log/calls"
     run "$SCRIPT" remove

@@ -16,7 +16,7 @@ SH
 teardown() { rm -rf "$T"; }
 
 all() {
-    printf 'a\nb\nc\n' | bash "$T/r/ldap/install-all.sh" --nas 192.0.2.10 --domain example.com \
+    printf 'a\nb\nc\n' | bash "$T/r/ldap/install-all.sh" --scan-user reader --nas 192.0.2.10 --domain example.com \
         --host admin@192.0.2.21 --ldap-admin alice --allow-groups g --sudo-groups g -y --password-stdin "$@"
 }
 

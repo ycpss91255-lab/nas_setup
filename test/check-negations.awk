@@ -49,14 +49,15 @@ function mask(line,    result, token, i, c, pair, top) {
             level--
         } else if (top == "'" || (top == "\"" && pair != "$(")) {
             continue
-        } else if (c ~ /['"]/ || pair == "$(" || pair == "((" || pair == "=(" || (level && c == "(")) {
+        } else if (c ~ /['"]/ || pair ~ /^[$=<>]\(/ || pair == "((" || (level && c == "(")) {
             if (!level) {
                 literal_line = start
                 result = result "Q"
             }
             closing[++level] = c ~ /['"]/ ? c : ")"
-            if (pair == "$(" || pair == "=(") i++
-        } else if (level) {
+            substitution[level] = pair ~ /^[$<>]\(/
+            if (pair ~ /^[$=<>]\(/) i++
+        } else if (level && !(substitution[level] && pair == "<<")) {
             continue
         } else if (c == "#" && (i == 1 || result ~ /[[:space:];|&]$/)) {
             break
@@ -75,7 +76,7 @@ function mask(line,    result, token, i, c, pair, top) {
                 delimiter = unquote(token)
                 heredoc = start
             }
-            result = result "Q"
+            if (!level) result = result "Q"
         } else if (pair == "||") {
             result = result pair
             i++
