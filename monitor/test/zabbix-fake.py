@@ -52,7 +52,16 @@ def fake_call(method, params, auth=None):
     if method == "host.get":
         names = params.get("filter", {}).get("host", list(hosts))
         names = names if isinstance(names, list) else [names]
-        return [{"hostid": hosts[n], "host": n, "name": n} for n in names if n in hosts]
+        result = [{"hostid": hosts[n], "host": n, "name": n} for n in names if n in hosts]
+        if "FAKE_EXPORTER_HOST" in os.environ and "selectMacros" in params:
+            for host in result:
+                host["macros"] = [
+                    {"hostmacroid": "81", "macro": "{$NODE_EXPORTER_PORT}", "value": "9100"},
+                    {"hostmacroid": "82", "macro": "{$NODE_EXPORTER_HOST}", "value": os.environ["FAKE_EXPORTER_HOST"]},
+                ]
+        return result
+    if method == "usermacro.update" and "FAKE_EXPORTER_HOST" in os.environ:
+        return {"hostmacroids": [params["hostmacroid"]]}
     if method == "host.update" and "FAKE_HOSTS" in os.environ:
         old = next(n for n, hid in hosts.items() if hid == params["hostid"])
         hosts[params["host"]] = hosts.pop(old)
