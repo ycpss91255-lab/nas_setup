@@ -667,7 +667,8 @@ def check_dns(address):
     if not address or [r[0] for r in records if fqdn in r[1:]] != [address]:
         return True
     alias = c["HOSTS_PREFIX"] + "." + new
-    if [r[0] for r in records if alias in r[1:]] != [address]:
+    if [r[0] for r in records if alias in r[1:]] != [address] or not any(
+            fqdn in r[1:] and alias in r[1:] for r in records):
         return True
 
     def stale():

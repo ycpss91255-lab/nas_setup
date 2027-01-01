@@ -975,6 +975,7 @@ rename_host() {
     FQDN="$NEW.${C[DOMAIN]}"
     WNAME="${C[HOSTS_PREFIX]}.$NEW"
     wait_dns present "$IP"
+    wait_hosts present "$IP"
     if awk -v n="$NEW" '$1==n{found=1} END{exit !found}' "$WORK/list.new"; then check_list present; fi
     report_fails "$old -> $NEW 驗證失敗"
     rename_state dns
