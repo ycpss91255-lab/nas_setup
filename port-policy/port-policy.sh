@@ -143,7 +143,7 @@ ConditionPathExists=/etc/nftables.d/lab-ports.nft
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/nftables.d/lab-ports.nft
-ExecStop=/usr/sbin/nft delete table inet lab_ports
+ExecStop=-/usr/sbin/nft delete table inet lab_ports
 
 [Install]
 WantedBy=multi-user.target
@@ -168,13 +168,14 @@ add() {
     pick "$NEW.next/rules.nft"
     install -m 0644 "$1" "$NEW.next/conf"
     install -m 0755 "$(readlink -f "${BASH_SOURCE[0]}")" "$NEW.next/lab-ports"
-    newest_session > "$NEW.next/session"
+    echo "$NO_SESSION" > "$NEW.next/session"
     trap rollback EXIT
     stop_timer
     rm -rf "$NEW"
     mv "$NEW.next" "$NEW"
     systemd-run --quiet --collect --unit=lab-ports-rollback -p Restart=on-failure -p RestartSec=10 --on-active="${CONFIRM_MIN}min" bash "$NEW/lab-ports" rollback || die "排不到自動退回,沒有套用"
     nft -f "$NEW/rules.nft" || die "載入規則失敗"
+    newest_session > "$NEW/session"
     trap - EXIT
     if compat "$NEW/rules.nft"; then compat_note; fi
     log "已套用,$CONFIRM_MIN 分鐘內沒有確認會自動退回"
@@ -210,7 +211,9 @@ confirm() {
 }
 
 unload() {
-    if nft list table $TABLE >/dev/null 2>&1; then nft delete table $TABLE || die "移除規則失敗"; fi
+    local tables
+    tables=$(nft list tables) || die "查不到目前的規則"
+    if grep -qx "table $TABLE" <<<"$tables"; then nft delete table $TABLE || die "移除規則失敗"; fi
     rm -rf "$NEW" "$NEW.next"
 }
 
@@ -261,7 +264,6 @@ check() {
     done
     if compat "$RULES"; then compat_note; open=,$(ephemeral); fi
     while read -r proto port; do
-        case $proto/$port in udp/68|udp/546) continue ;; esac
         if [ "$proto" = tcp ]; then list=$SYSTEM_TCP; else list=$SYSTEM_UDP$open; fi
         if ! in_list "$port" "$list,$USER_PORTS"; then echo "  外面連不到:$proto/$port"; fi
     done < <(listening)
@@ -270,9 +272,9 @@ check() {
 
 remove() {
     root
+    unload
     stop_timer
     systemctl stop lab-ports.service 2>/dev/null || true
-    unload
     uninstall
     log "已移除"
 }
@@ -299,7 +301,8 @@ cmd=${1:-}
 case $cmd in
     add|confirm|rollback|remove)
         root
-        exec 9< "$R/run"
+        (umask 077; : >> "$R/run/lab-ports.lock")
+        exec 9< "$R/run/lab-ports.lock"
         flock 9 ;;
 esac
 case $cmd in

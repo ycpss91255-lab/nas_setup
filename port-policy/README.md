@@ -54,7 +54,7 @@ sudo bash /run/lab-ports/lab-ports confirm
 lab-ports show 8888
 ```
 
-管理員檢查規則是否正確載入，並列出正在監聽但外面連不到的 port：
+管理員檢查規則是否正確載入，並列出正在監聽但外面連不到的 port。UDP 68、546 是這台自己取得 IP 用的，列出來是正常的：
 
 ```bash
 sudo lab-ports check
