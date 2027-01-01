@@ -125,4 +125,67 @@ check "load 失敗時結束碼 1" 1 "$rc"
 check "load 失敗時說明 load 失敗" yes "$(has "load 失敗" "$out")"
 check "load 失敗時不留暫存檔" 0 "$(ls -A "$WORK/tmp" | wc -l)"
 
+remove() { stage remove --nas nas "$@"; }
+printf '%s %s %s\n' "$R2" "$D2" "$I2" > "$WORK/locks/two.lock"
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/nas/$(key "$R2")"
+out="$(remove --dry-run "$WORK/locks/a.lock" 2>&1)"; rc=$?
+check "remove dry-run 列出要移除的映像檔" "0 yes yes" "$rc $(has "$R1" "$out") $(has "$R2" "$out")"
+check "remove 回答 n 時取消" 1 "$(echo n | remove "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
+check "預覽和取消時不刪映像檔" "0 $I1 $I2" "$(count 'rmi ' "$WORK/nas.log") $(nas_id "$R1") $(nas_id "$R2")"
+check "remove 可一次處理多份 lock" 0 "$(remove -y "$WORK/locks/one.lock" "$WORK/locks/two.lock" >/dev/null 2>&1; echo $?)"
+check "ID 相同時以 name:tag 執行 rmi，不加 -f" "rmi $R1
+rmi $R2" "$(grep '^rmi ' "$WORK/nas.log")"
+check "remove 移除兩個 tag" "none none" "$(nas_id "$R1") $(nas_id "$R2")"
+out="$(remove -y "$WORK/locks/a.lock" 2>&1)"; rc=$?
+check "重跑時提示跳過兩個 tag，不再執行 rmi" "0 yes yes 2" "$rc $(has "$R1" "$out") $(has "$R2" "$out") $(count 'rmi ' "$WORK/nas.log")"
+
+reset_nas
+echo "$I2" > "$WORK/nas/$(key "$R2")"
+out="$(remove -y "$WORK/locks/a.lock" 2>&1)"; rc=$?
+check "第一個 tag 不存在時提示並繼續移除下一個" "0 yes none" "$rc $(has "$R1" "$out") $(nas_id "$R2")"
+check "不對不存在的 tag 執行 rmi" "rmi $R2" "$(grep '^rmi ' "$WORK/nas.log")"
+
+reset_nas
+echo "$I2" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/nas/$(key "$R2")"
+out="$(remove -y "$WORK/locks/a.lock" 2>&1)"; rc=$?
+check "ID 不同時提示並保留原 tag，繼續移除符合的 tag" "0 yes $I2 none" "$rc $(has "$R1" "$out") $(nas_id "$R1") $(nas_id "$R2")"
+check "只執行符合 lock 的 rmi" "rmi $R2" "$(grep '^rmi ' "$WORK/nas.log")"
+
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/nas/$(key "$R2")"
+echo "$R1" > "$WORK/nas-in-use"
+out="$(remove -y "$WORK/locks/a.lock" 2>&1)"; rc=$?
+check "映像檔使用中時印出 Docker 的原因，最後回傳 1" "1 yes" "$rc $(has 'being used by container test-container' "$out")"
+check "保留使用中的映像檔，繼續移除下一個" "$I1 none" "$(nas_id "$R1") $(nas_id "$R2")"
+
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/nas/$(key "$R2")"
+echo "$R1" > "$WORK/nas-inspect-fail"
+check "remove 查詢失敗時停止" 1 "$(remove -y "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
+check "查詢失敗時不執行 rmi，保留兩個映像檔" "0 $I1 $I2" "$(count 'rmi ' "$WORK/nas.log") $(nas_id "$R1") $(nas_id "$R2")"
+
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/retag"
+out="$(remove -y "$WORK/locks/one.lock" 2>&1)"; rc=$?
+check "第一次比對後 ID 變了就不刪" "0 0 $I2" "$rc $(count 'rmi ' "$WORK/nas.log") $(nas_id "$R1")"
+
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I1" > "$WORK/nas/alias"
+echo "$I2" > "$WORK/nas/$(key "$R2")"
+touch "$WORK/ps-fail"
+check "查詢容器失敗時立即停止" "1" "$(remove -y "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
+check "查詢失敗不移除任何 tag" 0 "$(count 'rmi ' "$WORK/nas.log")"
+rm "$WORK/ps-fail"
+touch "$WORK/stopped"
+out="$(remove -y "$WORK/locks/a.lock" 2>&1)"; rc=$?
+check "已停止容器使用同 ID 的其他 tag 時回報並保留" "1 yes $I1" "$rc $(has stopped123 "$out") $(nas_id "$R1")"
+check "只移除未使用的 tag" "rmi $R2" "$(grep '^rmi ' "$WORK/nas.log")"
+
 exit "$FAILED"
