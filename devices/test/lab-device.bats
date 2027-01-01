@@ -1,0 +1,101 @@
+#!/usr/bin/env bats
+
+setup() {
+    export S="$BATS_TEST_TMPDIR"
+}
+
+scenario() {
+    python3 -B "$BATS_TEST_DIRNAME/harness.py" "$1"
+}
+
+@test "一般使用者可驗證 CSV，拒絕錯誤標題、欄數、字元與長度" {
+    scenario validation
+}
+
+@test "拒絕同主機重名及序號或孔位可能重疊的設備" {
+    scenario conflicts
+}
+
+@test "設定只讀鍵值，拒絕未知鍵、非法值與指令替換" {
+    scenario validation_config
+}
+
+@test "一般使用者不能安裝、同步、檢查或移除" {
+    scenario privileges
+}
+
+@test "list 顯示固定名稱、節點與實際讀寫權限，沒有設備時提示" {
+    scenario listing
+}
+
+@test "只查 LDAP 群組與帳號，略過不明成員和低 UID，拒絕低 GID" {
+    scenario ldap
+}
+
+@test "同步先原子寫入狀態再一次設定完整 ACL，無變動不重寫，空群組撤權" {
+    scenario atomic
+}
+
+@test "網域、快取、群組或前後連線檢查失敗時保留舊授權且隔離各群組" {
+    scenario offline
+}
+
+@test "失敗起點、次數、時間倒退、預設七十二小時上限、保留與恢復紀錄" {
+    scenario stale
+}
+
+@test "只同步完整的 udev 節點，開啟後名稱或設備號改變就略過" {
+    scenario race
+}
+
+@test "apply 在查設備號與拿鎖之前先關閉同一個 inode 的權限" {
+    scenario apply_ok
+}
+
+@test "apply 遇到設備號錯誤、狀態缺損或部分寫入失敗都回到 root 0600" {
+    scenario apply_fail
+}
+
+@test "apply 拒絕符號連結、一般檔案與設備目錄外的路徑" {
+    scenario invalid_node
+}
+
+@test "apply 等鎖最多十秒，逾時不讀狀態且維持關閉" {
+    scenario timeout
+}
+
+@test "依 subuid 辨識擁有者，重複掃描不重報，送訊號前用 pidfd 重查" {
+    scenario processes
+}
+
+@test "自動中斷先撤 ACL，逾期只擋新開，明確要求才中斷" {
+    scenario auto_kill
+}
+
+@test "udev 先獨立關權限再匯入介面號，五種子系統依條件命名" {
+    scenario rules
+}
+
+@test "安裝啟用服務與計時器，依序重載同步觸發，成員變動不重寫表和規則" {
+    scenario installation
+}
+
+@test "缺少指令或輸入錯誤不安裝，後段失敗不留下新增授權" {
+    scenario preflight
+}
+
+@test "換表先撤權並依要求中斷，觸發新舊設備，同步清除刪除項目" {
+    scenario deletion
+}
+
+@test "完整移除先撤權並中斷，再清檔、停計時器、重載與觸發" {
+    scenario removal
+}
+
+@test "check 唯讀檢查接線、上次同步、權限、規則、違規程序和重複設備" {
+    scenario diagnostics
+}
+
+@test "apply 開啟後路徑被重用，只修改原先的 inode" {
+    scenario reused
+}

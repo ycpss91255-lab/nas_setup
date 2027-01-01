@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+root = Path(os.environ["S"])
+remote = root / "remote"
+program = remote / "usr/local/bin/lab-device"
+secret = (root / "pw").read_bytes().rstrip(b"\n")
+args = sys.argv[1:]
+cmd = Path(sys.argv[0]).name
+
+
+def log(line):
+    with (root / "events").open("a") as stream:
+        print(line, file=stream)
+
+
+def reject(reason):
+    log("拒絕 " + reason)
+    sys.exit(90)
+
+
+def inspect(data):
+    if secret in data:
+        reject("密碼外洩")
+    if b"other-private" in data:
+        reject("夾帶其他主機")
+
+
+def rewrite(value):
+    value = value.replace(str(remote), "@REMOTE@")
+    value = re.sub(r"(?<![\w/@])/tmp(?=/|\b)", "@REMOTE@/tmp", value)
+    value = value.replace("/usr/local/bin", "@REMOTE@/usr/local/bin")
+    return value.replace("@REMOTE@", str(remote))
+
+
+def option(key):
+    return Path(args[args.index(key) + 1])
+
+
+def snapshot():
+    if (root / "table").read_bytes() != (root / "before").read_bytes():
+        reject("過早換表")
+
+
+for data in [*sys.argv, *os.environ.values()]:
+    if secret in os.fsencode(data):
+        reject("參數或環境洩漏密碼")
+for path in root.rglob("*"):
+    if path != root / "pw" and path.is_file() and secret in path.read_bytes():
+        reject("暫存檔洩漏密碼")
+if cmd == "lab-device":
+    if args[0] == "validate":
+        snapshot()
+        log("validate")
+        if option("--table").samefile(root / "table") and (root / "editing").exists():
+            reject("未驗證暫存表")
+        shutil.copyfile(option("--table"), root / "validated")
+        shutil.copyfile(option("--config"), root / "validated.conf")
+        if (root / "invalid").exists():
+            sys.exit(1)
+        os.execv("/usr/bin/python3", ["python3", str(root / "real"), *args])
+    if not os.environ.get("SUDO_OK"):
+        reject("缺少 sudo")
+    snapshot()
+    log("遠端 " + os.environ["TARGET"] + " " + args[0] + (" --kill" if "--kill" in args else ""))
+    if args[0] == "install":
+        for flag, name in [("--table", "received"), ("--config", "received.conf")]:
+            data = option(flag).read_bytes()
+            inspect(data)
+            (root / name).write_bytes(data)
+    sys.exit(int((root / "failure").exists()))
+if cmd == "sudo":
+    if args[:3] != ["-S", "-p", ""] or "-n" in args:
+        reject("sudo 選項錯誤")
+    if sys.stdin.buffer.readline().rstrip(b"\n") != secret:
+        reject("標準輸入密碼錯誤")
+    args = args[3:]
+    if args[0] == "--":
+        args.pop(0)
+    os.environ["SUDO_OK"] = "1"
+    os.execvp(args[0], args)
+if cmd not in ("ssh", "scp"):
+    reject("未知傳輸方式")
+snapshot()
+inspect(" ".join(args).encode())
+while args[0].startswith("-"):
+    flag = args.pop(0)
+    if flag in ("-o", "-P", "-i", "-l", "-F") or (flag == "-p" and cmd == "ssh"):
+        value = args.pop(0)
+        if flag == "-l":
+            os.environ["LOGIN"] = value
+if cmd == "scp":
+    target, dest = args.pop().split(":", 1)
+    log("scp " + target)
+    for source in args:
+        inspect(Path(source).read_bytes())
+        shutil.copy(source, rewrite(dest))
+    sys.exit(0)
+target = args.pop(0)
+if "LOGIN" in os.environ:
+    target = os.environ["LOGIN"] + "@" + target
+log("ssh " + target)
+os.environ.update(TARGET=target, TMPDIR=str(remote / "tmp"))
+command = rewrite(" ".join(args))
+data = sys.stdin.buffer.read()
+if b"other-private" in data:
+    reject("傳入其他主機資料")
+if secret in data and data.split(b"\n", 1)[0] != secret:
+    reject("密碼不在輸入首行")
+sys.exit(subprocess.run(["bash", "-ec", command], input=data, cwd=remote).returncode)
