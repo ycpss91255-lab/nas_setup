@@ -36,7 +36,7 @@ has() { csv_rows "$@"; }
 @test "--help 是中文，列出所有指令" {
     run w --help
     [ "$status" -eq 0 ]
-    for c in list add remove mode migrate sync-to-notion import-csv --nas --file --category; do [[ "$output" == *"$c"* ]]; done
+    for c in list add import-file remove mode migrate sync-to-notion import-csv --nas --file --category; do [[ "$output" == *"$c"* ]]; done
     [[ "$output" == *"白名單"* ]]
     [[ "$output" == *"密碼"* ]]
 }
@@ -46,6 +46,85 @@ has() { csv_rows "$@"; }
     [ "$status" -ne 0 ]
     [[ "$output" == *"--nas"* ]]
     [[ "$output" == *"$WIFI_ALLOW_CONF"* ]]
+}
+
+@test "import-file:Linux 只加 Wi-Fi 的永久 MAC，沿用 add 的使用者與類別規則" {
+    cat > "$T/mac-linux.txt" <<'TXT'
+Hostname: linux
+eth0 (Wired) MAC: 00:00:5e:00:53:01
+wlan0 (Wi-Fi) MAC: 02:00:00:00:00:01  Permanent MAC: 00:00:5e:00:53:0a  <== Wi-Fi
+TXT
+    run w import-file --file "$L" "$T/mac-linux.txt" member --category 網路孔
+    [ "$status" -eq 0 ]
+    [[ "$output" == "讀到"*linux*00-00-5E-00-53-0A* ]]
+    [ "$(macs)" = 00-00-5E-00-53-0A ]
+    has 00-00-5E-00-53-0A linux member 網路孔
+    run w import-file --file "$L" "$T/mac-linux.txt"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *名單沒有變動* ]]
+}
+
+@test "import-file:macOS 沒有 Permanent MAC 時用 MAC" {
+    cat > "$T/mac-macbook.txt" <<'TXT'
+Hostname: macbook
+Wi-Fi (en0) (Wi-Fi) MAC: 00:00:5e:00:53:0b  <== Wi-Fi
+USB LAN (en1) (Wired) MAC: 00:00:5e:00:53:02
+TXT
+    w import-file --file "$L" "$T/mac-macbook.txt"
+    [ "$(macs)" = 00-00-5E-00-53-0B ]
+    has 00-00-5E-00-53-0B macbook "" 個人裝置
+}
+
+@test "import-file:Windows 的 BOM、CRLF，網卡名稱含中文、空白、括號和 MAC 欄位" {
+    printf '\357\273\277%s\r\n' 'Hostname: PC' > "$T/mac-PC.txt"
+    printf '%s\r\n' '無線 網路 (家用) (Wi-Fi) MAC: 00-00-5E-00-53-01  Permanent MAC: unknown (Wi-Fi) MAC: 02-00-00-00-00-02  Permanent MAC: 00-00-5E-00-53-0C  <== Wi-Fi' \
+        '乙太網路 (Wired) MAC: 00-00-5E-00-53-02' >> "$T/mac-PC.txt"
+    w import-file --file "$L" "$T/mac-PC.txt" member
+    [ "$(macs)" = 00-00-5E-00-53-0C ]
+    has 00-00-5E-00-53-0C PC member 個人裝置
+}
+
+reject_import() {
+    run w import-file "$1"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$2"* ]]
+    [ ! -e "$T/ssh.log" ]
+    cmp "$L" "$T/before"
+}
+
+@test "import-file:檔案或內容不對時不連 NAS，名單不變" {
+    fake_nas
+    L="$T/nas/wifi-macs.csv"
+    w add --file "$L" 00-00-5E-00-53-01 old
+    cp "$L" "$T/before"
+    local f="$T/mac-host.txt"
+    reject_import "$f" 不存在
+    reject_import "$T" 一般檔案
+    printf '%s\n' 'other' 'Hostname: host' 'wlan0 (Wi-Fi) MAC: 00:00:5e:00:53:02  <== Wi-Fi' > "$f"
+    reject_import "$f" Hostname
+    printf '%s\n' 'Hostname: host' 'eth0 (Wired) MAC: 00:00:5e:00:53:02' 'wlan0 (Wi-Fi) MAC: 00:00:5e:00:53:03  <== Wi-Fi extra' > "$f"
+    reject_import "$f" '沒有 Wi-Fi'
+    for bad in 'bad' '00:00:5e:00:53:02  Permanent MAC: bad'; do
+        printf 'Hostname: host\nwlan0 (Wi-Fi) MAC: %s  <== Wi-Fi\n' "$bad" > "$f"
+        reject_import "$f" 'MAC 不合法'
+    done
+    printf 'Hostname: host\nwlan0 (Wi-Fi) MAC: 02:00:00:00:00:01  Permanent MAC: unknown  <== Wi-Fi\n' > "$f"
+    reject_import "$f" unknown
+    [[ "$output" == *關掉隨機*add* ]]
+    printf 'Hostname: host\nwlan0 (Wi-Fi) MAC: 02-00-00-00-00-01  <== Wi-Fi\n' > "$f"
+    reject_import "$f" 本機管理位址
+    [[ "$output" == *隨機* ]]
+    for bad in 'ho\377st' 'ho\000st' 'ho\033[2Jst'; do
+        printf "Hostname: $bad\nwlan0 (Wi-Fi) MAC: 00:00:5e:00:53:02  <== Wi-Fi\n" > "$f"
+        reject_import "$f" UTF-8
+    done
+    cat > "$f" <<'TXT'
+Hostname: host
+無線 (內建) (Wi-Fi) MAC: 02:00:00:00:00:01  Permanent MAC: 00:00:5e:00:53:02  <== Wi-Fi
+USB Wi-Fi (Wi-Fi) MAC: 00:00:5e:00:53:03  <== Wi-Fi
+TXT
+    reject_import "$f" add
+    [[ "$output" == *"無線 (內建) 00:00:5e:00:53:02"*"USB Wi-Fi 00:00:5e:00:53:03"* ]]
 }
 
 @test "add:各種寫法的 MAC 統一成大寫加減號，寫成 CSV，重複 add 不會多一行" {
