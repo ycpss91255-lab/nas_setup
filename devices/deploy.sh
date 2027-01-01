@@ -132,10 +132,14 @@ while IFS= read -r line || [[ $line ]]; do
     printf '%s\n' "${line%$'\r'}"
 done < "$table" > "$work/source"
 build_table() {
-    local key line
+    local key line header=''
     local -A removed=()
-    : > "$work/table" || return 1
     while IFS= read -r line; do
+        if [[ ! $header ]]; then
+            header=$line
+            printf '%s\n' "$line" > "$work/table" || return 1
+            continue
+        fi
         key=${line%%,*}
         if [[ $action == remove && " $* " == *" $key "* && $line == "$key,$name,"* ]]; then
             removed[$key]=$((${removed[$key]:-0} + 1))
@@ -198,6 +202,7 @@ deploy() {
     limited scp "$dir/lab-device" "$work/hosts/$key/devices.csv" "$work/config" "$target:$remote/"
     privileged "install -o root -g root -m 0755 $remote/lab-device $binary"
     privileged "$binary install --table $remote/devices.csv --config $remote/config$kill"
+    : > "$work/hosts/$key/installed"
 }
 
 set_target() {
@@ -265,12 +270,13 @@ run_all() {
         done
     done
     if (( !stop && ${#ready[@]} )); then
-        [[ ! $kill ]] || options+=(--disruptive)
+        if [[ $kill || ( $revoke == kill && $action != check ) ]]; then options+=(--disruptive); fi
         status=0
         mh_run "${options[@]}" -- run_host "${ready[@]}" || status=$?
         record "${ready[@]}"
     fi
     for key in "${selected[@]}"; do
+        [[ ! -e $work/hosts/$key/installed ]] || state[$key]=ok
         if [[ ${state[$key]} == ok ]]; then done+=("$key"); fi
     done
     if [[ $action == add || $action == remove ]] && (( ${#done[@]} )); then
@@ -294,9 +300,7 @@ run_all() {
     [[ $action == check ]] || mh_summary
     if (( ${#declined[@]} )); then printf '沒有確認，未執行：%s\n' "${declined[*]}"; fi
     if (( ${#failed[@]} )); then
-        if [[ $action != check && $action != sync ]]; then
-            printf '派送失敗，請確認主機狀態並重跑 deploy。\n' >&2
-        fi
+        [[ $action == check ]] || printf '請先確認失敗主機的狀態，再重跑。\n' >&2
         printf -v retry '%q ' bash "$script" "$action" "${keep[@]}"
         printf '只重跑這些主機\n%s--host %s\n' "$retry" "$(IFS=,; printf '%s' "${failed[*]}")"
     fi

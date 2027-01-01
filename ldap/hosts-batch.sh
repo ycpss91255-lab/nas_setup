@@ -37,9 +37,13 @@ batch_precheck() {
     REASON=""
     precheck "$i" 2> "${WORK}/err.$i" || rc=$?
     cat "${WORK}/err.$i" >&2
-    if [ "$rc" -eq 1 ] && [ "$REASON" = "SSH 密碼登入失敗" ]; then
-        login=0
-        ! grep -qE 'Permission denied|Too many authentication failures' "${WORK}/err.$i" || rc=77
+    if [ "$rc" -eq 1 ]; then
+        case "$REASON" in
+            "SSH 密碼登入失敗")
+                login=0
+                ! grep -qE 'Permission denied|Too many authentication failures' "${WORK}/err.$i" || rc=77 ;;
+            *" 無法使用 sudo("*) login=0; rc=77 ;;
+        esac
     fi
     printf '%s\n' "$rc" "$login" "${T_ROOT[$i]:-0}" "${T_INFO[$i]:-}" "$REASON" > "$MH_OUT"
     [ "$rc" -eq 2 ] || return "$rc"
@@ -50,12 +54,22 @@ batch_check() {
     local -a todo=("${!T_HOST[@]}") now later run result=() reason=()
     local -A proven=() wrong=() picked
     batch_names
+    cat > "${WORK}/askpass" <<'SH'
+#!/bin/sh
+if [ -e "$PW_FILE.used" ]; then
+    echo "Permission denied(密碼只試一次)" >&2
+    kill "$PPID"
+    exit 1
+fi
+: > "$PW_FILE.used"
+exec cat "$PW_FILE"
+SH
     while [ ${#todo[@]} -gt 0 ]; do
         now=(); later=(); run=(); picked=(); again=0; rc=0
         for i in "${todo[@]}"; do
             g="${BATCH_GROUP[$i]}"
             if [ -n "${wrong[$g]:-}" ]; then
-                result[i]=1; reason[i]="和 ${wrong[$g]} 相同的密碼登入失敗,沒有嘗試"
+                result[i]=1; reason[i]="和 ${wrong[$g]} 相同的密碼登入或 sudo 失敗,沒有嘗試"
             elif [ -n "${proven[$g]:-}" ] || [ -z "${picked[$g]:-}" ]; then
                 picked[$g]=1; now+=("$i"); run+=("${BATCH_NAME[$i]}")
             else
@@ -88,6 +102,10 @@ batch_check() {
             *) bad+=("${T_SHOW[$i]}:${reason[$i]}"); BATCH_BAD+=("$name") ;;
         esac
     done
+    [ ${#ok[@]} -eq 0 ] && [ ${#bad[@]} -gt 0 ] || return 0
+    warn "沒有可以處理的機器,沒有修改任何東西"
+    MH_ORDER=()
+    batch_report || exit 1
 }
 
 batch_abort() { [ -z "${rdir:-}" ] || r_ssh "$BATCH_I" "rm -rf '$rdir'" || true; }
@@ -99,10 +117,20 @@ batch_work() {
 }
 
 batch_run() {
-    local i name rc=0 list=""
-    local -a run=() retry=()
+    local i rc=0
+    local -a run=()
     for i in "${ok[@]}"; do run+=("${BATCH_NAME[$i]}"); done
     mh_run --jobs "$JOBS" --progress '^==> ' "$@" -- batch_work "${run[@]}" || rc=$?
+    [ "$rc" -lt 128 ] || warn "已中斷。遠端正在做的那一步可能會做完,重跑前請先確認"
+    i=0
+    batch_report || i=1
+    [ "$rc" -lt 128 ] || exit "$rc"
+    return "$i"
+}
+
+batch_report() {
+    local i name list=""
+    local -a retry=()
     for name in "${BATCH_BAD[@]}"; do
         MH_ORDER+=("$name"); MH_STATE[$name]=fail; MH_RC[$name]=1; MH_SEC[$name]=0
     done
@@ -110,7 +138,7 @@ batch_run() {
     mh_summary
     for i in "${fine[@]}"; do echo "  不用移除  $i"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
-    [ "$rc" -lt 128 ] || warn "已中斷。遠端正在做的那一步可能會做完,重跑前請先確認"
+    echo "總共 ${#T_HOST[@]} 台,跳過 ${#bad[@]} 台$([ ${#fine[@]} -eq 0 ] || echo ",不用移除 ${#fine[@]} 台")"
     while read -r name; do
         i="${BATCH_ID[$name]}"
         list+="${list:+,}${T_USER[$i]:+${T_USER[$i]}@}${T_HOST[$i]}"
@@ -122,7 +150,6 @@ batch_run() {
         printf '%q ' "${retry[@]}" --jobs "$JOBS"
         printf '%s--host %s\n' "$(batch_settings)" "$list"
     fi
-    [ "$rc" -lt 128 ] || exit "$rc"
     [ -z "$list" ]
 }
 
