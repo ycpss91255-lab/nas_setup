@@ -407,6 +407,23 @@ class WelcomeTest(unittest.TestCase):
         ])
         self.assertFalse(fault.exists())
 
+    def test_manual_resend_before_refresh_recovers_in_same_connection(self):
+        self.state.write_text("{}")
+        uid = uuid4().hex
+        self.send.side_effect = [smtplib.SMTPException(), None]
+
+        def listen(sync):
+            entry(sync, self.key, self.address)
+            lookup = Mock(return_value=(self.key, self.address, uid, uid))
+            self.assertEqual(self.app.manual_send([uid], state_dir=self.directory, lookup=lookup,
+                                                  send=self.send, out=io.StringIO()), 0)
+            self.assertTrue((self.directory / "fault-mail").exists())
+            sync.syncrepl_refreshdone()
+            self.assertFalse((self.directory / "fault-mail").exists())
+
+        self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(len(self.error.call_args_list), 2)
+
     def test_fail_succeed_fail_reports_recovery_between_failures(self):
         self.state.write_text("{}")
         self.send.side_effect = [smtplib.SMTPException(), None, smtplib.SMTPException()]
