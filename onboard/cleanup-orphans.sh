@@ -32,6 +32,7 @@ STAMP="$(date +%Y%m%d)"
 BACKUP="/root/backup-$STAMP"
 SUDOERS=/etc/sudoers
 SUDOERS_D=/etc/sudoers.d
+ACCESS_STATE=/var/lib/onboard-access
 WORK=""
 FOUND=0
 LIST_ONLY=0
@@ -330,6 +331,11 @@ check() {
 here() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -r "$SUDOERS" ] || die "讀不到 $SUDOERS,要用 root 執行(sudo)"
+    if [ "$DRY" -eq 0 ]; then
+        install -d -m0700 "$ACCESS_STATE"
+        exec 9>"$ACCESS_STATE/lock"
+        flock -n 9 || die "access-sync 正在修改這台主機,稍後再跑"
+    fi
     guard_sss
     if [ "$LIST_ONLY" -eq 1 ]; then
         scan check

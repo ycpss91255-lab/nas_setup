@@ -107,7 +107,9 @@ except FileNotFoundError:
 except (ValueError, AttributeError) as error:
     sys.exit(f"{path} 無法解析：{error}")
 if action == "remove":
-    builder.pop("gc", None)
+    keys = {"enabled", "defaultMaxUsedSpace", "defaultMinFreeSpace", "defaultReservedSpace"}
+    if isinstance(current, dict) and set(current) == keys and current["defaultReservedSpace"] == rest[0]:
+        del builder["gc"]
     if not builder:
         del config["builder"]
 else:
@@ -190,7 +192,7 @@ remove() {
     rm -f "$SERVICE" "$TIMER" "$BIN"
     systemctl daemon-reload
     if [ -e "$CONF" ]; then
-        write_conf remove
+        write_conf remove "$RESERVED"
         RESTORE=""
     fi
     log "已移除定期清理與建置快取上限"
