@@ -15,8 +15,16 @@ scenario() {
     scenario validation
 }
 
+@test "舊七欄對應表一律視為標題錯誤" {
+    scenario legacy_header
+}
+
 @test "拒絕同主機重名及序號或孔位可能重疊的設備" {
     scenario conflicts
+}
+
+@test "主機端缺少或空白 GROUP 時拒絕驗證與安裝，不查詢也不修改主機" {
+    scenario required_group
 }
 
 @test "設定只讀鍵值，拒絕未知鍵、非法值與指令替換" {
@@ -39,8 +47,20 @@ scenario() {
     scenario atomic
 }
 
-@test "網域、快取、群組或前後連線檢查失敗時保留舊授權且隔離各群組" {
+@test "每輪只查一次群組與成員，兩台設備同步授權與撤權" {
+    scenario shared_group
+}
+
+@test "網域、快取、群組或前後連線檢查失敗時保留舊授權，兩台設備共用查詢結果" {
     scenario offline
+}
+
+@test "換群組後查詢失敗，即使設定保留也不沿用舊名單" {
+    scenario changed_group_offline
+}
+
+@test "查詢失敗時只有資料未變的設備保留舊授權" {
+    scenario changed_device_offline
 }
 
 @test "失敗起點、次數、時間倒退、預設七十二小時上限、保留與恢復紀錄" {
@@ -81,6 +101,10 @@ scenario() {
 
 @test "安裝啟用服務與計時器，依序重載同步觸發，成員變動不重寫表和規則" {
     scenario installation
+}
+
+@test "安裝時只換群組，依新成員調整 ACL 且不移除設備" {
+    scenario install_group
 }
 
 @test "缺少指令或輸入錯誤不安裝，後段失敗不留下新增授權" {
@@ -135,7 +159,11 @@ scenario() {
     scenario apply_guard
 }
 
-@test "apply 只在目前表中同名設備整列含群組與狀態一致時授權" {
+@test "apply 在設定與狀態群組不同時關閉節點" {
+    scenario apply_group
+}
+
+@test "apply 只在目前表中同名設備整列與狀態一致時授權" {
     scenario apply_table
 }
 
@@ -163,7 +191,7 @@ scenario() {
     scenario partial_reconcile
 }
 
-@test "群組查詢失敗只停用該設備的自動中斷" {
+@test "群組查詢失敗時所有設備停用自動中斷，仍可明確要求中斷" {
     scenario failed_query
 }
 

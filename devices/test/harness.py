@@ -56,17 +56,18 @@ os.environ.update(PATH=str(root / "bin"), DEVPATH="/devices/usb1/1-2.3/interface
 time.tzset()
 lab.SUBUID.touch()
 devnum = lab.SYS / os.environ["DEVPATH"][1:] / "dev"
-header = "host,name,vendor,product,serial,port,group"
-first = "box1,cam,ab12,0123,S-1,1-2.3,team1"
-second = "box1,mic,beef,0002,,2-3,team2"
+header = "host,name,vendor,product,serial,port"
+first = "box1,cam,ab12,0123,S-1,1-2.3"
+second = "box1,mic,beef,0002,,2-3"
 table = root / "input.csv"
 config = root / "input.conf"
-config.touch()
+group_config = "GROUP=example-group\n"
+config.write_text(group_config)
 trace = root / "trace"
 node = lab.DEV / "ttyX7"
 epoch = 1700000000
 now = epoch
-cfg = dict(groups=dict(team1="2000:member1", team2="2001:member2"),
+cfg = dict(groups={"example-group": "2000:member1"},
            users=dict(member1=1201, member2=1202, localfake=1300, low=999),
            statuses=["Online"], db=[])
 events = []
@@ -79,7 +80,7 @@ def rows(*entries):
 
 
 def usb(row=first, port=None, kind="00"):
-    _, _, vendor, product, serial, default, _ = row.split(",")
+    _, _, vendor, product, serial, default = row.split(",")
     port = port or default
     parent = lab.SYS / "devices" / ("usb" + port.split("-")[0]) / port
     parent.mkdir(parents=True, exist_ok=True)
@@ -344,20 +345,19 @@ def untouched():
 
 def validation():
     rows(first, second, first.replace("box1", "box2"),
-         f"box1,{'a'*31},0000,ffff,{'Z._:'+'a'*60},,{'_'*64}")
+         f"box1,{'a'*31},0000,ffff,{'Z._:'+'a'*60},")
     call("validate", uid=1201)
     for field, bad in enumerate([
         ["", "bad host"], ["", "Upper", "-a", "a_b", "a"*32],
         ["123", "ABC1", "zzzz"], ["12345", "ABCD", "xxx0"],
-        ["a/b", "a b", "a"*65], ["1", "1-2.", "a-1", "1-2..3"],
-        ["", "a b", ".g", "-g", "g"*65, "g/h"]
+        ["a/b", "a b", "a"*65], ["1", "1-2.", "a-1", "1-2..3"]
     ]):
         for value in bad:
             fields = first.split(",")
             fields[field] = value
             rows(second, ",".join(fields))
             call("validate", result="失敗")
-    for bad in ("box1,b,ab12,0123,,,g", first + ",extra", first.rsplit(",", 1)[0]):
+    for bad in ("box1,b,ab12,0123,,", first + ",extra", first.rsplit(",", 1)[0]):
         rows(second, bad)
         call("validate", result="失敗")
     table.write_text(header.replace("product", "pid") + "\n" + first + "\n")
@@ -367,22 +367,49 @@ def validation():
 def conflicts():
     for a, b in [("A,1-1", "A,1-2"), ("A,", ",1-2"), (",1-1", ",1-1"),
                  (",1-1", "A,1-1"), ("A,1-1", ",1-1")]:
-        rows(f"box1,a,1234,0123,{a},g", f"box1,b,1234,0123,{b},h")
+        rows(f"box1,a,1234,0123,{a}", f"box1,b,1234,0123,{b}")
         call("validate", result="失敗")
     rows(first, second.replace("mic", "cam"))
     call("validate", result="失敗")
-    rows(first, "box1,b,ab12,0123,S-2,1-2.3,g", "box1,c,ab12,0123,,1-2.4,g")
+    rows(first, "box1,b,ab12,0123,S-2,1-2.3", "box1,c,ab12,0123,,1-2.4")
     call("validate")
+
+
+def legacy_header():
+    table.write_text(f"{header},group\n{first},example-group\n")
+    assert "標題錯誤" in call("validate", result="失敗")
+
+
+def required_group():
+    for text in ("", "ON_STALE=keep\n", "GROUP=\n", "GROUP=  \n"):
+        try:
+            lab.parse_config(text)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(text)
+        config.write_text(text)
+        call("validate", result="失敗")
+        call("install", result="失敗")
+        untouched()
+        assert not any(p.exists() for p in (lab.TABLE.parent, lab.RULES, lab.STATE, lab.TIMER, lab.SERVICE))
+        assert not any(matching(cmd) for cmd in ("sssctl ", "sss_cache ", "getent ", "udevadm ", "systemctl "))
 
 
 def validation_config():
     rows(first)
+    for group in ("_"*64, "9a_.-Z"):
+        config.write_text(f"GROUP={group}\n")
+        call("validate", uid=1201)
+    for group in ("a b", ".g", "-g", "g"*65, "g/h"):
+        config.write_text(f"GROUP={group}\n")
+        call("validate", result="失敗")
     for line in ("BAD=1", "ON_STALE=kill", "ON_REVOKE=keep", "MAX_STALE_HOURS=-1",
                  "MAX_STALE_HOURS=abc", "ON_STALE", f"ON_STALE=$(touch {root}/ran)"):
-        config.write_text(line + "\n")
+        config.write_text(group_config + line + "\n")
         call("validate", result="失敗")
         assert not (root / "ran").exists()
-    config.write_text("ON_STALE=keep\nON_REVOKE=kill\nMAX_STALE_HOURS=9\n")
+    config.write_text(group_config + "ON_STALE=keep\nON_REVOKE=kill\nMAX_STALE_HOURS=9\n")
     call("validate", uid=1201)
     assert not lab.TABLE.exists() and not events
 
@@ -413,17 +440,17 @@ def listing():
 def ldap():
     seed()
     attach()
-    cfg["groups"]["team1"] = "1000:member2,low,missing,member1"
+    cfg["groups"]["example-group"] = "1000:member2,low,missing,member1"
     call("sync")
-    ordered("鎖 lab-device-sync", "sssctl domain-list", "sss_cache -g team1",
-            "sssctl domain-status fixture.test --online", "getent -s sss group team1",
+    ordered("鎖 lab-device-sync", "sssctl domain-list", "sss_cache -g example-group",
+            "sssctl domain-status fixture.test --online", "getent -s sss group example-group",
             "sssctl domain-status fixture.test --online")
     for member in ("member1", "member2", "low", "missing"):
         assert f"getent -s sss passwd {member}" in events
     assert "missing" in logs()
     assert sorted(state()["uids"]) == [1201, 1202]
     granted(1201, 1202)
-    cfg["groups"]["team1"] = "999:member1"
+    cfg["groups"]["example-group"] = "999:member1"
     call("sync", result=None)
     assert state()["uids"] == []
     closed()
@@ -444,36 +471,104 @@ def atomic():
     assert all(s in logs() for s in ("授權", "cam", "1201"))
     call("sync")
     assert not logs() and not matching("setfacl") and not matching("模式") and not matching("擁有")
-    cfg["groups"]["team1"] = "2000:"
+    cfg["groups"]["example-group"] = "2000:"
     call("sync")
     closed()
     assert all(s in logs() for s in ("撤", "cam", "1201"))
     assert state()["uids"] == [] and state()["failures"] == 0
 
 
+def shared_group():
+    seed(first, second)
+    attach()
+    other = lab.DEV / "mic"
+    attach(other, "mic", 8)
+    for member, uid in (("member1", 1201), ("member2", 1202)):
+        cfg["groups"]["example-group"] = f"2000:{member}"
+        call("sync")
+        assert matching("sss_cache ") == ["sss_cache -g example-group"]
+        assert matching("getent -s sss group ") == ["getent -s sss group example-group"]
+        assert matching("getent -s sss passwd ") == [f"getent -s sss passwd {member}"]
+        for name, row, path in (("cam", first, node), ("mic", second, other)):
+            entry = state(name)
+            assert entry["group"] == "example-group" and entry["device"] == row.split(",")
+            assert entry["uids"] == [uid]
+            granted(uid, path=path)
+            assert sum(name in e and "授權" in e and str(uid) in e for e in matching("logger ")) == 1
+            if uid == 1202:
+                assert sum(name in e and "撤權" in e and "1201" in e for e in matching("logger ")) == 1
+
+
 def offline():
     global now
     seed(first, second)
     attach()
-    del cfg["groups"]["team1"]
+    other = lab.DEV / "mic"
+    attach(other, "mic", 8)
+    del cfg["groups"]["example-group"]
     call("sync", result=None)
     closed()
-    assert state()["uids"] == [] and state("mic")["uids"] == [1202]
-    cfg["groups"]["team1"] = "2000:member1"
+    closed(other)
+    assert state()["uids"] == state("mic")["uids"] == []
+    assert logs().count("群組查詢失敗") == 1
+    cfg["groups"]["example-group"] = "2000:member1"
     call("sync")
+    assert logs().count("恢復") == 1
     granted(1201)
+    granted(1201, path=other)
+
+    def retained():
+        for name, path in (("cam", node), ("mic", other)):
+            assert state(name)["last_success"] == epoch and state(name)["uids"] == [1201]
+            granted(1201, path=path)
+
     for statuses in (["Offline", "Online"], ["Online", "Offline"], ["Onlineish"], ["Not Online"]):
         now += 10
         cfg.update(statuses=statuses)
-        cfg["groups"]["team1"] = "2000:member2"
+        cfg["groups"]["example-group"] = "2000:member2"
         call("sync", result=None)
-        assert state()["last_success"] == epoch and state()["uids"] == [1201]
-        granted(1201)
+        retained()
     cfg.update(statuses=["Online"])
-    for failure in ("sssctl domain-list", "sss_cache -g team1", "getent -s sss group team1"):
+    for failure in ("sssctl domain-list", "sss_cache -g example-group", "getent -s sss group example-group"):
         cfg["fail"] = failure
         call("sync", result=None)
-        assert state()["last_success"] == epoch and state()["uids"] == [1201]
+        retained()
+    now += 73 * 3600
+    call("sync", result=None)
+    for name, path in (("cam", node), ("mic", other)):
+        closed(path)
+        assert sum(name in e and re.search("逾期|超過|上限", e) is not None for e in matching("logger ")) == 1
+
+
+def changed_group_offline():
+    seed()
+    attach()
+    call("sync")
+    granted(1201)
+    lab.CONFIG.write_text("GROUP=example-group-new\nON_STALE=keep\n")
+    call("sync", result=None)
+    assert matching("getent -s sss group ") == ["getent -s sss group example-group-new"]
+    assert state()["group"] == "example-group-new" and state()["device"] == first.split(",")
+    assert state()["uids"] == [] and state()["last_success"] == 0 and state()["failures"] == 1
+    closed()
+    assert not matching("setfacl --set")
+
+
+def changed_device_offline():
+    seed(first, second)
+    call("sync")
+    assert state()["uids"] == state("mic")["uids"] == [1201]
+    changed = first.replace("1-2.3", "1-2.4")
+    seed(changed, second)
+    attach(port="1-2.4")
+    other = lab.DEV / "mic"
+    attach(other, "mic", 8)
+    cfg["groups"].clear()
+    call("sync", result=None)
+    assert state()["device"] == changed.split(",") and state()["uids"] == []
+    assert state("mic")["uids"] == [1201]
+    closed()
+    granted(1201, path=other)
 
 
 def stale():
@@ -496,12 +591,12 @@ def stale():
             granted(1201)
     closed()
     assert state()["uids"] == [] and re.search("逾期|超過|上限", logs())
-    cfg["groups"]["team1"] = "2000:member2"
+    cfg["groups"]["example-group"] = "2000:member2"
     call("sync")
     assert state()["failures"] == 0 and state()["last_success"] == now
     assert "恢復" in logs()
     granted(1202)
-    lab.CONFIG.write_text("ON_STALE=keep\nMAX_STALE_HOURS=1\n")
+    lab.CONFIG.write_text(group_config + "ON_STALE=keep\nMAX_STALE_HOURS=1\n")
     cfg["statuses"] = ["Offline"]
     now += 100 * 3600
     call("sync", result=None)
@@ -651,7 +746,7 @@ def processes():
 
 def auto_kill():
     global now
-    config.write_text("ON_REVOKE=kill\nMAX_STALE_HOURS=2\n")
+    config.write_text(group_config + "ON_REVOKE=kill\nMAX_STALE_HOURS=2\n")
     seed()
     attach()
     hold(71, 1201)
@@ -669,20 +764,19 @@ def auto_kill():
     (lab.PROC / "71/fd/3").symlink_to(node)
     call("sync")
     granted(1201)
-    cfg["groups"]["team1"] = "2000:"
+    cfg["groups"]["example-group"] = "2000:"
     call("sync")
     ordered("setfacl -b", "pidfd 71", "訊號 71 15", "等待 5", "訊號 71 9")
 
 
 def rules():
-    rows(first, second, "box1,sensor,dcba,1234,S2,,team3")
-    cfg["groups"]["team3"] = "2002:"
+    rows(first, second, "box1,sensor,dcba,1234,S2,")
     call("install")
     lines = [set(re.split(r",\s*", line.strip())) for line in
              lab.RULES.read_text().replace("\\\n", "").splitlines() if line.strip()]
     assert len(lines) == 21
     for entry in table.read_text().splitlines()[1:]:
-        _, name, vendor, product, serial, port, _ = entry.split(",")
+        _, name, vendor, product, serial, port = entry.split(",")
         common = {'ACTION!="remove"', 'SUBSYSTEMS=="usb"', 'ATTRS{bDeviceClass}!="09"',
                   f'ATTRS{{idVendor}}=="{vendor}"', f'ATTRS{{idProduct}}=="{product}"'}
         if serial:
@@ -710,7 +804,7 @@ def rules():
 
 def installation():
     rows(first)
-    config.write_text("ON_STALE=keep\n")
+    config.write_text(group_config + "ON_STALE=keep\n")
     attach()
     call("install")
     assert lab.TABLE.read_bytes() == table.read_bytes()
@@ -718,15 +812,29 @@ def installation():
     assert {"OnBootSec=30s", "OnUnitActiveSec=5min", "AccuracySec=15s"} <= set(lab.TIMER.read_text().splitlines())
     assert {"Type=oneshot", "TimeoutStartSec=4min", "ExecStart=/usr/local/bin/lab-device sync"} <= set(lab.SERVICE.read_text().splitlines())
     assert any("enable" in e and "--now" in e and "lab-device-sync.timer" in e for e in matching("systemctl "))
-    ordered("鎖 lab-device-sync", "udevadm control --reload", "getent -s sss group team1",
+    ordered("鎖 lab-device-sync", "udevadm control --reload", "getent -s sss group example-group",
             "setfacl --set", "udevadm trigger --action=change", "udevadm settle")
     granted(1201)
     for path in (lab.TABLE, lab.RULES):
         os.utime(path, (epoch, epoch))
-    cfg["groups"]["team1"] = "2000:member2"
+    cfg["groups"]["example-group"] = "2000:member2"
     call("install")
     granted(1202)
     assert lab.TABLE.stat().st_mtime == lab.RULES.stat().st_mtime == epoch
+
+
+def install_group():
+    attach()
+    call("install")
+    granted(1201)
+    cfg["groups"]["example-group-new"] = "2001:member2"
+    config.write_text("GROUP=example-group-new\n")
+    call("install")
+    assert lab.CONFIG.read_bytes() == config.read_bytes()
+    assert state()["group"] == "example-group-new" and state()["uids"] == [1202]
+    assert not matching("udevadm trigger --action=add")
+    ordered("getent -s sss group example-group-new", "setfacl --set", "udevadm trigger --action=change")
+    granted(1202)
 
 
 def preflight():
@@ -743,13 +851,13 @@ def preflight():
     original = {p: p.read_bytes() for p in (lab.TABLE, lab.CONFIG, lab.RULES, lab.STATE, lab.TIMER)}
     for bad, conf in [("invalid", ""), (second, "ON_STALE=bad")]:
         rows(first, bad)
-        config.write_text(conf)
+        config.write_text(group_config + conf)
         call("install", result="失敗")
         untouched()
         assert not matching("udevadm ") and all(p.read_bytes() == data for p, data in original.items())
     rows(first)
-    config.write_text("")
-    cfg["groups"]["team1"] = "2000:member2"
+    config.write_text(group_config)
+    cfg["groups"]["example-group"] = "2000:member2"
     cfg["fail"] = "udevadm settle"
     call("install", result="失敗")
     assert "1202" not in acl() and 1202 not in json.loads(lab.STATE.read_text()).get("cam", {}).get("uids", [])
@@ -765,7 +873,7 @@ def deletion():
     call("install", "--kill")
     restored()
     assert "cam" not in json.loads(lab.STATE.read_text()) and "cam" not in lab.RULES.read_text()
-    ordered("setfacl -b", "原規則存在", "訊號 73 15", "udevadm control --reload", "getent -s sss group team2",
+    ordered("setfacl -b", "原規則存在", "訊號 73 15", "udevadm control --reload", "getent -s sss group example-group",
             f"udevadm trigger --action=change --parent-match={mic}", "udevadm settle",
             f"udevadm trigger --action=add --parent-match={devnum.parents[2]}", "udevadm settle")
     assert len(matching("udevadm trigger")) == 2
@@ -801,7 +909,7 @@ def add_failure():
     assert len(matching("systemctl daemon-reload")) == 1
     assert lab.TABLE.read_bytes() == table.read_bytes()
     assert set(json.loads(lab.STATE.read_text())) == {"mic"}
-    granted(1202, path=other)
+    granted(1201, path=other)
 
 
 def restored():
@@ -870,7 +978,7 @@ def cache_codes():
     cfg["cache_status"] = 2
     call("sync")
     assert state()["uids"] == [1201] and not state()["failures"]
-    cfg["groups"]["team1"] = "2000:member2"
+    cfg["groups"]["example-group"] = "2000:member2"
     for code in (1, 3, 127):
         cfg["cache_status"] = code
         call("sync", result=None)
@@ -1012,7 +1120,7 @@ def physical():
 
 def apply_guard():
     global now
-    config.write_text("MAX_STALE_HOURS=1\nON_STALE=revoke\n")
+    config.write_text(group_config + "MAX_STALE_HOURS=1\nON_STALE=revoke\n")
     seed()
     attach()
     call("sync")
@@ -1023,15 +1131,27 @@ def apply_guard():
     call("apply", "cam", node, result=None)
     closed()
     assert not matching("setfacl --set")
-    lab.CONFIG.write_text("MAX_STALE_HOURS=1\nON_STALE=keep\n")
+    lab.CONFIG.write_text(group_config + "MAX_STALE_HOURS=1\nON_STALE=keep\n")
     call("apply", "cam", node)
     granted(1201)
     lab.CONFIG.unlink()
     call("apply", "cam", node, result="失敗")
     closed()
     ordered("鎖 lab-device-state", "鎖內關閉")
-    lab.CONFIG.write_text("ON_STALE=keep\n")
+    lab.CONFIG.write_text(group_config + "ON_STALE=keep\n")
     lab.STATE.write_text(json.dumps({"cam": dict(state(), last_success=0, uids=[])}))
+    call("apply", "cam", node, result=None)
+    closed()
+    assert not matching("setfacl --set")
+
+
+def apply_group():
+    seed()
+    attach()
+    call("sync")
+    call("apply", "cam", node)
+    granted(1201)
+    lab.CONFIG.write_text("GROUP=example-group-new\n")
     call("apply", "cam", node, result=None)
     closed()
     assert not matching("setfacl --set")
@@ -1041,7 +1161,7 @@ def apply_table():
     seed()
     attach()
     call("sync")
-    for row in (first.replace("team1", "team2"), first.replace("S-1", "S-2"), second, None):
+    for row in (first.replace("box1", "box2"), first.replace("S-1", "S-2"), second, None):
         seed(second, first)
         call("apply", "cam", node)
         granted(1201)
@@ -1078,9 +1198,14 @@ def state_schema():
     valid = state()
     missing = dict(valid)
     del missing["device"]
-    for bad in (missing, dict(valid, device=first.split(",")[:6]),
+    no_group = dict(valid)
+    del no_group["group"]
+    assert lab.load()["cam"] == valid
+    for bad in (missing, no_group, dict(valid, group=123),
+                dict(valid, device=first.split(",")[:5]),
+                dict(valid, device=first.split(",") + ["example-group"]),
                 dict(valid, device=[1] + first.split(",")[1:]),
-                dict(valid, device="1234567"), dict(valid, last_success=0)):
+                dict(valid, device="123456"), dict(valid, device="1234567"), dict(valid, last_success=0)):
         lab.STATE.write_text(json.dumps({"cam": bad}))
         try:
             lab.load()
@@ -1111,10 +1236,10 @@ def damaged_state():
 def logger_failure():
     seed()
     attach()
-    cfg["groups"]["team1"] = "2000:member1,member2"
+    cfg["groups"]["example-group"] = "2000:member1,member2"
     call("sync")
     granted(1201, 1202)
-    cfg["groups"]["team1"] = "2000:"
+    cfg["groups"]["example-group"] = "2000:"
     cfg["logger_failure"] = True
     stderr = io.StringIO()
     with patch.object(lab, "run", wraps=lab.run) as run:
@@ -1156,13 +1281,13 @@ def partial_reconcile():
     cfg["broken"] = node.name
     call("sync", "--kill", result=1)
     closed()
-    granted(1202, path=other)
+    granted(1201, path=other)
     assert "仍在使用" in logs() and "92" in logs()
     ordered("訊號 92 15", "訊號 92 9")
 
 
 def failed_query():
-    config.write_text("ON_REVOKE=kill\n")
+    config.write_text(group_config + "ON_REVOKE=kill\n")
     seed(first, second)
     attach()
     other = lab.DEV / "mic"
@@ -1170,15 +1295,16 @@ def failed_query():
     call("sync")
     hold(91, 1300)
     hold(92, 1300, other)
-    for failure in ("sss_cache -g team1", "getent -s sss group team1", "getent -s sss passwd member1",
+    for failure in ("sss_cache -g example-group", "getent -s sss group example-group", "getent -s sss passwd member1",
                     "sssctl domain-list"):
         cfg["fail"] = failure
         call("sync", result=None)
-        assert not matching("訊號 91") and state()["failures"]
-        if failure == "sss_cache -g team1":
-            ordered("訊號 92 15", "訊號 92 9")
+        assert not matching("訊號 ") and state()["failures"] and state("mic")["failures"]
+        granted(1201)
+        granted(1201, path=other)
     call("sync", "--kill", result=None)
     ordered("訊號 91 15", "訊號 91 9")
+    ordered("訊號 92 15", "訊號 92 9")
     cfg.pop("fail")
     hold(93, 1201)
     seed(second)
@@ -1258,19 +1384,21 @@ def rescan():
 
 
 def member_changes():
-    seed()
-    cfg["groups"]["team1"] = "2000:missing,low,member1"
+    seed(first, second)
+    cfg["groups"]["example-group"] = "2000:missing,low,member1"
     call("sync")
     for name in ("missing", "low", "member1"):
         ordered("getent -s sss passwd " + name, "sssctl domain-status")
     assert sorted(state()["skipped"]) == ["low", "missing"]
-    assert "missing" in logs() and "low" in logs()
-    cfg["groups"]["team1"] = "2000:member1,low,missing"
+    assert sorted(state("mic")["skipped"]) == ["low", "missing"]
+    assert "missing" in logs() and "low" in logs() and logs().count("略過成員") == 1
+    cfg["groups"]["example-group"] = "2000:member1,low,missing"
     call("sync")
     assert not logs()
-    cfg["groups"]["team1"] = "2000:member1,missing"
+    cfg["groups"]["example-group"] = "2000:member1,missing"
     call("sync")
-    assert state()["skipped"] == ["missing"] and "missing" in logs()
+    assert state()["skipped"] == state("mic")["skipped"] == ["missing"] and "missing" in logs()
+    assert logs().count("略過成員") == 1
 
 
 def targeted_trigger():
@@ -1367,7 +1495,7 @@ def rollback_errors():
     other = lab.DEV / "mic"
     attach(other, "mic", 8)
     rows(second)
-    config.write_text("ON_REVOKE=kill\n")
+    config.write_text(group_config + "ON_REVOKE=kill\n")
     run, save, reconcile, write = lab.run, lab.save, lab.reconcile, lab.write
     recovering = False
 

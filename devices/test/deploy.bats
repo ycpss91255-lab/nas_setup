@@ -16,12 +16,12 @@ setup() {
     printf '  sample $! %s  \n' "$RANDOM$RANDOM" > "$S/pw"
     chmod 600 "$S/pw"
     printf 'box1 target-one\nbox2 target-two\nbox3 target-three\n' > "$S/hosts"
-    header=host,name,vendor,product,serial,port,group
-    cam=box1,cam,ab12,0123,S-1,1-2.3,team1
-    mic=box1,mic,beef,0002,,2-3,team2
-    other=box2,other-private,ab12,0123,S-1,,team3
+    header=host,name,vendor,product,serial,port
+    cam=box1,cam,ab12,0123,S-1,1-2.3
+    mic=box1,mic,beef,0002,,2-3
+    other=box2,other-private,ab12,0123,S-1,
     printf '%s\n' "$header" "$cam" "$other" > "$S/table"
-    printf 'MAX_STALE_HOURS=9\nON_STALE=keep\nON_REVOKE=kill\n' > "$S/expected.conf"
+    printf 'GROUP=example-group\nMAX_STALE_HOURS=9\nON_STALE=keep\nON_REVOKE=kill\n' > "$S/expected.conf"
     printf 'TABLE=%s/table\nHOSTS_LIST=%s/hosts\n' "$S" "$S" > "$S/conf"
     cat "$S/expected.conf" >> "$S/conf"
     touch "$S/events"
@@ -43,7 +43,7 @@ deploy_action() {
 }
 
 add_mic() {
-    deploy_action add --host box1 --name mic --vendor beef --product 0002 --port 2-3 --group team2
+    deploy_action add --host box1 --name mic --vendor beef --product 0002 --port 2-3 "$@"
 }
 
 same_rows() {
@@ -56,6 +56,27 @@ same_rows() {
 validated_first() {
     [ "$(head -n 1 "$S/events")" = validate ]
     diff -u <(sort "$S/expected.conf") <(sort "$S/validated.conf")
+}
+
+@test "管理端缺少、空白或非法 GROUP 時不連線也不換表" {
+    sed '/^GROUP=/d' "$S/conf" > "$S/base"
+    for line in '' 'GROUP=' 'GROUP=  ' 'GROUP=-bad' 'GROUP=.bad' 'GROUP=a b' 'GROUP=g/h' "GROUP=$(printf '%065d' 0)"; do
+        cp "$S/base" "$S/conf"
+        if [[ $line ]]; then printf '%s\n' "$line" >> "$S/conf"; fi
+        deploy_action deploy --host box1
+        [ "$status" -ne 0 ]
+        [[ $output != *標題錯誤* ]]
+        ! grep -Eq '^(ssh|scp|遠端) ' "$S/events" || false
+        cmp "$S/before" "$S/table"
+    done
+}
+
+@test "新增把 --group 視為未知參數，不驗證也不派送" {
+    add_mic --group example-group
+    [ "$status" -ne 0 ]
+    [[ $output == *未知參數*--group* ]]
+    [ ! -s "$S/events" ]
+    cmp "$S/before" "$S/table"
 }
 
 @test "新增先驗證完整暫存表，只派送指定主機，成功才換表" {
@@ -165,7 +186,7 @@ validated_first() {
     chmod 600 "$S/pw"
     deploy_action sync --host unknown
     [ "$status" -ne 0 ]
-    echo 'unknown,b,dead,0001,B,,team4' >> "$S/table"
+    echo 'unknown,b,dead,0001,B,' >> "$S/table"
     deploy_action deploy --host box1
     [ "$status" -ne 0 ]
     ! grep -Eq '^(ssh|scp) ' "$S/events" || false
@@ -178,7 +199,7 @@ validated_first() {
     [ "$status" -ne 0 ]
     [ ! -e "$S/ran" ]
     cp "$S/good" "$S/conf"
-    echo 'box2,b,zzzz,0001,B,,team4' >> "$S/table"
+    echo 'box2,b,zzzz,0001,B,' >> "$S/table"
     deploy_action deploy --host box1
     [ "$status" -ne 0 ]
     ! grep -Eq '^(ssh|scp) ' "$S/events" || false
