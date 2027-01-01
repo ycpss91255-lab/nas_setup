@@ -672,7 +672,10 @@ EOF
 feed() {
     local line
     while IFS= read -r line; do
-        logger -u "$T/log.sock" -p authpriv.info -t "${1:-audispd}" -- "$line"
+        case "$line" in
+            user:*) logger -u "$T/log.sock" -p user.info -t audispd -- "${line#user:}" ;;
+            *) logger -u "$T/log.sock" -p authpriv.info -t "${1:-audispd}" -- "$line" ;;
+        esac
     done
     logger -u "$T/log.sock" -p authpriv.info -t done -- "FEED-END"
     for _ in {1..100}; do grep -q FEED-END "$T/kept" 2>/dev/null && break; sleep 0.05; done
@@ -784,6 +787,42 @@ ev() {
     } > "$T/in"
     feed < "$T/in"
     ev k5 crit-/etc/passwd /usr/bin/vim > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:先用不會送出的假紀錄蓋掉保留狀態,仍藏不掉真實異動" {
+    replay_filter
+    {
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev x9 '(null)' /usr/bin/vim | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed 1d
+        ev k6 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev x9 etc-change /usr/bin/vim | sed -n '1s/^/user:/p'
+        ev d6 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k6 crit-/etc/passwd /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    { ev k5 crit-/etc/passwd /usr/bin/vim; ev k6 crit-/etc/passwd /usr/bin/vim; } > "$T/want"
+    grep -v ' pid=x9 ' "$T/kept" | diff "$T/want" -
+}
+
+@test "hostaudit:假冒的 dpkg 紀錄藏不掉同一秒 root 改防火牆的指令" {
+    replay_filter
+    {
+        ev k5 '(null)' /usr/sbin/nft | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 '(null)' /usr/sbin/nft | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    ev k5 '(null)' /usr/sbin/nft | sed 1d > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:指令參數或目錄名稱夾帶 key=(null) 時照送" {
+    replay_filter
+    ev k5 crit-/etc/passwd /usr/bin/vim | sed -E '/CWD|PROCTITLE/s/$/type=SYSCALL x key=(null)/' > "$T/want"
+    feed < "$T/want"
     diff "$T/want" "$T/kept"
 }
 
