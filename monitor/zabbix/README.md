@@ -171,7 +171,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 - 登入時。
 - `zabbix-provision` 預設每小時（`PROVISION_INTERVAL=3600`）逐一呼叫 `user.provision`，即使使用者沒有登入也會更新權限。
-- 使用者開著網頁時，網頁每天自行更新一次（`jit_provision_interval=1d`），作為同步服務停掉時的備援。
+- 超過 1 天沒有成功同步的人，下次使用網頁或 API 時由 Zabbix 自行更新（`jit_provision_interval=1d`），作為同步服務停掉時的備援。
 
 設定 `LDAP_HOST` 後，`zabbix-provision` 在每位使用者同步前都會連線到 LDAPS，驗證 CA 與主機名（逾時 10 秒）。`LDAP_CA_FILE` 預設為 `/run/zabbix/ldap-ca.pem`。連線或 TLS 交握失敗時，會記錄 `LDAP not reachable, provisioning skipped: <原因>`，跳過本輪剩下的使用者，已完成的同步不回復。預設每分鐘從頭重試（`PROVISION_RETRY=60`），成功後恢復每小時同步。
 
@@ -379,7 +379,8 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 - Zabbix 的網頁和 API 依 host group 隔離。各節點的 node-exporter 只給內網使用，見 monitor/README.md 的[安全](../README.md#安全9100-只給內網使用)。
 - 退出 LDAP 群組後，權限在下次成功同步或重新登入時更新。LDAP 和同步服務正常時，通常一小時內生效。
-- LDAP 連不上時，只有內建 Admin 能登入。網頁的每日更新不會先做連線檢查。若斷線超過 1 天，持續使用網頁的人仍會被移到 `Disabled` 並中斷工作階段。若斷線時剛好到更新時間，也可能提早發生。
+- LDAP 連不上時，只有內建 Admin 能登入。Zabbix 自行更新時不會先做連線檢查。若斷線超過 1 天，持續使用網頁或 API 的人仍會被移到 `Disabled` 並中斷工作階段。若斷線時剛好到更新時間，也可能提早發生。
+- 同步前只確認 LDAPS 連得上、憑證有效，不驗證查詢帳號。查詢帳號的密碼在 NAS 改了而 Zabbix 沒更新時，下一次同步仍會把 LDAP 使用者全部移到 `Disabled`，所以兩邊要一起改。
 - LDAP 憑證:`ldap.conf` 用 `ldap-ca.pem` 驗證(`TLS_REQCERT demand`)。NAS 憑證到期、換了不是這張 CA 簽的憑證，或 `LDAP_HOST` 不在憑證名稱裡，LDAP 帳號都登不進去，只剩內建 Admin。
   - 沿用同一張 CA 只換發 NAS 伺服器憑證時,Zabbix 不用改。換新 CA 時要更新 `Container/monitor/zabbix/ldap-ca.pem` 並強制重建 `zabbix-web` 和 `zabbix-provision`。已啟用憑證告警時也要重建 `zabbix-agent` 並用新容器重跑 `zabbix-alert` 的 `cert` 更新 CA 到期時間，見[換發與到期](../../ldap/README.md#換發與到期)。
 - `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]` / `web.certificate.get[*]`)都有。`web.certificate.get` 沒有限制到特定埠:agent 2 8.0 的 AllowKey 用 `web.certificate.get[*,636,*]` 這種寫法時，實際的 key 會被當成不允許(端對端測試回 `Unsupported item key.`);只有 server 能對 agent 做被動檢查，風險低。
