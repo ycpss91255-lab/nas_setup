@@ -6,7 +6,7 @@ ACCOUNT=""
 CA="ca.pem"
 NAME="radius.wifi.lan"
 NETWORK="host"
-IMAGE="${RADIUS_TOOLS_IMAGE:-nas-setup-radius-tools}"
+IMAGE="${RADIUS_TOOLS_IMAGE:-}"
 
 usage() {
     echo "用法:bash test-login.sh --server <NAS 的 IP> --user <帳號> [--ca <ca.pem 路徑>] [--name <伺服器名稱>]" >&2
@@ -52,7 +52,14 @@ PASSWORD="$(ask "$ACCOUNT 的密碼:")"
 
 hex() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
 
-docker build -q -t "$IMAGE" "$(dirname "$0")/test" >/dev/null
+TOOLS="$(dirname "$0")/test"
+if [ -z "$IMAGE" ]; then
+    HASH="$(cksum < "$TOOLS/Dockerfile")"
+    IMAGE="nas-setup-radius-tools:${HASH%% *}"
+fi
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    docker build -q -t "$IMAGE" "$TOOLS" >/dev/null
+fi
 
 printf '%s\n%s\n%s\n' "$SECRET" "$(hex "$ACCOUNT")" "$(hex "$PASSWORD")" \
     | docker run --rm -i --network "$NETWORK" -v "$CA:/ca.pem:ro" -e SERVER="$SERVER" -e NAME="$NAME" \

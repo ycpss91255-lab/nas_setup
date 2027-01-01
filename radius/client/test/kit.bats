@@ -55,11 +55,11 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 
 @test "資料夾大家都能進去、檔案大家都讀得到" {
     mkdir -p "$T/guide/Linux/images"
-    printf 'YOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
-    echo Linux > "$T/guide/Linux/連線說明-Linux.md"
+    printf 'YOUR_SSID %s\n' "$(fp)" > "$T/guide/README.md"
+    echo Linux > "$T/guide/Linux/README.md"
     printf '\x89PNG\r\n\x1a\n' > "$T/guide/Linux/images/x.png"
     (umask 077; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null)
-    for f in 連線說明.md Linux/連線說明-Linux.md Linux/images/x.png; do
+    for f in README.md Linux/README.md Linux/images/x.png; do
         [ -s "$T/kit/$f" ]
     done
     run find "$T/kit" \( -type d ! -perm -0555 \) -o \( -type f ! -perm -0444 \)
@@ -171,29 +171,29 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     cat > "$T/expected" <<'FILES'
 管理員用/SHA256SUMS
-連線說明.md
+README.md
 Android/wifi-ca.pem
-Android/連線說明-Android.md
+Android/README.md
 Linux/wifi-ca.pem
 Linux/wifi-mac-linux.sh
 Windows/scripts/wifi-windows.ps1
 Windows/scripts/wifi-mac-windows.ps1
 macOS與iPhone/wifi-mac-macos.command
 Linux/wifi-setup-linux.sh
-Linux/連線說明-Linux.md
+Linux/README.md
 Windows/wifi-ca.crt
 Windows/wifi-windows.cmd
 Windows/scripts/wifi-setup-windows.ps1
-Windows/連線說明-Windows.md
+Windows/README.md
 macOS與iPhone/LabWiFi.mobileconfig
-macOS與iPhone/連線說明-macOS.md
-macOS與iPhone/連線說明-iPhone.md
-連線說明.pdf
-Android/連線說明-Android.pdf
-Linux/連線說明-Linux.pdf
-Windows/連線說明-Windows.pdf
-macOS與iPhone/連線說明-macOS.pdf
-macOS與iPhone/連線說明-iPhone.pdf
+macOS與iPhone/README-macOS.md
+macOS與iPhone/README-iPhone.md
+README.pdf
+Android/README.pdf
+Linux/README.pdf
+Windows/README.pdf
+macOS與iPhone/README-macOS.pdf
+macOS與iPhone/README-iPhone.pdf
 FILES
     diff -u <(sort "$T/expected") <(find "$T/kit" -type f -printf '%P\n' | sort)
 }
@@ -211,39 +211,121 @@ FILES
         title="$(sed -n 's/^# //p' "$T/kit/$md" | head -n1 | tr -d '[:space:]')"
         [ -n "$title" ]
         [[ "$(pdf_text "$T/kit/$pdf")" == *"$title"* ]] || { echo "$pdf 抽不出 $title"; false; }
-        if [ "$pdf" != 連線說明.pdf ]; then
+        if [ "$pdf" != README.pdf ]; then
             [[ "$(pdf_text "$T/kit/$pdf")" == *先把網卡位址交給管理者* ]] || { echo "$pdf 抽不出 先把網卡位址交給管理者"; false; }
         fi
         n=$((n + 1))
     done < <(cd "$T/kit" && find . -name '*.md' -printf '%P\n')
     [ "$n" -eq 6 ]
-    text="$(pdf_text "$T/kit/連線說明.pdf")"
+    text="$(pdf_text "$T/kit/README.pdf")"
     [[ "$text" == *連實驗室Wi-Fi* ]]
-    [[ "$text" == *Wi-Fi名稱：LabWiFi* ]]
+    [[ "$text" == *Wi-Fi名稱固定LabWiFi* ]]
     [[ "$text" != *YOUR_SSID* ]]
-    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *"ssid'LabWiFi'"* ]]
-    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *"3.把畫面顯示的mac-<hostname>.txt交給管理者"* ]] || { echo "Linux PDF 的編號沒有接續成 3."; false; }
+    [[ "$(pdf_text "$T/kit/Linux/README.pdf")" == *"ssid'LabWiFi'"* ]]
+    [[ "$(pdf_text "$T/kit/Linux/README.pdf")" == *"3.把畫面顯示的mac-<hostname>.txt交給管理者"* ]] || { echo "Linux PDF 的編號沒有接續成 3."; false; }
+}
+
+@test "--guide 的 PDF 跨檔連結顯示中文路徑和上一層檔名，去掉錨點並改用 PDF 副檔名" {
+    export KIT_REAL_PDF=1
+    test_guide
+    printf '\n檔案：[Linux/README.md](Linux/README.md)。\n\n參考：[本頁](#連線)、[網站](https://example.org/)。\n' >> "$T/guide/README.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    top="$(pdf_text "$T/kit/README.pdf")"
+    android="$(pdf_text "$T/kit/Android/README.pdf")"
+    [[ "$top" == *"Windows11（開啟Windows/README.pdf）"* ]]
+    [[ "$top" == *"macOS（開啟macOS與iPhone/README-macOS.pdf）"* ]]
+    [[ "$android" == *"登記裝置（開啟上一層資料夾的README.pdf）"* ]]
+    [[ "$top" == *"檔案：Linux/README.pdf。"* ]]
+    [[ "$top" == *"參考：本頁、網站。"* ]]
+    [[ "$top" != *.md* && "$android" != *.md* ]]
+}
+
+pdf_links() {
+    python3 -I - "$1" <<'PY2'
+import re, sys, zlib
+data = open(sys.argv[1], "rb").read()
+chunks = [data]
+for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+    try:
+        chunks.append(zlib.decompress(m.group(1)))
+    except zlib.error:
+        pass
+def text(b):
+    return b[2:].decode("utf-16-be") if b.startswith(b"\xfe\xff") else b.decode("utf-8", "replace")
+for c in chunks:
+    for m in re.finditer(rb"/URI\s*\(((?:\\.|[^\\)])*)\)", c):
+        print(text(re.sub(rb"\\(.)", rb"\1", m.group(1))))
+    for m in re.finditer(rb"/URI\s*<([0-9A-Fa-f\s]*)>", c):
+        print(text(bytes.fromhex(m.group(1).decode())))
+PY2
+}
+
+@test "--guide 的 PDF 跨檔連結點得到：相對路徑、副檔名 .pdf、指向的檔案存在" {
+    export KIT_REAL_PDF=1
+    test_guide
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    n=0
+    while IFS= read -r pdf; do
+        dir="$(dirname "$T/kit/$pdf")"
+        while IFS= read -r href; do
+            [ -n "$href" ] || continue
+            case "$href" in "#"*|http://*|https://*) continue ;; esac
+            [[ "$href" != /* && "$href" != *:* && "$href" == *.pdf* ]] || { echo "$pdf 的連結不是相對 PDF 路徑:$href"; false; }
+            target="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1].split("#")[0]))' "$href")"
+            [ -f "$dir/$target" ] || { echo "$pdf 的連結指向不存在的檔案:$href"; false; }
+            n=$((n + 1))
+        done < <(pdf_links "$T/kit/$pdf")
+    done < <(cd "$T/kit" && find . -name '*.pdf' -printf '%P\n')
+    [ "$n" -ge 10 ] || { echo "只找到 $n 個跨檔連結"; false; }
+    pdf_links "$T/kit/README.pdf" | grep -Fxq 'Windows/README.pdf'
+    pdf_links "$T/kit/Android/README.pdf" | grep -Fxq '../README.pdf'
+}
+
+@test "--guide 的 PDF 每個章節不拆到兩頁" {
+    export KIT_REAL_PDF=1
+    mkdir -p "$T/guide/Linux"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/README.md"
+    {
+        echo '# 分頁'
+        for k in 1 2 3 4 5 6; do
+            printf '\n## 第%s節\n\n' "$k"
+            for j in $(seq 1 18); do printf -- '- 第%s節第%s行\n' "$k" "$j"; done
+        done
+    } > "$T/guide/Linux/README.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    pages="$(pdfinfo "$T/kit/Linux/README.pdf" | sed -n 's/^Pages: *//p')"
+    [ "$pages" -ge 2 ]
+    for k in 1 2 3 4 5 6; do
+        on=0
+        for p in $(seq 1 "$pages"); do
+            pdftotext -f "$p" -l "$p" "$T/kit/Linux/README.pdf" - | grep -q "第${k}節" && on=$((on + 1))
+        done
+        [ "$on" -eq 1 ] || { echo "第${k}節分在 $on 頁"; false; }
+    done
 }
 
 @test "--guide 的 PDF 程式碼區塊有灰底" {
     export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux"
-    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
-    printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/連線說明-Linux.md"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/README.md"
+    printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/README.md"
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    gray="$(pdftoppm -r 50 -f 1 -l 1 "$T/kit/Linux/連線說明-Linux.pdf" | python3 -c 'import sys; d=sys.stdin.buffer.read(); h=d.split(b"\n",3); px=h[3]; print(sum(1 for i in range(0,len(px),3) if px[i:i+3]==b"\xf5\xf5\xf5"))')"
+    gray="$(pdftoppm -r 50 -f 1 -l 1 "$T/kit/Linux/README.pdf" | python3 -c 'import sys; d=sys.stdin.buffer.read(); h=d.split(b"\n",3); px=h[3]; print(sum(1 for i in range(0,len(px),3) if px[i:i+3]==b"\xf5\xf5\xf5"))')"
     [ "$gray" -ge 1000 ] || { echo "灰底像素只有 $gray"; false; }
 }
 
 @test "--guide 的 PDF 程式碼區塊第一行不多縮排" {
     export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux"
-    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
-    printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/連線說明-Linux.md"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/README.md"
+    printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/README.md"
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    x() { pdftotext -bbox "$T/kit/Linux/連線說明-Linux.pdf" - | sed -n "s/.*xMin=\"\([0-9.]*\)\".*>$1<.*/\1/p" | head -n1; }
+    x() { pdftotext -bbox "$T/kit/Linux/README.pdf" - | sed -n "s/.*xMin=\"\([0-9.]*\)\".*>$1<.*/\1/p" | head -n1; }
     title="$(x 程式碼)"
     code="$(x bash)"
     [ -n "$title" ] && [ -n "$code" ]
@@ -253,23 +335,23 @@ FILES
 @test "--guide 的說明有圖片時,PDF 也產生" {
     export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux/images"
-    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
-    printf '# 圖片說明\n\n![圖](images/x.png)\n' > "$T/guide/Linux/連線說明-Linux.md"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/README.md"
+    printf '# 圖片說明\n\n![圖](images/x.png)\n' > "$T/guide/Linux/README.md"
     base64 -d > "$T/guide/Linux/images/x.png" <<<'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *圖片說明* ]]
-    [ "$(pdfimages -list "$T/kit/Linux/連線說明-Linux.pdf" | tail -n +3 | wc -l)" -ge 1 ]
+    [[ "$(pdf_text "$T/kit/Linux/README.pdf")" == *圖片說明* ]]
+    [ "$(pdfimages -list "$T/kit/Linux/README.pdf" | tail -n +3 | wc -l)" -ge 1 ]
 }
 
 @test "說明改了再產生一次,PDF 也跟著換新" {
     export KIT_REAL_PDF=1
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
-    printf '\n新增的一行說明\n' >> "$T/guide/Android/連線說明-Android.md"
+    printf '\n新增的一行說明\n' >> "$T/guide/Android/README.md"
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$(pdf_text "$T/kit/Android/連線說明-Android.pdf")" == *新增的一行說明* ]]
+    [[ "$(pdf_text "$T/kit/Android/README.pdf")" == *新增的一行說明* ]]
     (cd "$T/kit" && sha256sum -c --quiet 管理員用/SHA256SUMS)
 }
 

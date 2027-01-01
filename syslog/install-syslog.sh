@@ -147,7 +147,13 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
    and not (\$programname == "kernel" and \$msg contains "brcmf_set_channel: set chanspec" and \$msg contains "fail, reason -52")
    and not (\$programname == "kernel" and \$msg contains "ACPI" and \$msg contains "AE_ALREADY_EXISTS")
    and not (\$programname == "kernel" and ltrim(\$msg) == "")
-   and not ((\$programname == "sshd" or \$programname == "sshd-session") and \$msg contains "connect_to " and \$msg contains "unknown host")
+   and not ((\$programname == "sshd" or \$programname == "sshd-session") and re_match(\$msg, "^ ?(error: )?connect_to .*: unknown host"))
+   and not (\$syslogseverity >= 5 and (\$programname == "sshd" or \$programname == "sshd-session")
+        and re_match(\$msg, "^ ?(pam_unix[(]sshd:session[)]: session opened for user |Disconnected from user .* port [0-9]+\\\$|Received disconnect from [^ ]+ port [0-9]+:11: disconnected by user\\\$)"))
+   and not (\$syslogseverity >= 5 and \$programname == "systemd-logind"
+        and re_match(\$msg, "^ ?(New session [^ ]+ of user |Session [^ ]+ logged out[.] Waiting for processes to exit[.]|Removed session )"))
+   and not (\$syslogseverity >= 4 and \$programname == "kernel"
+        and re_match(\$msg, "^ ?(message repeated [0-9]+ times: [[] )?overlayfs: fs on '.*' does not support file handles, falling back to xino=off[.]?[]]?\\\$"))
    and not (\$syslogseverity >= 4 and (
         (\$programname == "systemd-xdg-autostart-generator" and (\$msg contains "Assignment outside of section" or \$msg contains "is marked executable"))
         or ((\$programname == "pipewire" or \$programname == "pipewire-media-session") and (\$msg contains "mod.rt" or \$msg contains "RTKit"))
@@ -271,7 +277,14 @@ install_here() {
         rm -f "$tmp"
         log "$(hostname):設定已是最新,不需要修改"
         # rsyslog keeps the old timezone until restarted
-        [ "$tz_changed" -eq 0 ] || restart_rsyslog
+        if [ "$tz_changed" -eq 1 ]; then
+            local check_output hint="時區已經改好，修正設定後要自己執行 sudo systemctl restart rsyslog。"
+            if ! check_output="$(rsyslogd -N1 2>&1)"; then
+                printf '%s\n' "$check_output" >&2
+                die "rsyslog 設定檢查失敗，未重新啟動。$hint"
+            fi
+            restart_rsyslog || die "重新啟動 rsyslog 失敗。$hint"
+        fi
     else
         CONF_TMP="$tmp"
         RESTART_ATTEMPTED=0
@@ -325,7 +338,7 @@ cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }

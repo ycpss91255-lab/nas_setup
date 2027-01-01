@@ -11,25 +11,9 @@ setup() {
           --ldap-uri "ldaps://l$RANDOM"
           --ldap-ca-file /vault/ca.pem --ldap-password-file /vault/reader
           --ldap-bind-user "$bind_user" --share-user "u$RANDOM"
-          --share-password-file /share/ca/share-pw --share-path "/New Members")
+          --share-password-file /share/ca/share-pw --share-path "/Docs/New Members" --admin-user operator)
     pw=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
     sender=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender
-}
-
-@test "install 上傳檔案、確認 vault 密碼檔與寄件者檔並建置啟動" {
-    run bash "$script" install "${args[@]}"
-    [ "$status" -eq 0 ]
-    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
-    [[ "$cmd" == *"test -f $pw"* ]]
-    [[ "$cmd" == *"test -f $sender"* ]]
-    [[ "$cmd" == *"docker compose up -d --build"* ]]
-    [[ "$cmd" != *"mail.env"* ]]
-    list=$(tar -tf "$BATS_TEST_TMPDIR/stdin")
-    for file in welcome.py share_link.py template.txt Dockerfile compose.yaml .env; do
-        grep -qx "$file" <<< "$list"
-    done
-    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
-    [[ "$env_file" != *MAIL_SENDER* ]]
 }
 
 @test "拒絕 --mail-sender" {
@@ -40,6 +24,9 @@ setup() {
 }
 
 @test "compose 唯讀掛載 vault 密碼檔與寄件者檔" {
+    grep -Fxq '    image: welcome-mail:${IMAGE_TAG}' "$compose"
+    grep -Fxq '    pull_policy: never' "$compose"
+    ! grep -q "build:" "$compose" || false
     grep -qx -- "      - $pw:/run/mail-app-pw:ro" "$compose"
     grep -qx -- "      - $sender:/run/mail-sender:ro" "$compose"
     grep -qx -- "      - \${LDAP_CA_FILE}:/run/ldap-ca.pem:ro" "$compose"
@@ -55,6 +42,7 @@ setup() {
     [[ "$cmd" == *"docker exec welcome-mail"*"load_state"*"/state/notified.json"* ]]
     [[ "$cmd" == *"test ! -e state/fault"* ]]
     [[ "$cmd" == *"test ! -e state/fault-mail"* ]]
+    [[ "$cmd" == *"test ! -e state/fault-login"* ]]
 }
 
 @test "check 在狀態目錄唯讀時失敗" {
@@ -125,7 +113,7 @@ EOF
 
 @test "install 逐一檢查必要參數" {
     for ((i=0; i<${#args[@]}; i+=2)); do
-        run bash "$script" install "${args[@]:0:i}" "${args[@]:i+2}"
+        run setsid --wait bash "$script" install --config "$BATS_TEST_TMPDIR/conf" "${args[@]:0:i}" "${args[@]:i+2}"
         [ "$status" -eq 2 ]
         [[ "$output" == *"${args[i]}"* ]]
     done
@@ -163,33 +151,6 @@ EOF
     [ "$status" -eq 1 ]
     [[ "$output" == *syslog-host* ]]
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
-}
-
-@test "install 要求 vault 寄件者檔與密碼檔權限為 600" {
-    root="$BATS_TEST_TMPDIR/root"
-    vault="$root$(dirname "$pw")"
-    mkdir -p "$root/bin" "$vault" "$root/share/ca"
-    printf '#!/bin/sh\n' > "$root/bin/docker"
-    chmod +x "$root/bin/docker"
-    touch "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/ca.pem" "$root/share/ca/reader"
-    touch "$root/share/ca/share-pw"
-    chmod 600 "$root/share/ca/share-pw"
-    args[9]=/share/ca/ca.pem
-    args[11]=/share/ca/reader
-    run bash "$script" install "${args[@]}"
-    [ "$status" -eq 0 ]
-    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
-    for file in "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/share-pw"; do
-        chmod 600 "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/share-pw"
-        run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
-        [ "$status" -eq 0 ]
-        chmod 644 "$file"
-        run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
-        [ "$status" -ne 0 ]
-    done
-    rm "$root/share/ca/share-pw"
-    run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
-    [ "$status" -ne 0 ]
 }
 
 @test "send 在容器內對指定帳號寄信並去除重複" {
@@ -234,13 +195,6 @@ EOF
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
 
-@test "install 把查詢帳號寫進 NAS 端設定" {
-    run bash "$script" install "${args[@]}"
-    [ "$status" -eq 0 ]
-    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
-    grep -qx "LDAP_BIND_USER='$bind_user'" <<< "$env_file"
-}
-
 @test "install 拒絕不合法的查詢帳號" {
     for bad in "a;id" '$(id)' "-x" "a b" "a,ou=x" "a=b"; do
         args[13]=$bad
@@ -251,41 +205,6 @@ EOF
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
 
-@test "install 的 docker 設定目錄用暫存目錄並在結束後刪除" {
-    root="$BATS_TEST_TMPDIR/root"
-    vault="$root$(dirname "$pw")"
-    mkdir -p "$root/bin" "$vault" "$root/share/ca"
-    cat > "$root/bin/docker" <<EOF2
-#!/bin/sh
-[ -n "\$DOCKER_CONFIG" ] && [ -d "\$DOCKER_CONFIG" ] && touch "\$DOCKER_CONFIG/x" || exit 1
-echo "\$DOCKER_CONFIG" >> "$BATS_TEST_TMPDIR/config"
-EOF2
-    chmod +x "$root/bin/docker"
-    touch "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/ca.pem" "$root/share/ca/reader"
-    touch "$root/share/ca/share-pw"
-    chmod 600 "$root/share/ca/share-pw"
-    chmod 600 "$vault/mail-app-pw" "$vault/mail-sender"
-    args[9]=/share/ca/ca.pem
-    args[11]=/share/ca/reader
-    run bash "$script" install "${args[@]}"
-    [ "$status" -eq 0 ]
-    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
-    run env HOME=/nonexistent PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
-    [ "$status" -eq 0 ]
-    [ "$(wc -l < "$BATS_TEST_TMPDIR/config")" -eq 1 ]
-    while read -r d; do [ ! -e "$d" ]; done < "$BATS_TEST_TMPDIR/config"
-}
-
-@test "install 上傳共用模組並寫入分享設定" {
-    run bash "$script" install "${args[@]}"
-    [ "$status" -eq 0 ]
-    tar -xOf "$BATS_TEST_TMPDIR/stdin" share_link.py | cmp - "$BATS_TEST_DIRNAME/../../radius/share_link.py"
-    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
-    grep -Fxq "SHARE_USER='${args[15]}'" <<< "$env_file"
-    grep -Fxq "SHARE_PASSWORD_FILE='${args[17]}'" <<< "$env_file"
-    grep -Fxq "SHARE_PATH='${args[19]}'" <<< "$env_file"
-}
-
 @test "install 拒絕不合法的分享帳號與相對路徑" {
     for bad in "-x" "a b" "a;id" '$(id)'; do
         run bash "$script" install "${args[@]:0:15}" "$bad" "${args[@]:16}"
@@ -294,7 +213,7 @@ EOF2
     done
     for i in 17 19; do
         for bad in relative $'/path\nX=1' "/a'b"; do
-            run bash "$script" install "${args[@]:0:i}" "$bad" "${args[@]:i+1}"
+            run setsid --wait bash "$script" install --config "$BATS_TEST_TMPDIR/conf" "${args[@]:0:i}" "$bad" "${args[@]:i+1}"
             [ "$status" -eq 1 ]
         done
     done

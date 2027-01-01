@@ -512,7 +512,7 @@ Priority: -10
 Session-Type: Additional
 Session-Interactive-Only: yes
 Session:
-	optional	pam_exec.so quiet /usr/bin/timeout 20 ${HOOK}
+	optional	pam_exec.so quiet type=open_session /usr/bin/timeout 20 ${HOOK}
 EOF
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable nas-folders
     grep -q "$HOOK" /etc/pam.d/common-session || die "pam-auth-update 沒有加進 /etc/pam.d/common-session"
@@ -581,7 +581,7 @@ deploy_cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }
