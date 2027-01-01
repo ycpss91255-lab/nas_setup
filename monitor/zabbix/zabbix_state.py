@@ -78,6 +78,13 @@ def original(obj, row, params):
                 condition.pop("value2", None)
             if condition["conditiontype"] == "16":
                 condition.pop("value", None)
+        for operation in row.get("operations", []) + row.get("recovery_operations", []):
+            message = operation.get("opmessage", {})
+            if message.get("default_msg") == "1":
+                message.pop("subject", None)
+                message.pop("message", None)
+            if operation["operationtype"] == "11":
+                message.pop("mediatypeid", None)
         if row["filter"]["evaltype"] != "3":
             row["filter"].pop("formula", None)
             for condition in row["filter"]["conditions"]:
