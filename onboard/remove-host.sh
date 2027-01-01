@@ -86,7 +86,7 @@ check_host() {
             (uid < 60578 || uid > 60705) && (uid < 61184 || uid > 65519)
     }'
     processes="$(ps -eo uid=,user:256=,unit=,uunit=,comm= | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
-        $3 == ("user@" $1 ".service") && ($4 == "init.scope" || $4 ~ /^(dbus|dbus-broker|pipewire|pipewire-pulse|wireplumber|filter-chain|docker|at-spi-dbus-bus|gpg-agent|ssh-agent|gnome-keyring-daemon|xdg-[a-z-]+|gvfs-[a-z-]+)\.service$/) {next}
+        $3 == ("user@" $1 ".service") && ($4 == "init.scope" || $4 ~ /^(dbus|dbus-broker|pipewire|pipewire-pulse|wireplumber|filter-chain|docker|at-spi-dbus-bus|gpg-agent|ssh-agent|gnome-keyring-daemon|xdg-desktop-portal|xdg-desktop-portal-gnome|xdg-desktop-portal-gtk|xdg-document-portal|xdg-permission-store|gvfs-daemon|gvfs-metadata|gvfs-udisks2-volume-monitor|gvfs-gphoto2-volume-monitor|gvfs-mtp-volume-monitor|gvfs-afc-volume-monitor|gvfs-goa-volume-monitor)\.service$/) {next}
         eligible($1, $2) && !seen[$2]++ {print $2}')"
     if command -v loginctl >/dev/null; then
         candidates="$(loginctl list-sessions --no-legend | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
@@ -285,18 +285,47 @@ if [[ -e $STATE || -L $STATE ]]; then
     [[ -f $STATE && ! -L $STATE && -O $STATE && $(stat -c %a "$STATE") == 600 ]] || die "狀態檔必須屬於目前帳號且權限為 600"
     read -r saved completed < "$STATE" || die "無法讀取狀態檔"
 fi
-guide_files=()
-guide_status=未涵蓋
-pub_status=""
-if [[ -n $GUIDE_CONF ]]; then
+GUIDE_PY='
+import re
+import sys
+
+name, source, kind = sys.argv[1:4]
+name = name.encode()
+separator = re.compile(rb"^\s*\|\s*:?-+:?\s*\|")
+table = False
+found = False
+out = []
+with open(source, "rb") as src:
+    for line in src:
+        drop = False
+        if kind == "hosts":
+            drop = line.split(None, 1)[:1] == [name]
+        elif not table and separator.match(line):
+            table = True
+        elif not line.strip():
+            table = False
+        elif table and line.startswith(b"|"):
+            drop = line.split(b"|")[1].strip(b" \t`") == name
+        found = found or drop
+        if not drop:
+            out.append(line)
+if len(sys.argv) > 4:
+    with open(sys.argv[4], "wb") as dst:
+        dst.write(b"".join(out))
+else:
+    print(int(found))
+'
+find_guides() {
+    local f kind match
+    guide_files=()
+    guide_status=未涵蓋
+    [[ -n $GUIDE_CONF ]] || return 0
     guide_status=已經沒有
     for f in "$GUIDE_HOSTS" "$GUIDE_TEMPLATE"; do
         [[ -f $f && ! -L $f && -r $f ]] || die "無法讀取一般檔案 $f"
-        if [[ $f == "$GUIDE_HOSTS" ]]; then
-            match="$(awk -v name="$NAME" '("x" $1)==("x" name) {found=1} END{print found+0}' "$f")" || die "讀取 $f 失敗"
-        else
-            match="$(awk -v name="$NAME" '/^\|/ {split($0, c, "|"); row=c[2]; gsub(/^[[:space:]`]+|[[:space:]`]+$/, "", row); if (row==name) found=1} END{print found+0}' "$f")" || die "讀取 $f 失敗"
-        fi
+        kind=hosts
+        if [[ $f == "$GUIDE_TEMPLATE" ]]; then kind=template; fi
+        match="$(python3 -c "$GUIDE_PY" "$NAME" "$f" "$kind")" || die "讀取 $f 失敗"
         if [[ $match == 1 ]]; then
             guide_files+=("$f")
             guide_status=要做
@@ -306,7 +335,9 @@ if [[ -n $GUIDE_CONF ]]; then
         pub_status=未涵蓋
         if [[ -f $PUBLISHER ]]; then pub_status=要做; fi
     fi
-fi
+}
+pub_status=""
+find_guides
 
 network=(bash "$ROOT/network/add-host.sh" remove "$NAME" --config "$AH_CONF")
 plan="$("${network[@]}" --dry-run </dev/null)" || { echo "$plan"; die "add-host 預檢失敗"; }
@@ -324,6 +355,67 @@ plan_ip="$(plan_field IP "$plan")"
 plan_mac="$(plan_field MAC "$plan")"
 resolved="$(getent hosts "$ALIAS" 2>/dev/null | awk 'NR==1{print $1}' || true)"
 IP=${plan_ip:-${resolved:-${IP_ARG:-$saved}}}
+clean_known() {
+    local known="$HOME/.ssh/known_hosts" rc=0
+    [[ -f $known ]] || return 0
+    TEMP="$(mktemp "$known.XXXXXX")"
+    python3 - "$known" "$TEMP" "$@" <<'PY' || rc=$?
+import base64
+import hashlib
+import hmac
+import sys
+
+source, dest, *names = sys.argv[1:]
+names = {n.lower() for n in names}
+changed = False
+with open(source, encoding='utf-8', errors='surrogateescape') as src:
+    lines = src.read().splitlines(keepends=True)
+out = []
+for line in lines:
+    fields = line.split(None, 1)
+    if len(fields) < 2 or fields[0].startswith(('#', '@')):
+        out.append(line)
+        continue
+    hosts = fields[0]
+    if hosts.startswith('|1|'):
+        parts = hosts.split('|')
+        try:
+            salt, digest = base64.b64decode(parts[2]), base64.b64decode(parts[3])
+        except Exception:
+            out.append(line)
+            continue
+        if any(hmac.compare_digest(hmac.new(salt, n.encode(), hashlib.sha1).digest(), digest) for n in names):
+            changed = True
+        else:
+            out.append(line)
+        continue
+    entries = hosts.split(',')
+    kept = [h for h in entries if h.lower() not in names]
+    if len(kept) == len(entries):
+        out.append(line)
+        continue
+    changed = True
+    if kept:
+        start = line.index(hosts)
+        out.append(line[:start] + ','.join(kept) + line[start + len(hosts):])
+if not changed:
+    sys.exit(3)
+with open(dest, 'w', encoding='utf-8', errors='surrogateescape') as dst:
+    dst.write(''.join(out))
+PY
+    if ((rc == 3)); then
+        rm -f -- "$TEMP"
+    elif ((rc == 0)); then
+        cp -p -- "$known" "$known.old" || die "備份 $known 失敗"
+        chmod --reference="$known" "$TEMP"
+        mv -fT -- "$TEMP" "$known" || die "寫入 $known 失敗"
+        echo "已從 $known 拿掉 $* 的舊主機金鑰（備份在 $known.old）"
+    else
+        die "無法從 $known 拿掉這台的主機金鑰"
+    fi
+    TEMP=""
+}
+
 if [[ -z $IP && $network_status == 已經沒有 ]]; then
     [[ ${A[DNS_HOSTS]:-} =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DNS_HOSTS 不正確"
     gone_dns="$(rssh "cat ${A[DNS_HOSTS]}")" || die "讀不到 NAS DNS"
@@ -343,6 +435,7 @@ if [[ -z $IP && $network_status == 已經沒有 ]]; then
     ' <<< "$gone_dhcp" || die "查不到 IP，但 NAS DHCP 還有 $NAME 的保留，請加 --ip IP"
     [[ $guide_status != 要做 ]] || die "查不到 IP，但 SSH 連線說明清單還有 $NAME，請加 --ip IP"
     echo "已移除 $NAME：DHCP、DNS、SSH 設定、主機清單都沒有這台，也沒有未完成的狀態檔"
+    if ((APPLY)); then clean_known "$ALIAS"; fi
     cleanup 0
 fi
 [[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
@@ -609,26 +702,14 @@ if [[ -n $shares ]]; then
 fi
 "${network[@]}" --yes </dev/null || die "add-host.sh 失敗"
 if [[ $network_status == 要做 ]]; then network_status=完成; fi
+find_guides
 for f in "${guide_files[@]}"; do
     backup="$f.bak-remove-host-$(date +%Y%m%d-%H%M%S-%N)"
     (umask 077; set -C; cat -- "$f" > "$backup") || die "備份 $f 失敗"
     TEMP="$(mktemp "$f.XXXXXX")"
     kind=hosts
     if [[ $f == "$GUIDE_TEMPLATE" ]]; then kind=template; fi
-    python3 - "$NAME" "$backup" "$TEMP" "$kind" <<'PY' || die "更新 $f 失敗"
-import sys
-
-name, source, dest, kind = sys.argv[1:]
-name = name.encode()
-with open(source, 'rb') as src, open(dest, 'wb') as dst:
-    for line in src:
-        if kind == 'hosts':
-            drop = line.split(None, 1)[:1] == [name]
-        else:
-            drop = line.startswith(b'|') and line.split(b'|')[1].strip(b' \t`') == name
-        if not drop:
-            dst.write(line)
-PY
+    python3 -c "$GUIDE_PY" "$NAME" "$backup" "$kind" "$TEMP" || die "更新 $f 失敗"
     chmod --reference="$f" "$TEMP"
     mv -fT -- "$TEMP" "$f" || die "寫入 $f 失敗"
     TEMP=""
@@ -641,79 +722,21 @@ if [[ $pub_status == 要做 ]]; then
     pub_status=完成
 fi
 
-known="$HOME/.ssh/known_hosts"
-if [[ -f $known && $host_status != 完成* ]]; then
-    echo "主機端尚未完成，保留 $known 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
-elif [[ -f $known ]]; then
-    TEMP="$(mktemp "$known.XXXXXX")"
-    rc=0
-    python3 - "$known" "$TEMP" "$ALIAS" "$IP" <<'PY' || rc=$?
-import base64
-import hashlib
-import hmac
-import sys
-
-source, dest, *names = sys.argv[1:]
-names = {n.lower() for n in names}
-changed = False
-with open(source, encoding='utf-8', errors='surrogateescape') as src:
-    lines = src.read().splitlines(keepends=True)
-out = []
-for line in lines:
-    fields = line.split(None, 1)
-    if len(fields) < 2 or fields[0].startswith(('#', '@')):
-        out.append(line)
-        continue
-    hosts = fields[0]
-    if hosts.startswith('|1|'):
-        parts = hosts.split('|')
-        try:
-            salt, digest = base64.b64decode(parts[2]), base64.b64decode(parts[3])
-        except Exception:
-            out.append(line)
-            continue
-        if any(hmac.compare_digest(hmac.new(salt, n.encode(), hashlib.sha1).digest(), digest) for n in names):
-            changed = True
-        else:
-            out.append(line)
-        continue
-    entries = hosts.split(',')
-    kept = [h for h in entries if h.lower() not in names]
-    if len(kept) == len(entries):
-        out.append(line)
-        continue
-    changed = True
-    if kept:
-        out.append(','.join(kept) + line[len(hosts):])
-if not changed:
-    sys.exit(3)
-with open(dest, 'w', encoding='utf-8', errors='surrogateescape') as dst:
-    dst.write(''.join(out))
-PY
-    if ((rc == 3)); then
-        rm -f -- "$TEMP"
-    elif ((rc == 0)); then
-        cp -p -- "$known" "$known.old" || die "備份 $known 失敗"
-        chmod --reference="$known" "$TEMP"
-        mv -fT -- "$TEMP" "$known" || die "寫入 $known 失敗"
-        echo "已從 $known 拿掉 $ALIAS、$IP 的舊主機金鑰（備份在 $known.old）"
-    else
-        die "無法從 $known 拿掉這台的主機金鑰"
-    fi
-    TEMP=""
+if [[ $host_status != 完成* ]]; then
+    [[ ! -f $HOME/.ssh/known_hosts ]] || echo "主機端尚未完成，保留 $HOME/.ssh/known_hosts 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
+else
+    clean_known "$ALIAS" "$IP"
 fi
 
-if [[ $host_status == 完成* ]]; then
-    rm -f -- "$STATE" || die "無法刪除狀態檔 $STATE"
-fi
 echo "移除結果 $NAME（$IP）"
 report
 if [[ $pub_status == 未涵蓋 ]]; then
     echo "缺少 publish-guides.sh，請在有這支腳本的版本手動重建與發佈"
-    echo "  bash onboard/publish-guides.sh --config $GUIDE_CONF"
+    printf '  bash onboard/publish-guides.sh --config %q\n' "$GUIDE_CONF"
 fi
 keep_list
 if [[ $host_status == 沒有清到* || $z_status == 未涵蓋 || $guide_status == 未涵蓋 || $pub_status == 未涵蓋 ]]; then
     cleanup 2
 fi
+rm -f -- "$STATE" || die "無法刪除狀態檔 $STATE"
 cleanup 0
