@@ -1629,6 +1629,7 @@ prepare_key_roundtrip() {
         "$ROOT/onboard/hostname.sh" "$ROOT/onboard/mdns.sh" "$T/bin/"{add-host,docker,dig}
     cp "$T/bin/add-host" "$ROOT/network/add-host.sh"
     STATE="$T/backups/rename-host/node-2-node-1.state"
+    export BACKUP="$T/backups/20260101-010102-rename-node-2-731"
     : > "$T/events"
     : > "$T/log/calls"
 }
