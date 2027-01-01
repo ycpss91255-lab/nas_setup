@@ -53,7 +53,8 @@ def read_kv(path, restore=False):
         check(re.fullmatch(pattern, cfg[key]), f"{key} 設定錯誤")
     check(int(cfg["LEASE_SEC"]) <= 2147483647, "LEASE_SEC 過大")
     if restore:
-        check(re.fullmatch(r"/[A-Za-z0-9._/-]+", cfg["HELPER_DIR"]), "HELPER_DIR 須為 NAS 上的絕對路徑")
+        check(re.fullmatch(r"/[A-Za-z0-9._/-]+", cfg["HELPER_DIR"]) and ".." not in Path(cfg["HELPER_DIR"]).parts,
+              "HELPER_DIR 須為 NAS 上的絕對路徑，且不可包含上層目錄")
         return cfg
     web = cfg["NAS_WEB"].rstrip("/")
     if "://" not in web:
@@ -308,7 +309,10 @@ def validate(cfg, switching=False):
         if cfg["NAS_DNS2"]:
             ipv4("NAS_DNS2", cfg["NAS_DNS2"])
         check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", cfg["PROBE_NAME"]), "PROBE_NAME 格式錯誤")
-    net = ipaddress.IPv4Network(cfg["LAB_NET"])
+    try:
+        net = ipaddress.IPv4Network(cfg["LAB_NET"])
+    except ValueError:
+        raise Failure("LAB_NET 須為有效的 IPv4 網段") from None
     for key in ("GW", "JUMP", "NAS_IP"):
         check(ipv4(key, cfg[key]) in net, f"{key} 不在實驗室網段")
     check(cfg["GW"] != cfg["JUMP"], "閘道重複")
@@ -768,7 +772,11 @@ def main():
                     result.wait(timeout=200)
                 except (subprocess.TimeoutExpired, KeyboardInterrupt):
                     result.terminate()
-                    result.wait()
+                    try:
+                        result.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        result.kill()
+                        result.wait()
                     raise
                 check(result.returncode == 0, "DHCP 小幫手未成功還原租期")
             else:

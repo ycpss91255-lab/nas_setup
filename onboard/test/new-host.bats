@@ -162,7 +162,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [[ "$output" == *"新主機上線"* ]]
     [[ "$output" == *"--from"* ]]
     [[ "$output" == *"--jobs"* ]]
-    [[ "$output" == *"3. onboard"*"folders engine rootless docker syslog hostaudit servermode noise mdns monitor"*"--from STEP"*"folders engine rootless docker syslog hostaudit servermode noise mdns monitor"* ]]
+    [[ "$output" == *"3. onboard"*"folders engine rootless docker syslog hostaudit servermode noise sshdlog mdns monitor"*"--from STEP"*"folders engine rootless docker syslog hostaudit servermode noise sshdlog mdns monitor"* ]]
 }
 
 @test "new-host:兩台共用一次 add-host 與 NFS，第一段同時執行，自動重開依序執行" {
@@ -551,12 +551,13 @@ L
 @test "onboard info:列出步驟、資料夾、管理帳號、跳過的步驟" {
     run bash /repo/onboard/new-host.sh --help
     [ "$status" = 0 ]
+    [ "$(grep -c "timesync apthold uid" <<< "$output")" = 2 ]
     [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
-    [ "$(grep -c "syslog hostaudit servermode noise mdns monitor" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog hostaudit servermode noise sshdlog mdns monitor" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise sshdlog mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
@@ -1191,7 +1192,7 @@ INPUT
     [ "$status" -eq 0 ]
     [[ "$output" == *"--reboot auto|manual"* && "$output" == *"--reboot-wait"* ]]
     grep -E '4.*重開|重開.*4' <<< "$output"
-    grep -Fq 'noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
+    grep -Fq 'noise sshdlog mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
 }
 
 personal() { printf 'SESSION_USER=ldapuser\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/onboard.conf"; }

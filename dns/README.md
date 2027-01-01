@@ -11,6 +11,7 @@
 - [部署(NAS 網頁)](#部署nas-網頁)
 - [維護](#維護)
 - [換上游 DNS](#換上游-dns)
+- [恢復原狀](#恢復原狀)
 - [還原](#還原)
 - [實測(docker)](#實測docker)
 
@@ -22,6 +23,7 @@
 | `Corefile.example` | `Corefile` | DNS 規則 | 換網段或閘道 |
 | `reverse.db.example` | `reverse.db` | 反查區域的 SOA(沒有任何紀錄) | 換網段 |
 | `compose.yaml` | 不用放，建立應用程式時上傳 | 容器設定與版本 | 升級 |
+| `images.lock` | 不用放 | 固定映像檔版本(名稱、registry digest、Image ID) | 升級 |
 | `set-upstream.sh` | NAS 上任一管理員可讀的位置(不要放進 `Container/dns`) | 換上游 DNS 並重新啟動容器 | 上游 DNS 變了(例如換對外線路) |
 
 `Corefile` 裡四個不明顯的設定:
@@ -69,15 +71,25 @@
    - `.` 那段的 `forward`:上游 DNS 的 IP,可以多台(用空白隔開)。先確認上游的上游 DNS 不是 NAS。
    - `2.0.192.in-addr.arpa`:網段前三碼倒過來寫，例如 `192.0.2.x` 是 `2.0.192`。`Corefile` 兩處和 `reverse.db` 的 `$ORIGIN` 都要改。
    - `reverse.db` 的 `nas.lab.internal`:NAS 在 `lab.hosts` 的名稱。
-3. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。NAS 能連 registry 時照原樣上傳;映像檔是離線匯入的話，把 `image` 的 `@sha256:…` 拿掉只留 tag,並照[升級](#維護)的方式確認映像檔 ID。
-4. 在別台機器確認，兩個都要有 IP。第一個換成 `lab.hosts` 裡一定存在的名稱:
+3. **搬映像檔**:NAS 沒有外網也能部署。在管理電腦(repo 根目錄)執行:
+
+   ```sh
+   bash tools/stage-image.sh --nas <NAS 的 SSH 目標> dns/images.lock
+   bash tools/check-images.sh --nas <NAS 的 SSH 目標> dns/images.lock
+   ```
+
+   - 第一行依 `images.lock` 的 digest 在管理電腦拉下映像檔，搬到 NAS,並確認 Image ID。NAS 上已經是正確版本就跳過。
+   - 第二行只檢查，通過(結束代碼 0)才往下建立容器。
+   - `compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`,NAS 上沒有這個映像檔時不會去拉，直接失敗。版本由 `images.lock` 固定，做法見 [tools/](../tools/README.md#離線部署映像檔)。
+4. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。
+5. 在別台機器確認，兩個都要有 IP。第一個換成 `lab.hosts` 裡一定存在的名稱:
 
    ```sh
    dig +short @<NAS_IP> nas.lab.internal
    dig +short @<NAS_IP> example.com
    ```
 
-5. 通過後，才在 DHCP 伺服器把主要 DNS 設成 NAS 的 IP、DNS 尾碼設成 `lab.internal`。有尾碼才能只打 `node-01`。
+6. 通過後，才在 DHCP 伺服器把主要 DNS 設成 NAS 的 IP、DNS 尾碼設成 `lab.internal`。有尾碼才能只打 `node-01`。
 
 實驗室名稱全部查不到、外部名稱正常:先看 `lab.hosts` 的權限，其他人要可讀。改好後約 10 秒恢復。
 
@@ -95,7 +107,7 @@
 
 格式錯誤的那一行會被忽略，不影響其他行，紀錄裡也不會有警告，所以改完要用 `dig` 查一次。
 
-**升級**:改 `compose.yaml` 的版本，在 Container Station 重建應用程式。NAS 上的映像檔是離線匯入的，沒有 registry 的 digest 紀錄，所以 NAS 上的 compose 只寫 tag(帶 `@sha256` 會去連 registry);匯入後用 `docker image inspect coredns/coredns:<版本> -f '{{.Id}}'` 確認映像檔 ID 等於 repo 固定的 digest 裡 amd64 映像檔的 config digest(`docker buildx imagetools inspect --raw` 查)。版本固定，不會自動更新。`@sha256:…` 要一起換，新的值用 `docker buildx imagetools inspect coredns/coredns:<版本>` 的 `Digest`。升級前先跑 `dns/test/run.sh`。
+**升級**:照 [tools/ 的升級映像檔](../tools/README.md#升級映像檔)產生新的 `images.lock`，`compose.yaml` 改成同一個版本，`test/compose.test.yaml` 的 `gateway`、`gateway2` 也要一起改。先跑 `dns/test/run.sh`，通過後照部署第 3 步用 `tools/stage-image.sh` 搬映像檔、用 `tools/check-images.sh` 確認，再用新版 `compose.yaml` 在 Container Station 重建應用程式。
 
 ## 換上游 DNS
 
@@ -107,10 +119,20 @@ sh set-upstream.sh --upstream "198.51.100.53 203.0.113.53"
 ```
 
 - 預設改 `/share/Container/dns/Corefile`、重新啟動 `dns` 容器(`--corefile`、`--container` 可以改)。實驗室名稱與公司網域的區塊不動。
-- 改之前留 `Corefile.bak-<日期-時間>-<亂碼>`,新檔整份寫好才換上去，權限不變;位址格式不對(含前導零)、`.` 區塊的 `forward` 不是剛好一行時停下，不改檔。上游已經是這個值時不改也不重啟。
+- 改之前先把備份寫到暫存檔，寫完才改名為 `Corefile.bak-YYYYMMDD-HHMMSS-XXXXXX`（末六碼為英數字）。同一秒已有備份時會等到下一秒，讓檔名順序和建立順序一致。新檔整份寫好才換上去，權限不變。位址格式不對(含前導零)、`.` 區塊的 `forward` 不是剛好一行時停下，不改檔。上游已經是這個值時不改也不重啟。
 - 重新啟動後確認容器在跑、沒有反覆重啟;不是的話會印出備份路徑並以錯誤結束。重新啟動期間(幾秒)所有名稱都查不到。
 - 改完在別台機器 `dig +short @<NAS_IP> example.com` 確認，並把同樣的改動補到私有 repo 的 `Corefile`。
-- 還原:把備份複製回 `Corefile`,在 Container Station 重新啟動 `dns`。
+
+## 恢復原狀
+
+在 NAS 上先看差異，再還原換上游前的整份 `Corefile`。
+
+```sh
+sh set-upstream.sh restore --dry-run
+sh set-upstream.sh restore
+```
+
+每次只從符合上述命名格式的非空一般檔案中，取檔名排序最後一份，排除符號連結。手動備份請用其他檔名，例如 `Corefile.bak-manual`，避免被還原或刪除。還原時保留目前的檔案權限。重新啟動容器並確認成功後才刪除用掉的備份，可連續執行逐次退回。若重啟失敗，檔案已還原，備份仍保留，請排除問題後重跑 `restore`。沒有備份時結束碼為 1。換上游時有指定 `--corefile` 或 `--container` 就帶同樣的參數。加 `--no-restart` 會在寫回成功後刪除備份，需自行重新啟動容器。
 
 ## 還原
 

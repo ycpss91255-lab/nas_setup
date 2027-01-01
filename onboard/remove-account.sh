@@ -16,7 +16,7 @@ usage() {
   --ldap-user NAME   用來確認 LDAP 查得到的帳號(onboard.conf 的 LDAP_CHECK_USER)
   -h, --help         顯示這份說明
 
-帳號已經不在時只更新主機稽核規則,結束碼 0。不刪 root、管理帳號、UID 小於 1000 的系統帳號,不在 /etc/passwd 的帳號(LDAP 帳號)不刪,結束碼 0。
+帳號已經不在時只更新主機稽核規則,成功時結束碼 0。不刪 root、管理帳號、UID 小於 1000 的系統帳號,不在 /etc/passwd 的帳號(LDAP 帳號)不刪,結束碼 0。
 TXT
     exit "${1:-1}"
 }
