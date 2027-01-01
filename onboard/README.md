@@ -517,11 +517,11 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 第一次先複製[範例](host-update.conf.example)，再填入 SSH 別名。每行一組，例如 `GROUP_lab=node-01,node-02`。每組至少兩台，第一台是基準機。
 
 ```bash
-cp onboard/host-update.conf.example onboard/host-update.conf
+cp -n onboard/host-update.conf.example ../conf/host-update.conf
 ```
 
 ```bash
-bash onboard/host-update.sh align --config onboard/host-update.conf
+bash onboard/host-update.sh align --config ../conf/host-update.conf
 ```
 
 `align` 透過 SSH 唯讀收集，遠端不用 sudo。加 `--group lab` 只看一組，加 `--all` 看套件明細。先確認型號、BIOS、核心、驅動和套件差異。結束碼 0 表示一致，2 表示有差異，3 表示有主機收集失敗。
@@ -559,7 +559,7 @@ bash onboard/host-update.sh check
 #### 4. 回管理用電腦再次比對
 
 ```bash
-bash onboard/host-update.sh align --config onboard/host-update.conf --all
+bash onboard/host-update.sh align --config ../conf/host-update.conf --all
 ```
 
 確認剩餘差異與待重開清單。待更新數量不同不計入差異。

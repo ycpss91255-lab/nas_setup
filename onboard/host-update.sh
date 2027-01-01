@@ -54,6 +54,13 @@ kernels() {
 
 module() { [ -n "$1" ] && modinfo -k "$1" -F version nvidia 2>/dev/null; }
 
+driver_module() {
+    local have want
+    have=$(module "$latest") || return 1
+    want=$(sed -nE 's/^nvidia-(driver|headless)-[0-9][^ ]* ([0-9]+:)?([0-9.]+).*/\3/p' "$tmp/versions" | sort -V | tail -1)
+    [[ -z $want || $have = "$want" ]] || { echo "模組 $have，驅動 $want"; return 1; }
+}
+
 inspect() {
     versions > "$tmp/versions"
     latest=$(kernels | sort -V | tail -1)
@@ -83,7 +90,9 @@ gpu_preview() {
             if (FILENAME==ARGV[1]) {if ($3+0 > planned) planned=$3+0}
             else if ($3+0 > installed) installed=$3+0
         }
-        END {print planned ? planned : installed}' "$tmp/plan" "$tmp/packages")
+        END {print planned ? planned : installed, (planned && installed && planned != installed ? "yes" : "no")}' "$tmp/plan" "$tmp/versions")
+    if [ "${branch#* }" = yes ]; then rebuild=yes; fi
+    branch=${branch% *}
     if [[ -z $branch || ( -e $root/boot/vmlinuz-$target && $rebuild = no ) ]]; then
         if module "$target" >/dev/null; then ready=yes; fi
     else
@@ -125,6 +134,7 @@ preview() {
         if [ "$old" = 移除 ]; then
             echo "$name" >> "$tmp/移除"
             case $p in
+                linux-modules-nvidia-*-"$target"|linux-headers-"$target") rebuild=yes ;;
                 linux-image-*|linux-modules-*|linux-headers-*) ;;
                 *) echo "NG 不允許移除 $name"; rc=1 ;;
             esac
@@ -263,9 +273,12 @@ run() {
     report "dpkg --audit" audit
     inspect
     cp "$tmp/versions" "$dir/after.versions"
-    if [ "$gpu" = yes ]; then report "核心 $latest NVIDIA 模組" module "$latest"; fi
+    if [ "$gpu" = yes ]; then report "核心 $latest NVIDIA 模組" driver_module; fi
     if (( rc )); then
         echo "不可重開機，先排除上面的問題"
+    elif [ -n "$pinned" ]; then
+        if [ "$gpu" = yes ] && ! module "$pinned" >/dev/null; then echo "警告：固定的核心 $pinned 缺 NVIDIA 模組"; fi
+        echo "開機核心固定在 $pinned，先執行 sudo bash onboard/kernel-pin.sh remove，再重開機"
     elif [ -e "$root/run/reboot-required" ] || grep -Fxq '==> 需要重開機' "$dir/preview"; then
         echo "需要重開機，請手動重開"
     fi
