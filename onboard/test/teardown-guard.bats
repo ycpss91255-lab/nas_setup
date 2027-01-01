@@ -10,9 +10,10 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
-       /etc/rsyslog.d/40-nas-audit-filter.conf
+       /etc/rsyslog.d/40-nas-audit-filter.conf /etc/rsyslog.d/10-sshd-log.conf
+       /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf
        /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard remove-tailscale ssh-guide sshd-glob time-sync user-ssh-key verify wifi-group)
+TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard remove-tailscale ssh-guide sshd-glob sshd-log time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -51,6 +52,7 @@ setup() {
              /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources /etc/apt/apt.conf.d/99zz-lab-auto-upgrades \
              /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /run/docker.sock /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
+             /etc/rsyslog.d/10-sshd-log.conf /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \
              /root/.ssh/config /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf \
              /var/spool/cron/crontabs/old-admin /home/alice/guard "/etc/guard.bak-$(date +%Y%m%d)"; do
@@ -117,6 +119,7 @@ guard() {
 @test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }
 @test "teardown 防護:ssh-guide.bats 在非容器環境不動真實檔案" { guard ssh-guide; }
 @test "teardown 防護:sshd-glob.bats 在非容器環境不動真實檔案" { guard sshd-glob; }
+@test "teardown 防護:sshd-log.bats 在非容器環境不動真實檔案" { guard sshd-log; }
 @test "teardown 防護:fleet.bats 在非容器環境不動真實檔案" { guard fleet; }
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
 @test "teardown 防護:ldap-ca.bats 在非容器環境不動真實檔案" { guard ldap-ca; }
