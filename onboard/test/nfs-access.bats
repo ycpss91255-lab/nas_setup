@@ -7,7 +7,7 @@ setup() {
     R="$T/repo"; export ONBOARD_ROOT="$R"
     mkdir -p "$R/desktop"
     printf '[ "$1" = check ] && exit 2\nexit 1\n' > "$R/desktop/install-desktop-fixes.sh"
-    for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
+    for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
              onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh \
              onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh ldap/nas-nfs-access.sh; do
         mkdir -p "$R/$(dirname "$f")"
