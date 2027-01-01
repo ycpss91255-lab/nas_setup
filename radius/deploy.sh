@@ -198,9 +198,10 @@ remote_radius() {
 owner() { nas_owner --strict "$PROJECT"; }
 
 qts_off() {
-    local enabled
-    enabled="$(getcfg Global Enable -u -d FALSE -f /etc/config/radius_global.conf 2>/dev/null || true)"
-    [ "$enabled" != TRUE ]
+    local enabled file=/etc/config/radius_global.conf
+    [ -e "$file" ] || return 0
+    enabled="$(getcfg Global Enable -u -d FALSE -f "$file" 2>/dev/null)" || return 1
+    [ "$enabled" = FALSE ]
 }
 
 ports_free() {
@@ -241,6 +242,10 @@ secure_dir() {
 ready() {
     local since i
     nas_stable "$1" || return 1
+    if [ "$STARTED" = 0 ]; then
+        netstat -lnu | awk '$1=="udp" && $4=="0.0.0.0:1812" {found=1} END {exit !found}'
+        return
+    fi
     since="$(nas_inspect "$1" '{{.State.StartedAt}}')" || return 1
     for ((i=0; i<15; i++)); do
         if "$DOCKER" logs --since "$since" "$1" 2>&1 | grep -F 'Ready to process requests' >/dev/null; then
@@ -305,6 +310,14 @@ radius_check() {
     exit "$FAILED"
 }
 
+first_deploy() {
+    local name
+    [ -z "$OLD_ID" ] || return 1
+    for name in compose.yaml $SITES; do
+        [ ! -e "$DIR/$name" ] && [ ! -L "$DIR/$name" ] || return 1
+    done
+}
+
 plan_site() {
     local name="$1" src="$INPUT/$1"
     nas_safe_file "$DIR/$name"
@@ -318,7 +331,7 @@ plan_site() {
                 wifi-macs.csv) echo 'MAC,名稱,使用者,類別' > "$src" ;;
                 secrets/radius_secret)
                     { [ -f "$PENDING" ] && grep -Fxq "$name site missing" "$OLD/files"; } ||
-                        { [ -z "$OLD_ID" ] && [ ! -e "$DIR/compose.yaml" ] && [ ! -e "$DIR/secrets" ] && [ ! -e "$DIR/certs" ]; } ||
+                        first_deploy ||
                         nas_error "曾部署過，請提供原本的 RADIUS_SECRET_FILE" 2
                     echo "產生 $DIR/$name，路由器要填同一組密碼"
                     if [ "$ACTION" = plan ] || [ "${NAS_PREFLIGHT:-0}" = 1 ]; then return 0; fi
@@ -349,10 +362,10 @@ preflight() {
         if [ "$(nas_inspect "$PROJECT" '{{.State.Status}}')" = running ]; then WAS_RUNNING=1; fi
     fi
     if [ ! -f "$INPUT/certs/ca.pem" ] || [ -f "$MODULE/.new-ca" ]; then
-        [ -z "$OLD_ID" ] && [ ! -e "$DIR" ] || nas_error "曾部署過，請提供原本的 Wi-Fi 憑證" 2
+        first_deploy || nas_error "曾部署過，請提供原本的 Wi-Fi 憑證" 2
     fi
     if ! qts_off; then
-        echo "請先關閉 QTS 內建 RADIUS" >&2
+        echo "無法確認 QTS 內建 RADIUS 已關閉，請檢查設定與讀取權限" >&2
         [ "$ACTION" = plan ] || exit 1
     fi
     if ! ports_free; then
@@ -425,6 +438,7 @@ rollback() {
         "$DOCKER" tag "$OLD_ID" "$OLD_REF" || return 1
     fi
     CHANGED=1
+    STARTED=1
     nas_up && verify_service "$OLD_ID" && nas_finish
 }
 
