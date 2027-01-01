@@ -162,10 +162,10 @@ class DeliveryTest(unittest.TestCase):
 
     def automatic(self, count=1):
         def listen(sync):
-            sync.syncrepl_refreshdone()
             for _ in range(count):
                 sync.syncrepl_entry("uid=student", dict(uid=[b"student"], mail=[b"s@example.org"],
                                      gecos=["小明".encode()], cn=[b"wrong"]), self.key)
+            sync.syncrepl_refreshdone()
 
         with patch("welcome.listen", listen):
             self.assertEqual(welcome.daemon(), 0)
