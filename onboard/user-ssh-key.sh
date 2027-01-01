@@ -81,7 +81,7 @@ choose_key() {
     local file choice
     local -a options=()
     for file in "$HOME"/.ssh/*.pub; do
-        [ -f "$file" ] && options+=("${file%.pub}")
+        [ -f "$file" ] && [ -f "${file%.pub}" ] && options+=("${file%.pub}")
     done
     options+=("建立新的")
     PS3="請選擇金鑰編號: "
