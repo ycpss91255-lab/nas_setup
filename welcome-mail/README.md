@@ -83,7 +83,7 @@ bash share-account.sh remove --nas admin@nas --admin-user operator \
 ./welcome-mail.sh check --nas admin@nas
 ```
 
-`check`、`send` 和 `remove` 仍須指定 `--nas`。
+`check`、`send` 和 `remove` 仍須指定 `--nas`。安裝設定的參數（例如 `--ldap-uri`、`--share-path`）只能用在 `install`，同名環境變數也不會採用。
 
 LDAP 連線失敗會等 1 秒、2 秒再試，連續三次未完成同步才回報錯誤並由容器自動重啟。每次完成同步都會重設重試計數。
 
