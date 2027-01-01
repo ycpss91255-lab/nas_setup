@@ -900,7 +900,7 @@ linger_main() {
 }
 
 remote_many() {
-    local h rc=0 args=(here) options=(--sudo --disruptive --jobs "$JOBS")
+    local h rc=0 args=(here) options=(--sudo --jobs "$JOBS")
     local -A seen=()
     for h in "${HOSTS[@]}"; do
         [ -z "${seen[${h##*@}]:-}" ] || die "目標機器重複:$h"
