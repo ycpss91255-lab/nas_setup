@@ -4,7 +4,7 @@ services:
     container_name: syslog-watch
     network_mode: host
     restart: unless-stopped
-    user: "65534:0"
+    user: "0:0"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs: [/nodes/secrets]
