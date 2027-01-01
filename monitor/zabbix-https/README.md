@@ -68,7 +68,7 @@ NAS 的管理網頁占用所有 IP 的 443。替 NAS 加第二個 IP、把容器
    bash monitor/zabbix-https/deploy.sh install --config monitor/zabbix-https/site.conf
    ```
 
-- IP 有人用、映像檔不對、讀不到 CA 時會停下，不改 NAS。
+- IP 有人用、映像檔不對、讀不到 CA、NAS 上已有同名資料夾但沒有容器時會停下，不改 NAS。
 - 第一次安裝失敗會自動移除這次新增的東西。
 - 重跑是安全的：設定沒變就不重建容器。
 
@@ -89,7 +89,7 @@ bash network/add-host.sh remove <短名稱> --config <設定檔>
 
 ## 憑證
 
-- 用現有的實驗室 CA 簽發，只含這個名稱，效期 397 天。
+- 用現有的實驗室 CA 簽發，只含這個名稱，效期 397 天(CA 剩餘時間不夠時縮短，不會比 CA 晚到期)。
 - 每 12 小時檢查一次，剩不到 90 天自動換發，代理在 1 分鐘內載入，不用手動處理。
 - CA 私鑰留在原本的資料夾，只用唯讀方式掛進沒有網路的 `zabbix-https-cert`。
 - 網站私鑰在 `certs/site.pem`，權限 600。
@@ -113,6 +113,7 @@ Zabbix 升級時，這裡的映像檔要和原本的網頁同一版：先更新 
 
 - NAS 本身連不到這個 IP,這是 macvlan 的限制。NAS 上接 Zabbix 內部網路的容器用名稱連得到。
 - 因此 Zabbix 的檢查走內部網路，不會發現「只有實驗室 IP 不通」的情況。用 `deploy.sh check` 從電腦確認。
+- `zabbix-https-frontend` 信任 Zabbix 內部網路送來的來源 IP。能從那個網路直接連它的只有 Zabbix 自己的容器，不要把其他服務接進去，否則登入紀錄的 IP 可以造假。
 - 依賴原本 Zabbix 的資料庫與網路。原本的應用程式停掉時，這裡也不能用。
 - 移除原本的 Zabbix 應用程式之前，要先移除這裡，否則內部網路刪不掉。
 

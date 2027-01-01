@@ -90,6 +90,7 @@ state="$(remote "if '$DOCKER' inspect zabbix-https >/dev/null 2>&1; then echo in
     for f in ldap.conf ldap-ca.pem secrets/db_password; do [ -f '$ZABBIX_DIR/'\$f ] || echo no-zabbix; done
     [ -d '/sys/class/net/$LAN_PARENT' ] || echo no-parent
     echo \"id=\$(id -u):\$(id -g)\"
+    echo \"ip=\$(sed -n 's/^SITE_IP=//p' '$REMOTE_DIR/.env' 2>/dev/null)\"
     echo \"ca=\$(sha256sum < '$CA_DIR/ca.pem' | cut -d' ' -f1)\"" </dev/null)" || die "讀不到 NAS 的狀態"
 case "$state" in
     *no-network*) die "NAS 上沒有 $ZABBIX_NETWORK 網路，請先啟動 Zabbix" ;;
@@ -97,10 +98,12 @@ case "$state" in
     *no-zabbix*) die "$ZABBIX_DIR 少了 ldap.conf、ldap-ca.pem 或 secrets/db_password" ;;
     *no-parent*) die "NAS 上沒有網路介面 $LAN_PARENT" ;;
 esac
+CA_ID="$(sha256sum < "$CA_FILE" | cut -d' ' -f1)"
 RUN_AS="$(sed -n 's/^id=//p' <<<"$state")"
-[ "$(sed -n 's/^ca=//p' <<<"$state")" = "$(sha256sum < "$CA_FILE" | cut -d' ' -f1)" ] || die "CA_FILE 和 NAS 上的 ca.pem 不是同一張"
+[ "$(sed -n 's/^ca=//p' <<<"$state")" = "$CA_ID" ] || die "CA_FILE 和 NAS 上的 ca.pem 不是同一張"
 MODE="${state%%$'\n'*}"
-if [ "$MODE" != installed ]; then
+[ "$MODE" != leftover ] || die "NAS 上已經有 $REMOTE_DIR,但沒有容器。確認裡面的檔案不要了，先執行 remove 再安裝"
+if [ "$MODE" != installed ] || [ "$(sed -n 's/^ip=//p' <<<"$state")" != "$SITE_IP" ]; then
     if ping -c 2 -W 1 "$SITE_IP" >/dev/null 2>&1; then die "$SITE_IP 已經有人用(ping 有回應)"; fi
     seen="$(remote "ping -c 2 -W 1 '$SITE_IP' >/dev/null 2>&1 && echo ping; awk -v ip='$SITE_IP' '\$1 == ip && \$3 != \"0x0\" {print \"arp \" \$4}' /proc/net/arp; true" </dev/null)"
     [ -z "$seen" ] || die "$SITE_IP 已經有人用($seen)"
@@ -120,7 +123,7 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 130' INT TERM HUP
-ENV_FILE="$(printf '%s\n' "SITE_NAME=$SITE_NAME" "SITE_IP=$SITE_IP" "SITE_MAC=$SITE_MAC" "LAN_SUBNET=$LAN_SUBNET" "LAN_PARENT=$LAN_PARENT" "CA_DIR=$CA_DIR" "ZABBIX_DIR=$ZABBIX_DIR" "ZABBIX_NETWORK=$ZABBIX_NETWORK" "RUN_AS=$RUN_AS")"
+ENV_FILE="$(printf '%s\n' "SITE_NAME=$SITE_NAME" "SITE_IP=$SITE_IP" "SITE_MAC=$SITE_MAC" "LAN_SUBNET=$LAN_SUBNET" "LAN_PARENT=$LAN_PARENT" "CA_DIR=$CA_DIR" "ZABBIX_DIR=$ZABBIX_DIR" "ZABBIX_NETWORK=$ZABBIX_NETWORK" "RUN_AS=$RUN_AS" "CA_ID=$CA_ID")"
 remote "umask 077; mkdir -p '$REMOTE_DIR/certs' && chmod 755 '$REMOTE_DIR' && chmod 700 '$REMOTE_DIR/certs' && ! [ -L '$REMOTE_DIR' ]" </dev/null
 CHANGED=0
 put() {
