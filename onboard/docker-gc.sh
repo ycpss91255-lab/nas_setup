@@ -154,8 +154,9 @@ clean_one() {
     images="$(cat "$WORK/out")"
     while read -r repo id; do
         [ "$repo" = '<none>' ] || continue
-        ask 60 "$@" image inspect -f '{{join .RepoTags " "}}' "$id" && [ -z "$(tr -d '[:space:]' < "$WORK/out")" ] || continue
-        if ask 300 "$@" image rm "$id"; then n=$(( n + 1 )); fi
+        ask 60 "$@" image inspect -f '{{join .RepoTags " "}}' "$id" || { [ $? -ne 124 ] && continue; return 1; }
+        [ -z "$(tr -d '[:space:]' < "$WORK/out")" ] || continue
+        if ask 300 "$@" image rm "$id"; then n=$(( n + 1 )); elif [ $? -eq 124 ]; then return 1; fi
     done <<< "$images"
     log "$sock 建置快取 ${cache}，沒有名稱的映像刪除 $n 個"
 }

@@ -30,7 +30,7 @@ case "$1 $2" in
     "buildx prune") echo "Total: 5GB"; [ ! -e /tmp/docker-gc-prunefail ] || exit 1 ;;
     "image inspect") [ "${@: -1}" != sha256:renamed ] || echo race:keep ;;
     "image ls") cat /tmp/docker-gc-images 2>/dev/null ;;
-    "image rm") [ "$3" != sha256:used ] || exit 1; echo "Deleted: $3" ;;
+    "image rm") [ "$3" != sha256:stuck ] || exit 124; [ "$3" != sha256:used ] || exit 1; echo "Deleted: $3" ;;
 esac
 exit 0
 SH
@@ -192,6 +192,17 @@ PY
     [ ! -e /tmp/docker-gc-ran ]
     bash "$S" here
     grep -q '^TimeoutStartSec=' "$SERVICE"
+}
+
+@test "docker-gc:刪映像逾時就放棄這個 Docker，不拖住其他人" {
+    printf '<none> sha256:stuck\n<none> sha256:next\n' > /tmp/docker-gc-images
+    chmod 644 /tmp/docker-gc-images
+    sock 4001
+    run bash "$S" run
+    [ "$status" -eq 0 ]
+    grep -q 'image rm sha256:stuck$' "$CALLS"
+    ! grep -q 'sha256:next' "$CALLS" || false
+    grep -q '^<4>.*4001' <<< "$output"
 }
 
 @test "docker-gc:系統 Docker 停用時不連線，避免把它叫醒" {
