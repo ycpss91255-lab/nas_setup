@@ -90,6 +90,12 @@ run_diff() {
     done < jobs
 }
 
+@test "修改 tools 時啟用 dns" {
+    run_diff tools/stage-image.sh
+    [ "$status" -eq 0 ]
+    grep -Fx dns=true results
+}
+
 @test "修改映像檔共用函式時啟用 welcome-mail" {
     run_diff tools/images-common.sh
     [ "$status" -eq 0 ]
