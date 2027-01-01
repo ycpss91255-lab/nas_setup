@@ -338,6 +338,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class bare --from verify
     [ "$status" -eq 0 ]
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-folders'
+    ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--folders' || false
 }
 
 @test "onboard here:傳給 verify 的 WIFI_GROUP 會去掉結尾空白" {

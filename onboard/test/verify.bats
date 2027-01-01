@@ -230,8 +230,8 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 folders_here() {
     stub findmnt 'exit 0'
     cp -a /etc/fstab "$T/fstab.orig"
-    printf '# BEGIN nas-folders\n' >> /etc/fstab
-    for f in "$@"; do printf 'nas:/%s /mnt/nas/%s nfs4 nofail 0 0\n' "$f" "$f" >> /etc/fstab; done
+    printf '# BEGIN nas-folders\n' > /etc/fstab
+    for f in "$@"; do printf 'nas:/%s /mnt/nas/%s nfs4 nofail 0 0\n' "${f%=*}" "${f#*=}" >> /etc/fstab; done
     printf '# END nas-folders\n' >> /etc/fstab
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --folders homes,lab-share,public-share \
         --skip hostname,admin,tailscale,timesync,apthold,ldap,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
@@ -250,6 +250,12 @@ folders_here() {
     [[ "$output" == *"NG   /etc/fstab 沒有 NAS 資料夾 lab-share"* ]]
     [[ "$output" == *"NG   /etc/fstab 沒有 NAS 資料夾 public-share"* ]]
     [[ "$output" != *"沒有 NAS 資料夾 homes"* ]]
+}
+
+@test "verify:掛載點名稱對、來源是別的 NAS 資料夾時列為缺少" {
+    folders_here homes old-share=lab-share public-share
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG   /etc/fstab 沒有 NAS 資料夾 lab-share"* ]]
 }
 
 @test "verify:monitor 與 GPU exporter 的埠沒有回應時列為問題" {
