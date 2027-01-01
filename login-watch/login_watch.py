@@ -3,7 +3,9 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -321,8 +323,18 @@ def save(state):
     tmp.replace(STATE)
 
 
+def save_and_send(state, alerts):
+    save(state)
+    for alert in alerts:
+        try:
+            syslog_err(*alert)
+        except OSError as error:
+            print(error, file=sys.stderr)
+
+
 def read_log(source, state, final=False):
     info = os.fstat(source.fileno())
+    saved_offset = None
     if info.st_ino == state["inode"]:
         if info.st_size < state["offset"]:
             state["offset"] = 0
@@ -332,10 +344,10 @@ def read_log(source, state, final=False):
             break
         alerts = process(state, line.decode(errors="replace"))
         state.update(inode=info.st_ino, offset=source.tell())
-        for alert in alerts:
-            syslog_err(*alert)
         if alerts:
-            save(state)
+            save_and_send(state, alerts)
+            saved_offset = state["offset"]
+    return saved_offset
 
 
 def confirm_expired(state, cutoff, now):
@@ -350,14 +362,13 @@ def confirm_expired(state, cutoff, now):
             yield alert
 
 
-def expire_pending(state):
+def expire_pending(state, dirty=False):
     now = time.time()
     pending = state.get("pending", {})
     before = len(pending)
-    for alert in confirm_expired(state, now, now):
-        syslog_err(*alert)
-        save(state)
-    return len(pending) != before
+    alerts = list(confirm_expired(state, now, now))
+    if dirty or len(pending) != before:
+        save_and_send(state, alerts)
 
 
 STATE_ERRORS = (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError)
@@ -371,8 +382,7 @@ def poll():
             state = load()
         except STATE_ERRORS:
             return
-        if expire_pending(state):
-            save(state)
+        expire_pending(state)
         return
     with current:
         info = os.fstat(current.fileno())
@@ -380,11 +390,11 @@ def poll():
             state = load()
         except STATE_ERRORS as error:
             corrupt = not isinstance(error, FileNotFoundError)
+            alerts = []
             if corrupt:
-                STATE.replace(STATE.with_name(STATE.name + ".bad"))
-            save(dict(inode=info.st_ino, offset=info.st_size, groups={}, pending={}))
-            if corrupt:
-                syslog_err(datetime.now(), "Login watch state was corrupt and has been reset.")
+                shutil.copyfile(STATE, STATE.with_name(STATE.name + ".bad"))
+                alerts.append((datetime.now(), "Login watch state was corrupt and has been reset."))
+            save_and_send(dict(inode=info.st_ino, offset=info.st_size, groups={}, pending={}), alerts)
             return
         before = state["inode"], state["offset"]
         if info.st_ino != state["inode"]:
@@ -399,14 +409,17 @@ def poll():
                     with path.open("rb") as old:
                         read_log(old, state, final=True)
             state.update(inode=info.st_ino, offset=0)
-        read_log(current, state)
-        if expire_pending(state) or before != (state["inode"], state["offset"]):
-            save(state)
+        saved_offset = read_log(current, state)
+        dirty = before != (state["inode"], state["offset"]) and saved_offset != state["offset"]
+        expire_pending(state, dirty)
 
 
 def main():
     while True:
-        poll()
+        try:
+            poll()
+        except OSError as error:
+            print(error, file=sys.stderr)
         time.sleep(1)
 
 
