@@ -18,16 +18,18 @@ setup() {
 NAS_SSH=store
 NAS_USER=owner
 DHCP_MODE=helper
+DHCP_IF=eth0
 HOSTS_PREFIX=ip.lab
 DNS_HOSTS=/etc/lab.hosts
 DOMAIN=lab.test
 CONF
     printf '192.0.2.5 node-05.lab.test ip.lab.node-05\n' > "$T/dns"
     cp "$T/dns" "$T/getent"
+    touch "$T/dhcpd"
     cat > "$T/exports" <<'EXPORTS'
 "/share/data/homes" 192.0.2.50(rw) 192.0.2.5(ro)
 "/share/data/other" 192.0.2.50(rw)
-/share/data/work 192.0.2.5(rw)
+/share/data/work 192.0.2.5(rw) 192.0.2.6(ro)
 EXPORTS
     echo nas-test > "$T/nas"
     echo sudo-test > "$T/sudo"
@@ -35,15 +37,24 @@ EXPORTS
     chmod 400 "$T/sudo"
     echo node-05 > "$T/hostname"
     echo 'ops pts/0' > "$T/who"
-    echo 'root /usr/bin/containerd-shim-runc-v2' > "$T/ps"
+    : > "$T/ps"
     printf 'nas-gpu-exporter\nnas-node-exporter\n' > "$T/docker"
     touch "$T/log/steps" "$T/log/modules"
     echo '1000 ops' > "$T/processes"
     echo '1 1000 ops seat0' > "$T/loginctl"
-    for tool in hostname who docker loginctl; do
+    for tool in hostname who docker; do
         stub "$tool" "cat '$T/$tool'"
     done
-    stub ps 'if [[ $* == *uid=* ]]; then cat "$T/processes"; else cat "$T/ps"; fi'
+    stub loginctl 'case "$*" in
+        "list-sessions --no-legend") cat "$T/loginctl" ;;
+        "show-session "*" -p Class --value") if [[ -f $T/class-$2 ]]; then cat "$T/class-$2"; else echo user; fi ;;
+        *) exit 1 ;;
+    esac'
+    stub ps 'case "$*" in
+        "-eo uid=,user:256=,unit=,uunit=,comm=") cat "$T/processes" ;;
+        "-eo uid=,user:256=") awk "{print \$1, \$2}" "$T/processes" ;;
+        *) cat "$T/ps" ;;
+    esac'
     stub getent 'if [[ $1 == -s ]]; then [[ $* == "-s files passwd ops" && ! -e $T/ldap-only ]]; else cat "$T/getent"; fi'
     stub nc "[[ ! -e '$T/down' ]]"
     stub setsid 'if [[ -e $T/no-setsid ]]; then shift; exec "$@"; fi
@@ -52,6 +63,7 @@ exec /usr/bin/setsid "$@"'
 case "${!#}" in
     node-05) [[ $1 == -G ]] || exit 1; cat "$T/alias" 2>/dev/null || echo "hostname node-05" ;;
     "cat /etc/lab.hosts") cat "$T/dns" ;;
+    "cat /etc/dhcp/dhcpd_eth0.conf"|"cat /custom/dhcpd.conf") cat "$T/dhcpd" ;;
     "cat /etc/exports") cat "$T/exports" ;;
     "bash -s")
         if [[ -e $T/down || -e $T/denied ]]; then cat >/dev/null; exit 255; fi
@@ -387,11 +399,12 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 }
 
 @test "預覽與 here 都攔下 loginctl 的其他工作階段" {
-    echo '2 999 visitor - -' >> "$T/loginctl"
+    echo '2 1000000 visitor - -' >> "$T/loginctl"
     for mode in preview here; do
         if [[ $mode == preview ]]; then run "${cmd[@]}"; else run "${here[@]}"; fi
         [ "$status" -eq 3 ]
         [[ $output == *visitor* && ! -s $T/log/modules ]]
+        [[ $(calls) == *"loginctl show-session 2 -p Class --value"* ]]
     done
 }
 
@@ -526,4 +539,188 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     run "${cmd[@]}"
     [ "$status" -eq 0 ]
     [[ $output == *人用的本機帳號*nas-gpu-exporter*malcontent* && $output != *所有本機帳號* ]]
+}
+
+check_both() {
+    local mode
+    for mode in preview here; do
+        if [[ $mode == preview ]]; then run "${cmd[@]}"; else run "${here[@]}"; fi
+        [ "$status" -eq "$1" ] || return 1
+        [[ $output == *"${2:-}"* ]] || return 1
+    done
+}
+
+linger() {
+    cat > "$T/processes" <<'PS'
+1000000 visitor user@1000000.service init.scope systemd
+1000000 visitor user@1000000.service init.scope (sd-pam)
+1000000 visitor user@1000000.service docker.service rootlesskit
+1000000 visitor user@1000000.service docker.service dockerd
+1000000 visitor user@1000000.service docker.service containerd
+PS
+}
+
+done_state() {
+    mkdir -p "$XDG_STATE_HOME/remove-host"
+    (umask 077; echo "${1:-192.0.2.5} done" > "$XDG_STATE_HOME/remove-host/node-05")
+}
+
+@test "預覽與 here 放行只有 linger 的使用者管理程序與 Docker 服務" {
+    linger
+    check_both 0
+}
+
+@test "預覽與 here 仍攔下 linger 下的 rootless shim" {
+    linger
+    echo 'visitor /usr/bin/containerd-shim-runc-v2 -namespace moby -id batch' > "$T/ps"
+    check_both 3 batch
+    [[ $output != *仍有程序的帳號* && ! -s $T/log/modules ]]
+}
+
+@test "預覽與 here 放行登入畫面、動態帳號與 manager 工作階段" {
+    for uid in 60578 60705 61184 65519; do
+        echo "$uid gdm session-8.scope - greeter" >> "$T/processes"
+        echo "$uid $uid gdm - -" >> "$T/loginctl"
+    done
+    printf '2 999 system - -\n3 1001 greeter - -\n4 1002 manager - -\n5 1003 early - -\n' >> "$T/loginctl"
+    echo greeter > "$T/class-3"
+    echo manager > "$T/class-4"
+    echo manager-early > "$T/class-5"
+    check_both 0
+}
+
+@test "預覽與 here 攔下 session scope 的 tmux、nohup 與其他使用者服務" {
+    linger
+    for unit in 'session-2.scope - tmux' 'session-3.scope - nohup' 'user@1000001.service job.service worker' 'user@1000002.service docker.service dockerd'; do
+        echo "1000001 worker $unit" >> "$T/processes"
+        check_both 3 worker
+        [[ $output != *visitor* && ! -s $T/log/modules ]]
+        linger
+    done
+}
+
+@test "預覽與 here 列出並攔下所有非 moby 的 root shim" {
+    make_socket
+    printf 'root containerd-shim -namespace k8s.io -id k3s\nroot /usr/bin/containerd-shim-runc-v2 -id unknown\nroot containerd-shim -namespace moby2 -id other\n' > "$T/ps"
+    check_both 3 k3s
+    [[ $output == *unknown*other* && ! -s $T/log/modules ]]
+}
+
+@test "moby shim 缺少 socket 時攔下，有 socket 時由 here 查 Docker" {
+    [[ ! -e /var/run/docker.sock ]] || skip "已有 Docker socket"
+    echo 'root /usr/bin/containerd-shim-runc-v2 -namespace moby -id job' > "$T/ps"
+    check_both 3 job
+    [ ! -s "$T/log/modules" ]
+    make_socket
+    check_both 0
+    echo training >> "$T/docker"
+    run "${here[@]}"
+    [ "$status" -eq 3 ]
+    [[ $output == *training* ]]
+}
+
+@test "add-host 沒有 IP 時也查核 getent 對應的 NAS DNS 名稱" {
+    touch "$T/no-network"
+    echo '192.0.2.5 ip.lab.node-06' > "$T/dns"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *屬於別的名稱* && $(calls) != *ops@* ]]
+}
+
+@test "add-host 沒有 IP 時逐一檢查 getent、狀態檔與指定 IP 的 DHCP 保留" {
+    touch "$T/no-network"
+    printf 'host other {\n fixed-address 192.0.2.5;\n}\n' > "$T/dhcpd"
+    for source in getent argument state; do
+        extra=()
+        case $source in
+            argument) : > "$T/getent"; extra=(--ip 192.0.2.5) ;;
+            state) done_state; echo DHCPD_CONF=/custom/dhcpd.conf >> "$ADD_HOST_CONF" ;;
+        esac
+        run "${cmd[@]}" "${extra[@]}"
+        [ "$status" -eq 1 ]
+        [[ $output == *DHCP*192.0.2.5* && $(calls) != *ops@* ]]
+    done
+    [[ $(calls) == *"cat /etc/dhcp/dhcpd_eth0.conf"*"cat /custom/dhcpd.conf"* ]]
+    echo 'host other { fixed-address 192.0.2.50; } # fixed-address 192.0.2.5;' > "$T/dhcpd"
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+}
+
+@test "add-host 沒有 IP 時任兩個來源衝突都停止" {
+    touch "$T/no-network"
+    done_state 192.0.2.6
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *狀態檔*不同* ]]
+    : > "$T/getent"
+    run "${cmd[@]}" --ip 192.0.2.5
+    [ "$status" -eq 1 ]
+    [[ $output == *狀態檔*不同* ]]
+    rm "$XDG_STATE_HOME/remove-host/node-05"
+    cp "$T/dns" "$T/getent"
+    run "${cmd[@]}" --ip 192.0.2.6
+    [ "$status" -eq 1 ]
+    [[ $output == *--ip*不同* && $(calls) != *ops@* ]]
+}
+
+@test "NFS 只剩這個 IP 時預檢停止，不呼叫主機端與 add-node" {
+    echo '/share/data/only 192.0.2.5(rw)' >> "$T/exports"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *only*名單會變空* && $(calls) != *ops@* ]]
+    [[ $(steps) != *add-node* && $(steps) != *--yes* && ! -e $XDG_STATE_HOME ]]
+}
+
+@test "done 續跑遇到登入者回 3，NAS 不動" {
+    done_state
+    echo 'visitor pts/1' >> "$T/who"
+    run apply_remove
+    [ "$status" -eq 3 ]
+    [[ $output == *visitor* && $(calls) != *sudo* && $(steps) != *--yes* ]]
+    [ -f "$XDG_STATE_HOME/remove-host/node-05" ]
+}
+
+@test "done 續跑仍核對 hostname、容器與離線狀態" {
+    done_state
+    echo node-06 > "$T/hostname"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *hostname* ]]
+    echo node-05 > "$T/hostname"
+    echo 'visitor containerd-shim -id batch' > "$T/ps"
+    run "${cmd[@]}"
+    [ "$status" -eq 3 ]
+    touch "$T/down"
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *--offline* ]]
+}
+
+@test "所有主機 SSH 固定已確認的 IP 與 HostKeyAlias，保留名稱規則" {
+    echo 'hostname 192.0.2.99' > "$T/alias"
+    run apply_remove
+    [ "$status" -eq 2 ]
+    mapfile -t connections < <(grep ' ops@' "$T/log/calls")
+    [ "${#connections[@]}" -eq 5 ]
+    for line in "${connections[@]}"; do
+        [[ $line == *"-o HostName=192.0.2.5 -o HostKeyAlias=ip.lab.node-05 "*"ops@node-05 "* ]]
+    done
+    rm "$T/alias"
+    run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+    [[ $(calls) == *"-o HostName=192.0.2.5 -o HostKeyAlias=ip.lab.node-05 "*"ops@192.0.2.5 bash -s"* ]]
+}
+
+@test "狀態檔 IP 不符時列出路徑並提示確認後刪除" {
+    done_state 192.0.2.6
+    run "${cmd[@]}"
+    [ "$status" -eq 1 ]
+    [[ $output == *"$XDG_STATE_HOME/remove-host/node-05"*確認*刪除* ]]
+    [ -f "$XDG_STATE_HOME/remove-host/node-05" ]
+}
+
+@test "使用說明以名稱占位並說明 linger、登入畫面與移除限制" {
+    run "${cmd[@]}" --help
+    [ "$status" -eq 0 ]
+    [[ $output == *"<名稱> --user"*linger*登入畫面*工作階段*容器*NFS*"root:docker 660"* ]]
 }
