@@ -124,8 +124,8 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 }
 
 @test "範本沒有註解，也沒有寫死 SSID 或 CA" {
-    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$TPL"
-    ! grep -n 'BEGIN CERTIFICATE' "$TPL"
+    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$TPL" || false
+    ! grep -n 'BEGIN CERTIFICATE' "$TPL" || false
     grep -q '^SSID="__WIFI_SSID__"$' "$TPL"
 }
 
@@ -198,7 +198,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "密碼不出現在任何 nmcli 參數，從 stdin 交給 nmcli connection edit" {
     run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -eq 0 ]
-    ! grep -F pw-secret "$T/calls"
+    ! grep -F pw-secret "$T/calls" || false
     grep -qx 'connection edit uuid uuid-new' "$T/calls"
     n="$(grep -nx 'connection edit uuid uuid-new' "$T/calls" | cut -d: -f1)"
     grep -qx 'set 802-1x.password pw-secret' "$T/stdin.$n"
@@ -220,7 +220,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     BROKEN_STORE=1 run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -ne 0 ]
     grep -qx 'connection delete uuid-new' "$T/calls"
-    ! grep -q 'connection up' "$T/calls"
+    ! grep -q 'connection up' "$T/calls" || false
     [[ "$output" != *pw-secret* ]]
 }
 
@@ -229,7 +229,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     run bash "$S" --user alice <<< "$pw"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/stored")" = "$pw" ]
-    ! grep -q '^connection delete' "$T/calls"
+    ! grep -q '^connection delete' "$T/calls" || false
     grep -qx -- '--wait 60 connection up uuid uuid-new' "$T/calls"
 }
 
@@ -256,7 +256,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     FAKE_UID=0 run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
     [[ "$output" == *root* ]]
-    ! grep -q '^connection add' "$T/calls"
+    ! grep -q '^connection add' "$T/calls" || false
     FAKE_UID=0 run bash "$S" --remove
     [ "$status" -ne 0 ]
 }
@@ -267,7 +267,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
         FAKE_FSTYPE="$fs" run bash "$S" --user alice <<< 'pw'
         [ "$status" -ne 0 ] || { echo "沒擋:$fs"; false; }
         [[ "$output" == */etc* ]]
-        ! grep -q '^connection add' "$T/calls"
+        ! grep -q '^connection add' "$T/calls" || false
         [ ! -e "$(ca_path)" ]
     done
 }
@@ -315,7 +315,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -eq 0 ]
     [[ "$(calls)" != *"device wifi"* ]]
     [[ "$(add_call)" == *"802-1x.password-flags 2"* ]]
-    ! grep -q '^connection edit' "$T/calls"
+    ! grep -q '^connection edit' "$T/calls" || false
     ! grep -q 'connection up' "$T/calls"
 }
 
@@ -399,8 +399,8 @@ check_delete_failure() {
 @test "同名但不是這個腳本建立的連線不動，停止，也不寫 CA" {
     EXIST_UUID=someone-else run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
-    ! grep -q '^connection delete' "$T/calls"
-    ! grep -q '^connection add' "$T/calls"
+    ! grep -q '^connection delete' "$T/calls" || false
+    ! grep -q '^connection add' "$T/calls" || false
     [ ! -e "$(ca_path)" ]
 }
 
@@ -696,7 +696,7 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     run bash "$S" --user alice --no-connect <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"connection.autoconnect no"* ]]
-    ! grep -E 'connection (up|modify)' "$T/calls"
+    ! grep -E 'connection (up|modify)' "$T/calls" || false
     [[ "$output" == *"Not connected"*"without --no-connect"* ]]
 }
 
