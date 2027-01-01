@@ -273,7 +273,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     done
 }
 
-@test "here 只有管理員與 exporter 時按順序移除十二項並列出保留的家目錄" {
+@test "here 只有管理員與 exporter 時按順序移除十四項並列出保留的家目錄" {
     if [[ ! -e /etc/profile.d/nas-history.sh ]]; then touch /etc/profile.d/nas-history.sh "$T/audit-created"; fi
     if [[ ! -e /etc/ssl/nas-ldap-ca.pem ]]; then touch /etc/ssl/nas-ldap-ca.pem "$T/ca-created"; fi
     home_dir="$(mktemp -d /home/test.XXXXXX)"
@@ -299,7 +299,7 @@ device_module() {
     [ "$status" -eq 0 ]
     [ ! -e /usr/local/bin/lab-device ]
     [ "$(grep -c '^lab-device' "$T/log/modules")" -eq 1 ]
-    [ "$(grep -A1 '^lab-device remove-all$' "$T/log/modules" | tail -n1)" = 'ldap/install-docker-access.sh remove --yes' ]
+    [ "$(grep -A1 '^lab-device remove-all$' "$T/log/modules" | tail -n1)" = 'onboard/docker-gc.sh remove' ]
 }
 
 @test "here 外接設備授權移除失敗就停止，保留程式供重跑" {
