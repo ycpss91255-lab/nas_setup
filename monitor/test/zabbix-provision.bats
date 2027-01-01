@@ -6,6 +6,15 @@ setup_file() {
             -addext "subjectAltName=DNS:$name" -keyout "$BATS_FILE_TMPDIR/$name.key" \
             -out "$BATS_FILE_TMPDIR/$name.pem" 2>/dev/null
     done
+    (
+        cd "$BATS_FILE_TMPDIR"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=plain-ca \
+            -addext 'basicConstraints=critical,CA:TRUE' -keyout plain-ca.key -out plain-ca.pem
+        openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout signed.key -out signed.csr
+        printf 'subjectAltName=DNS:localhost\n' > signed.ext
+        openssl x509 -req -in signed.csr -CA plain-ca.pem -CAkey plain-ca.key -CAcreateserial \
+            -days 1 -extfile signed.ext -out signed.pem
+    ) 2>/dev/null
 }
 
 check_provision() {
@@ -21,7 +30,9 @@ from unittest.mock import patch
 
 scenario, directory = sys.argv[1:]
 name = "wrong.example.invalid" if scenario == "mismatch" else "localhost"
-ca = "other" if scenario == "untrusted" else name
+ca = {"untrusted": "other", "plain-ca": "plain-ca"}.get(scenario, name)
+if scenario == "plain-ca":
+    name = "signed"
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(f"{directory}/{name}.pem", f"{directory}/{name}.key")
 
@@ -93,6 +104,17 @@ def sleep(seconds):
     raise SystemExit(0)
 
 
+default_context = ssl.create_default_context
+
+
+def strict_context(*args, **kwargs):
+    strict = default_context(*args, **kwargs)
+    strict.verify_flags |= ssl.VERIFY_X509_STRICT
+    return strict
+
+
+if scenario == "plain-ca":
+    ssl.create_default_context = strict_context
 app.call = fake_call
 app.read_token = lambda: "test-token"
 app.log = logs.append
@@ -109,7 +131,7 @@ if scenario in ("unset", "empty"):
     warnings = [line for line in logs if "warning" in line.lower() and "LDAP_HOST" in line]
     assert len(warnings) == 1 and warnings[0] in startup_logs[0], logs
     assert not skipped, logs
-elif scenario == "healthy":
+elif scenario in ("healthy", "plain-ca"):
     assert rounds == [success], (rounds, logs)
     assert not skipped, logs
 else:
@@ -123,6 +145,10 @@ PY
 
 @test "LDAP 正常時同步所有 LDAP 使用者" {
     check_provision healthy
+}
+
+@test "CA 沒有 key usage 欄位時和 Zabbix 一樣接受，照常同步" {
+    check_provision plain-ca
 }
 
 @test "LDAP 連不上時不呼叫 user.provision，預設 60 秒後重試" {
