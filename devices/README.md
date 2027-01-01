@@ -61,6 +61,8 @@ lsusb -v -d abcd:0123
 lab-device list
 ```
 
+系統語言是中文時顯示中文，其他顯示英文。要指定時加 `--lang en` 或 `--lang zh`。
+
 在現有 Compose 服務加入以下設定，使用清單中可讀寫的路徑。容器內要用 root，rootless Docker 才會對應到啟動容器的主機帳號。使用 `--device` 或 Compose 的 `devices` 時，冒號左右路徑要相同，不能改名。
 
 ```yaml
