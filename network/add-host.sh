@@ -328,9 +328,10 @@ alive() {
     check_route "$ip"
     SELF=0
     ping -c1 -W1 "$ip" >/dev/null 2>&1 && up=0
-    near="$(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print tolower($(i+1)); exit}}')"
-    far="$(awk -v ip="$ip" '$1==ip && $3=="0x2"{print tolower($4); exit}' "$WORK/arp")"
-    if [ "$up" = 0 ] && [ "$near" = "$MAC" ] && [ "${far:-$MAC}" = "$MAC" ]; then SELF=1; fi
+    near="$(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr") print tolower($(i+1))}')"
+    far="$(awk -v ip="$ip" '$1==ip && $3=="0x2"{print tolower($4)}' "$WORK/arp")"
+    if [ "$up" = 0 ] && [ -n "$near" ] && ! grep -qvxF "$MAC" <<< "$near${far:+$'\n'$far}"; then SELF=1; fi
+    near="${near%%$'\n'*}"; far="${far%%$'\n'*}"
     SEEN_MAC="${near:-$far}"
     [ -n "$SEEN_MAC" ] && up=0
     return "$up"
