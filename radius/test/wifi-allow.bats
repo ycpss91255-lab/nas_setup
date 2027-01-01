@@ -104,6 +104,9 @@ reject_import() {
     reject_import "$f" Hostname
     printf '%s\n' 'Hostname: host' 'eth0 (Wired) MAC: 00:00:5e:00:53:02' 'wlan0 (Wi-Fi) MAC: 00:00:5e:00:53:03  <== Wi-Fi extra' > "$f"
     reject_import "$f" '沒有 Wi-Fi'
+    printf '%s\n' 'Hostname: host' 'eth0 (Wired) MAC: 00:00:5e:00:53:02' 'wlan0 (Wi-Fi) MAC: 02:00:00:00:00:01  Permanent MAC: 00:00:5e:00:53:03' '    USB, Sample Radio A, connected' 'wlan1 (Wi-Fi) MAC: 00:00:5e:00:53:04' > "$f"
+    reject_import "$f" '都沒有標記'
+    [[ "$output" == *"wlan0 00:00:5e:00:53:03"*"wlan1 00:00:5e:00:53:04"*使用者*add* && "$output" != *'沒有 Wi-Fi 網卡'* ]]
     for bad in 'bad' '00:00:5e:00:53:02  Permanent MAC: bad'; do
         printf 'Hostname: host\nwlan0 (Wi-Fi) MAC: %s  <== Wi-Fi\n' "$bad" > "$f"
         reject_import "$f" 'MAC 不合法'
