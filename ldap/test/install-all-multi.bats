@@ -20,7 +20,7 @@ case "$h" in
 esac
 SH
     chmod +x "$T/bin/ssh"
-    sed -i '2i if [ "$1" = -G ]; then case "$2" in alias*) echo "hostname same" ;; six*) echo "hostname ::ffff:192.0.2.1" ;; *) echo "hostname $2" ;; esac; echo "port 22"; exit 0; fi' "$T/bin/ssh"
+    sed -i '2i if [ "$1" = -G ]; then h="${*: -1}"; case "$h" in match*) [[ "$*" == *User=alice* ]] \&\& h=same; echo "hostname $h" ;; alias*) echo "hostname same" ;; six*) echo "hostname ::ffff:192.0.2.1" ;; *) echo "hostname $h" ;; esac; echo "port 22"; exit 0; fi' "$T/bin/ssh"
     for s in 1:ldap/install-sssd-ldap 2:ldap/fix-local-uid 3:ldap/install-nas-folders 4:syslog/install-syslog \
              5:monitor/client/install-node-exporter 6:ldap/install-docker-access; do
         { printf '#!/bin/bash\nn=%s\n' "${s%%:*}"; cat <<'SH'; } > "$T/r/${s#*:}.sh"
@@ -142,6 +142,15 @@ later() {
         [ ! -e "$T/steps" ]
         [ ! -e "$T/logins" ]
     done
+}
+
+@test "只有用 LDAP 帳號解析時指到同一台，也在連線前停止" {
+    run later --from 3 --host op@match1,op@match2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"重複"* ]]
+    [ ! -e "$T/steps" ]
+    [ ! -e "$T/logins" ]
 }
 
 @test "空的主機清單停止，不改用 CFG_HOSTS" {

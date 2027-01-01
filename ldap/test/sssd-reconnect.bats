@@ -532,3 +532,14 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [[ "$(row h2)" == *"未執行"* ]]
     nocall 'h2 systemctl restart'
 }
+
+@test "sssd-reconnect:兩個名稱用登入帳號解析後指到同一台時，連線前停止" {
+    for h in h1 h2 h3 h4; do host "$h" Online; done
+    sed -i '1a if [ "$1" = -G ]; then h="${*: -1}"; u=""; [[ "$h" != *@* ]] || { u="${h%@*}"; h="${h#*@}"; }; case "$h" in h2|h3) [ "$u" != op ] || h=same ;; esac; printf "hostname %s\\nport 22\\n" "$h"; exit 0; fi' "$T/bin/ssh"
+    run reconnect --login op --all --jobs 2 h1 h2 h3 h4
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"h2 和 h3 是同一台"* ]]
+    nocall 'systemctl restart'
+    ! grep -q '^ssh ' "$T/log/argv" || false
+}

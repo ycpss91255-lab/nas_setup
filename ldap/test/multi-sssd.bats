@@ -265,6 +265,24 @@ tmp_left() { find /tmp -maxdepth 1 \( -name 'sssd-deploy.*' -o -name 'sssd-remov
     done
 }
 
+@test "只有帶登入帳號解析時指到同一台，也在連線前停止" {
+    cat > "$T/bin/ssh" <<'SH'
+#!/bin/bash
+[ "$1" = -G ] || { echo "OpenSSH_9.6p1" >&2; exit 0; }
+h="${*: -1}"
+[[ "$*" != *User=root* ]] || h=same
+printf 'hostname %s\nport 22\n' "$h"
+SH
+    for s in $ALL; do
+        fresh
+        run go "$s" --host root@ok1-1,root@ok2-2
+        echo "$s: $output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"重複"* ]]
+        [ ! -e "$T/checked" ]
+    done
+}
+
 @test "--jobs 超出範圍時停止" {
     for n in 0 51 x; do
         for s in $ALL; do
