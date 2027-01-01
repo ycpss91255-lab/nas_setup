@@ -187,7 +187,7 @@ if ($programname == "audispd" or $programname == "audisp-syslog") and $syslogfac
     if (re_match($msg, "^ ?type=SYSCALL ")) then {
         set $/nas_audit_skip = "";
         if (not re_match($msg, " (exe|subj|key)=.* exe=")
-            and ((re_match($msg, "^ ?type=SYSCALL msg=audit[(][^)]*[)] ?: arch=[^ ]+ syscall=[^ ]+ success=yes ")
+            and ((re_match($msg, "^ ?type=SYSCALL msg=audit[(][^)]*[)] ?: arch=[^ ]+ syscall=[^ ]+ success=(yes|no exit=(ENOENT|ENOTDIR|ENOTEMPTY)[(])")
                     and re_match($msg, " exe=\"?/usr/bin/dpkg\"? subj=unconfined key=\"?etc-change\"? ?\$"))
                 or re_match($msg, " exe=\"?(/usr/lib/openssh/sshd-session|/usr/sbin/sshd)\"? subj=unconfined key=[(]null[)] ?\$")
                 or (re_match($msg, " exe=\"?/[^ ]*/(xtables-nft-multi|xtables-legacy-multi|nft|dockerd)\"? subj=(rootlesskit|runc) key=[(]null[)] ?\$")
