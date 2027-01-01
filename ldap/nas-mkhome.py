@@ -88,10 +88,9 @@ def make(hfd, name, uid, gid):
     fd = None
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
-        os.fchown(fd, uid, gid)
-        os.fchmod(fd, 0o770)
         os.setxattr(fd, "system.posix_acl_default", blob)
         os.setxattr(fd, "system.posix_acl_access", blob)
+        os.fchown(fd, uid, gid)
         st = os.fstat(fd)
         ok = (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (uid, gid, 0o770)
         ok = ok and os.getxattr(fd, "system.posix_acl_access") == blob
