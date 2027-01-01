@@ -1152,3 +1152,220 @@ prepare_mode() {
     [ "$status" -eq 0 ]
     [[ "$output" == *report* ]]
 }
+
+restore_nas() {
+    prepare_mode
+    backup=wifi-macs.csv.20261230-101500.1234
+    mode_backup=wifi-mode.conf.20261230-101500.1234
+    mkdir "$T/nas/backup"
+    cp "$L" "$T/nas/backup/$backup"
+    printf '02-00-00-00-00-09,current,,\r\n' >> "$L"
+    cp "$L" "$T/before"
+    printf '02-00-00-00-00-01,old,member,網路孔\r\n' >> "$T/nas/backup/$backup"
+    printf 'WIFI_MAC_MODE=report\n' > "$T/nas/backup/$mode_backup"
+}
+
+@test "restore:還原名單和 mode,備份現行名單並重啟" {
+    restore_nas
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    cmp "$M" "$T/nas/backup/$mode_backup"
+    cmp "$T/old-mode" "$(find "$T/nas/backup" -name 'wifi-mode.conf.*' ! -name "$mode_backup")"
+    cmp "$T/before" "$(find "$T/nas/backup" -name 'wifi-macs.csv.*' ! -name "$backup")"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+    grep -q '^logs' "$T/docker.log"
+    grep -q '^inspect' "$T/docker.log"
+    [ ! -e "$T/nas/.wifi-macs.pending" ]
+}
+
+@test "restore:enforce 還原成 report 時第二次 mv 失敗仍維持 enforce，重跑可完成" {
+    restore_nas
+    cat > "$T/bin/mv" <<SH
+#!/bin/sh
+case "\$3" in
+    "$L"|"$M")
+        [ ! -e "$T/moved" ] || exit 1
+        touch "$T/moved"
+        ;;
+esac
+exec /bin/mv "\$@"
+SH
+    chmod +x "$T/bin/mv"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    cmp "$M" "$T/old-mode"
+    cmp "$L" "$T/nas/backup/$backup"
+    rm "$T/bin/mv"
+    w restore "$backup"
+    cmp "$L" "$T/nas/backup/$backup"
+    cmp "$M" "$T/nas/backup/$mode_backup"
+    [ ! -e "$T/nas/.wifi-macs.pending" ]
+}
+
+@test "restore:還原後同步 Notion" {
+    restore_nas
+    fake_notion
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(notion_page 02-00-00-00-00-01)" = "old|網路孔|02-00-00-00-00-01|member|Wi-Fi|True||False" ]
+}
+
+@test "restore:備份是 0 台時照樣還原(加 --allow-removed)" {
+    restore_nas
+    printf '\357\273\277MAC,名稱,使用者,類別\r\n' > "$T/nas/backup/$backup"
+    run w restore "$backup" --allow-removed
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+}
+
+@test "restore:備份是 0 台但現行名單有裝置時，沒加 --allow-removed 就停止" {
+    restore_nas
+    printf '\357\273\277MAC,名稱,使用者,類別\r\n' > "$T/nas/backup/$backup"
+    cp "$L" "$T/before-run"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--allow-removed"* ]]
+    cmp "$L" "$T/before-run"
+    ! grep -q '^restart' "$T/docker.log"
+}
+
+@test "restore:備份的模式檔是空的時移除模式檔" {
+    restore_nas
+    : > "$T/nas/backup/$mode_backup"
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    [ ! -e "$M" ]
+}
+
+@test "restore:備份檔或 backup 資料夾其他人可寫、backup 是符號連結時停止，內容相同也不寫入" {
+    restore_nas
+    cp "$L" "$T/nas/backup/$backup"
+    chmod 700 "$T/nas/backup"
+    chmod 666 "$T/nas/backup/$backup"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    chmod 600 "$T/nas/backup/$backup"
+    chmod 777 "$T/nas/backup"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    mv "$T/nas/backup" "$T/real-backup"
+    chmod 700 "$T/real-backup"
+    ln -s "$T/real-backup" "$T/nas/backup"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    run w restore
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"$backup"* ]]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "restore:現行名單格式壞掉時要 --allow-removed 才還原" {
+    restore_nas
+    printf '02-00-00-00-00-09,b,,\r\nzz,bad,,\r\n' >> "$L"
+    cp "$L" "$T/before"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--allow-removed"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+    run w restore "$backup" --allow-removed
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+}
+
+@test "restore:沒給檔名時從新到舊列出備份，不寫、不重啟" {
+    restore_nas
+    older=wifi-macs.csv.20261229-101500.1234
+    cp "$L" "$T/nas/backup/$older"
+    cp "$M" "$T/nas/backup/wifi-mode.conf.${older#wifi-macs.csv.}"
+    touch -d 2026-12-29 "$T/nas/backup/$older"
+    touch -d 2026-12-30 "$T/nas/backup/$backup"
+    run w restore
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$backup"*"$older"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "restore:檔名不合法、備份不存在或是符號連結時不寫、不重啟" {
+    restore_nas
+    for bad in "../$backup" "wifi-macs.csv.bad.1" "wifi-macs.csv.20261230-101500.x"; do
+        cp "$T/nas/backup/$backup" "$T/nas/backup/$bad"
+        run w restore "$bad"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"合法的備份檔名"* ]]
+    done
+    missing=wifi-macs.csv.20261230-101500.5678
+    run w restore "$missing"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    cp "$T/nas/backup/$mode_backup" "$T/nas/backup/wifi-mode.conf.${missing#wifi-macs.csv.}"
+    ln -s "$backup" "$T/nas/backup/$missing"
+    run w restore "$missing"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "restore:備份與現行名單相同時仍重啟並確認 Ready" {
+    restore_nas
+    cp "$T/nas/backup/$backup" "$L"
+    cp "$T/nas/backup/$mode_backup" "$M"
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+    [[ "$output" == *"Ready to process requests"* ]]
+}
+
+@test "restore:重啟後沒有 Ready 時退回還原前的名單" {
+    restore_nas
+    touch "$T/break"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"新的名單啟動失敗，已還原舊檔"* ]]
+    cmp "$L" "$T/before"
+    cmp "$M" "$T/old-mode"
+    [ "$(grep -cx 'restart wifi-radius' "$T/docker.log")" = 2 ]
+}
+
+@test "restore:會移除超過 3 台時列出裝置，要 --allow-removed 才寫入" {
+    restore_nas
+    for i in 2 3 4; do printf '02-00-00-00-00-0%s,old%s,,\r\n' "$i" "$i" >> "$L"; done
+    cp "$L" "$T/before"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--allow-removed"* ]]
+    for i in 2 3 4 9; do [[ "$output" == *"02-00-00-00-00-0$i"* ]]; done
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+    w restore "$backup" --allow-removed
+    cmp "$L" "$T/nas/backup/$backup"
+}
+
+@test "restore:不能和 --file 一起用" {
+    restore_nas
+    cp "$L" "$T/local"
+    run w restore "$backup" --file "$T/local"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--file* ]]
+    cmp "$L" "$T/before"
+    cmp "$T/local" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "--help 列出 restore" {
+    run w --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *restore* ]]
+}

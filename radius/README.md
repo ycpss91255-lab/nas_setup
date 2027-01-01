@@ -458,6 +458,12 @@ bash radius/wifi-allow.sh remove <MAC>
 bash radius/wifi-allow.sh mode <report或enforce>
 ```
 
+執行 `bash radius/wifi-allow.sh restore` 會由新到舊列出 NAS 上的備份檔名，並以非 0 結束。選好後只填檔名，不含路徑，會一起還原名單和模式。備份沒有裝置而現行名單有裝置時會停止，確定要清空再加 `--allow-removed`。若會移除超過 3 台，會先列出裝置並停止，確認後再加 `--allow-removed` 重跑。現行名單格式壞掉、算不出會移除幾台時也要加。現行名單不見或模式檔格式錯誤時不能用 `restore`，要先用 NAS 快照放回檔案。
+
+```bash
+bash radius/wifi-allow.sh restore wifi-macs.csv.20261230-101500.1234
+```
+
 **從舊版升級**。先完成舊版未套用的修改，確認沒有其他人正在編輯。把新版 `conf/start.sh` 上傳至 NAS 設定資料夾，先不要重啟。執行 `bash radius/wifi-allow.sh migrate`，將舊的 `wifi-macs.txt` 轉為同目錄的 `wifi-macs.csv` 和 `wifi-mode.conf`，並重啟確認。舊檔保留，舊格式的 `-` 轉成空欄。已有 CSV 就停止。若寫入 CSV 後斷線，可用 `list` 確認模式，再執行一次相同模式的 `mode` 完成套用。若啟動失敗已還原成只有舊名單，需修正問題後重新遷移，或換回舊版啟動腳本。
 
 離線轉換可執行 `bash radius/wifi-allow.sh migrate --file ./wifi-macs.txt`，產物放在舊檔所在目錄。新版容器只讀 CSV，請將兩個新檔與新版啟動腳本一起部署。
@@ -470,7 +476,7 @@ bash radius/wifi-allow.sh mode <report或enforce>
 - 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.csv`、`wifi-mode.conf` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入(`sync-to-notion` 也檢查 `wifi-radius` 和這兩個檔案，不符合就不同步)。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
 - 上層共用資料夾(例如 `Container`)的權限由 NAS 管理者設定，只給管理員寫入。
 - 未套用標記(`wifi-radius/.wifi-macs.pending`)只記備份檔名;內容不對、指向的備份不存在、是符號連結或權限不對時停止，確認後刪除標記再重跑。
-- 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。
+- 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動，`restore` 例外。
 - 容器從 `/opt/wifi/wifi-macs.csv` 讀取名單。第一列固定為 `MAC,名稱,使用者,類別`，沒有裝置時只留表頭。空欄留空。含逗號、雙引號或換行的欄位用雙引號包住，欄內的雙引號寫成兩個。讀取接受 UTF-8 有無 BOM、CRLF 或 LF，寫出使用 UTF-8 BOM 和 CRLF，方便用 Excel 開啟。
 - `mode` 只改同目錄的 `wifi-mode.conf`。如果原本沒有模式檔，NAS 會用空的模式備份代表缺檔，還原時移除新建的模式檔。
 - 只改本機的檔案、不連 NAS(測試用):加 `--file 檔案`。新建的檔案權限 600,已有的保留原本的權限。`sync-to-notion` 不能用 `--file`,一定從 NAS 的主檔同步。
@@ -490,7 +496,7 @@ bash radius/wifi-allow.sh import-csv --csv <匯出的CSV>
 
 Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀，檢視名稱標示「由 NAS 同步，請勿在此修改」)。檢視只顯示勾選了「Wi-Fi 白名單」欄的列。
 
-- 每次 `add`、`remove`、`mode` 之後自動同步，也可以手動跑 `sync-to-notion`。
+- 每次 `add`、`remove`、`mode`、`restore` 之後自動同步，也可以手動跑 `sync-to-notion`。
 - 同一時間只有一個同步(NAS 上的 `wifi-radius/.wifi-notion.lock`,別人正在同步時最多等 2 分鐘);拿到同步鎖後，再等正在進行的修改完成(`.wifi-macs.lock`)才讀 NAS 的名單，有還沒確認套用的修改時不同步。所以不會用舊的、或之後被還原的名單蓋掉 Notion。
 - 會取消超過 3 列的「Wi-Fi 白名單」勾選，或 NAS 名單是空的但 Notion 有勾選時，列出那些裝置並停止;確定要取消就加 `--allow-removed`。
 - 要同步的名單筆數和 NAS 上的不一致(例如本機暫存空間不足)時停止，不寫 Notion。
