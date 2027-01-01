@@ -179,7 +179,7 @@ used_paths() {
 }
 
 in_use() {
-    [ -n "$USED" ] && ! grep -qE "^(find|cat): .*/proc/[0-9]+/(cwd|exe|root|fd|mountinfo)('|:).*Permission denied" <<< "$USED" || return 0
+    [ -n "$USED" ] && ! grep -qE "^(find|cat): .*/proc/[0-9]+/(cwd|exe|root|fd(/[0-9]+)?|mountinfo)('|:).*Permission denied" <<< "$USED" || return 0
     awk -v a="$1/$2" -v b="${1#/home}/$2" '
         $0==a || $0==b || index($0, a "/")==1 || index($0, b "/")==1 {found=1}
         END {exit !found}' <<< "$USED"
@@ -344,6 +344,10 @@ cmd="${1:-}"; [ $# -eq 0 ] || shift
 case "$cmd" in -h|--help|help) usage 0 ;; here|check|remove) ;; *) usage ;; esac
 [ $# -eq 0 ] || die "不認得的參數:$1(請看 --help)"
 [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+if [ "$cmd" != check ]; then
+    exec 9>/run/onboard-language.lock
+    flock -n 9 || die "另一個 language.sh 正在修改這台主機,稍後再跑"
+fi
 rc=0
 case "$cmd" in
     here)

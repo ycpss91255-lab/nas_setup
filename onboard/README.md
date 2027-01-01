@@ -198,7 +198,7 @@ sudo bash onboard/language.sh check
 
 會查的舊路徑：家目錄裡的書籤、捷徑、自動啟動、服務、shell 設定、符號連結（三層內）與 compose 檔（三層內），系統與該使用者的排程、服務、`/etc/fstab`，以及 Docker 容器的掛載設定。其他位置要自己確認。
 
-還原語言設定與目錄名稱。目錄在改名後被換掉或又被使用時不會還原，會列出來並回傳失敗。產生的英文語言檔會保留。
+還原語言設定與目錄名稱。目錄在改名後被換掉或又被使用時不會還原，會列出來並回傳失敗。檔案系統沒有建立時間時也不會自動還原，手動改回後刪掉 `/var/lib/onboard/language/dirs` 裡那一行。產生的英文語言檔會保留。
 
 ```bash
 sudo bash onboard/language.sh remove
