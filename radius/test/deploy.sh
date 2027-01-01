@@ -597,7 +597,7 @@ run_case "只給埠號" 2 deploy remove --port 11812 -y
 for name in Test a_b a.b -test 123456789012345678901; do
     run_case "拒絕實例名稱 $name" 2 deploy check --instance "$name" --port 11812
 done
-for port in 1023 65536 11812x; do
+for port in 1023 1812 1813 65536 11812x; do
     run_case "拒絕實例埠 $port" 2 deploy here --conf full --instance test-1 --port "$port"
 done
 
