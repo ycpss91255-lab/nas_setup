@@ -35,6 +35,7 @@ LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 AVAILABILITY_DELAY = 10
 AGENT_UNAVAILABLE_AFTER = 60
 NODATA_MARGIN = 50
+HOST_DOWN_HOLD = 180
 AGENT_ITEM_TIMEOUT = "6s"
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
@@ -228,6 +229,18 @@ def set_dependencies(auth, hostid, mapping):
                                 "dependencies": [{"triggerid": ids[parent]}]}, auth)
 
 
+def depend_host_down(auth, triggerid):
+    found = own(call("trigger.get", {"output": ["triggerid", "templateid", "flags"],
+                                     "tags": [dict(HOST_DOWN_TAG, operator="1")], "inherited": False,
+                                     "selectDependencies": ["triggerid"]}, auth))
+    if not found:
+        print("warning: dns: no host down trigger, run zabbix-setup first", file=sys.stderr)
+    for t in found:
+        keep = {d["triggerid"] for d in t["dependencies"]} | {triggerid}
+        call("trigger.update", {"triggerid": t["triggerid"],
+                                "dependencies": [{"triggerid": i} for i in sorted(keep)]}, auth)
+
+
 def simple(name, key, value_type, delay, units=""):
     return {"name": name, "key_": key, "type": "3", "value_type": value_type, "delay": delay,
             "units": units, "history": "7d", "trends": "0" if value_type == "4" else "365d"}
@@ -291,6 +304,9 @@ def section_dns(auth, conf):
         "expression": " or ".join(
             f"max({h}{keys[p]},#3)=0 or (nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1"
             f" and min({h}{available},{{$LAB_DNS_NODATA}})>0)" for p in ("udp", "tcp")),
+        "recovery_mode": "1",
+        "recovery_expression": " and ".join(
+            f"nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=0" for p in ("udp", "tcp")),
         "priority": "4",
     }]
     triggers.append({
@@ -303,8 +319,17 @@ def section_dns(auth, conf):
         "expression": f"find({h}{record},,\"regexp\",\"{{$LAB_DNS_EXPECT_RE}}\")=0",
         "priority": "4",
     })
+    unstable = "Lab DNS: recent query failure"
+    window = f"{seconds(delay, 'LAB_DNS_INTERVAL') + HOST_DOWN_HOLD}s"
+    triggers.append({
+        "description": unstable,
+        "expression": f"min({h}{keys['udp']},{window})=0 and nodata({h}{keys['udp']},{window})=0",
+        "priority": "0",
+    })
     sync_triggers(auth, hostid, triggers)
     set_dependencies(auth, hostid, {no_answer: agent_down})
+    depend_host_down(auth, call("trigger.get", {"output": ["triggerid"], "hostids": [hostid],
+                                                "filter": {"description": unstable}}, auth)[0]["triggerid"])
     log(f"dns: {DNS_HOST} with {len(triggers)} triggers")
 
 
@@ -333,15 +358,19 @@ def section_nas(auth, conf):
     log(f"nas: {NAS_HOST} with ping and {len(ports)} tcp port(s)")
 
 
+def dns_name(name):
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    return (len(name) <= 253 and not re.fullmatch(r"[0-9.]+", name)
+            and all(re.fullmatch(label, part) for part in name.split(".")))
+
+
 def cert_config(conf):
     (host,) = need(conf, "CERT_HOST")
     address = conf.get("CERT_ADDRESS", "")
     try:
         ipaddress.IPv4Address(host)
     except ValueError:
-        label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-        if (len(host) > 253 or re.fullmatch(r"[0-9.]+", host)
-                or not all(re.fullmatch(label, part) for part in host.split("."))):
+        if not dns_name(host):
             die("CERT_HOST must be a DNS name or IPv4 address")
     if address:
         try:
@@ -354,6 +383,11 @@ def cert_config(conf):
         if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535 or int(value) in ports:
             die("CERT_PORTS must list distinct ports from 1 to 65535")
         ports.append(int(value))
+    sites = [v.strip() for v in conf.get("CERT_SITES", "").split(",") if v.strip()]
+    if len(set(sites)) != len(sites) or not all(dns_name(site) for site in sites):
+        die("CERT_SITES must list distinct DNS names")
+    if 443 in ports and host in sites:
+        die("CERT_SITES must not repeat CERT_HOST when CERT_PORTS has 443")
 
     def days(key, default):
         value = conf.get(key, default)
@@ -368,7 +402,7 @@ def cert_config(conf):
     delay = conf.get("CERT_INTERVAL", "1h")
     if seconds(delay, "CERT_INTERVAL") < 10:
         die("CERT_INTERVAL must be at least 10s for nodata over three intervals")
-    return host, address, ports, warn, crit, days("CA_WARN_DAYS", "180"), delay
+    return host, address, ports, sites, warn, crit, days("CA_WARN_DAYS", "180"), delay
 
 
 def ca_expiry(path):
@@ -383,7 +417,7 @@ def ca_expiry(path):
 
 
 def section_cert(auth, conf):
-    host, address, ports, warn, crit, ca_warn, delay = cert_config(conf)
+    host, address, ports, sites, warn, crit, ca_warn, delay = cert_config(conf)
     ca_end = ca_expiry(conf.get("CERT_CA_FILE", "/run/zabbix/ldap-ca.pem"))
     nodata = 3 * seconds(delay, "CERT_INTERVAL")
     priority = max("4", SEVERITY.get(conf.get("ALERT_MIN_SEVERITY", "average").lower(), "4"))
@@ -394,8 +428,9 @@ def section_cert(auth, conf):
     ifid = ensure_agent_interface(auth, hostid, conf.get("DNS_AGENT", "agent"), conf.get("DNS_AGENT_PORT", "10050"))
     items, triggers, dependencies = [], [], {}
     h = f"/{CERT_HOST}/"
-    for port in ports:
-        target = f"{host},{port}" + (f",{address}" if address else "")
+    targets = [(str(port), f"{host}:{port}", f"{host},{port}" + (f",{address}" if address else "")) for port in ports]
+    targets += [(f"{site},443", f"{site}:443", f"{site},443") for site in sites]
+    for port, endpoint, target in targets:
         master = f"web.certificate.get[{target}]"
         expiry = f"cert.not_after[{port}]"
         result = f"cert.result[{port}]"
@@ -407,7 +442,7 @@ def section_cert(auth, conf):
             items.append(dict(simple(f"Certificate {label} on {port}", key, kind, "0", units),
                               type="18", master_key=master, preprocessing=[
                                   {"type": "12", "params": path, "error_handler": "0", "error_handler_params": ""}]))
-        prefix = f"{CERT_HOST}: {host}:{port}"
+        prefix = f"{CERT_HOST}: {endpoint}"
         missing = f"{prefix} has no data"
         expires = f"{prefix} expires in less than {{$CERT_WARN_DAYS}} days"
         critical = f"{prefix} expires in less than {{$CERT_CRIT_DAYS}} days"
@@ -429,7 +464,7 @@ def section_cert(auth, conf):
     sync_items(auth, hostid, items)
     sync_triggers(auth, hostid, triggers)
     set_dependencies(auth, hostid, dependencies)
-    log(f"cert: {CERT_HOST} with {len(ports)} TLS port(s)")
+    log(f"cert: {CERT_HOST} with {len(targets)} TLS endpoint(s)")
 
 
 def template_id(auth, name):

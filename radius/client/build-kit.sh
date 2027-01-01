@@ -9,8 +9,8 @@ usage() {
 
   --server-name    RADIUS 伺服器憑證的名稱(預設 radius.wifi.lan)
   --expect-sha256  CA 的 SHA-256 指紋(DER,可含冒號);不符就停止
-  --guide <資料夾> 連線說明(radius/guide/;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
-  --guide-name     最上層說明的檔名(預設 連線說明.md)
+  --guide <資料夾> Wi-Fi 說明範本 README.md、<系統>/README*.md(radius/guide/;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
+  --guide-name     最上層說明的檔名(預設 README.md)
   --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example)。指令參數優先
 
 產生(依系統分資料夾，每個資料夾自己就是完整的一份):
@@ -25,7 +25,7 @@ usage() {
   Linux/wifi-mac-linux.sh             Linux 查 MAC
   Linux/wifi-setup-linux.sh            Linux(NetworkManager)
   Linux/wifi-ca.pem                    CA 憑證(手動設定用)
-  連線說明.md/.pdf、<系統>/連線說明-<系統>.md/.pdf  有給 --guide 時(PDF 用 docker 轉)
+  README.md/.pdf、<系統>/README*.md/.pdf  有給 --guide 時(PDF 用 docker 轉)
   管理員用/SHA256SUMS                  全部檔案的 SHA-256(相對於成品最上層)
 USAGE
 }
@@ -55,7 +55,7 @@ CONF_SSID=""; CONF_CA=""; CONF_OUT=""; CONF_SERVER_NAME=""; CONF_EXPECT=""; CONF
 if [ -n "$CONFIG" ]; then kit_conf_load "$CONFIG"; fi
 SSID="${SSID:-$CONF_SSID}"; CA="${CA:-$CONF_CA}"; OUT="${OUT:-$CONF_OUT}"
 SERVER_NAME="${SERVER_NAME:-${CONF_SERVER_NAME:-radius.wifi.lan}}"; EXPECT="${EXPECT:-$CONF_EXPECT}"
-GUIDE="${GUIDE:-$CONF_GUIDE}"; GUIDE_NAME="${GUIDE_NAME:-${CONF_GUIDE_NAME:-連線說明.md}}"
+GUIDE="${GUIDE:-$CONF_GUIDE}"; GUIDE_NAME="${GUIDE_NAME:-${CONF_GUIDE_NAME:-README.md}}"
 while [[ "$OUT" == */ ]]; do OUT="${OUT%/}"; done
 [ -n "$SSID" ] && [ -n "$CA" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
 [[ "$SSID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]] || die "SSID 只能有英數字、點、底線、減號(1–32 字，英數字開頭)"

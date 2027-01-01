@@ -473,12 +473,13 @@ L
 @test "onboard info:列出步驟、資料夾、管理帳號、跳過的步驟" {
     run bash /repo/onboard/new-host.sh --help
     [ "$status" = 0 ]
+    [ "$(grep -c "timesync apthold uid" <<< "$output")" = 2 ]
     [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
-    [ "$(grep -c "syslog hostaudit noise mdns monitor" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog hostaudit noise sshdlog mdns monitor" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
