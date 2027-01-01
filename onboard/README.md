@@ -317,6 +317,8 @@ bash user-ssh-key.sh
 powershell -ExecutionPolicy Bypass -File .\user-ssh-key.ps1
 ```
 
+Windows 腳本的訊息依系統語言顯示中文或英文，其他語言用英文。要指定時在最後加上 `--lang en` 或 `--lang zh`。
+
 預設執行 `setup`，讀取腳本旁 `README.md` 的「完整名稱」欄。確認主機、帳號和公鑰路徑後，腳本會逐台試用金鑰登入，只為需要的主機安裝公鑰。完成後可用 `ssh <短名稱>` 連線。
 
 - `~/.ssh/config.d/lab-hosts.conf` 只有一個登入帳號時會沿用，否則會詢問。直接按 Enter 採用本機帳號。
