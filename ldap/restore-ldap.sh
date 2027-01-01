@@ -242,6 +242,7 @@ request() {
 stop_import() {
     if [[ -n $import_dir ]]; then
         docker exec "$target" bash -ec '
+            [[ -d $1 ]] || exit 1
             rm -f -- "$1/active"
             for ((i=0; i<200; i++)); do
                 busy=0
