@@ -65,6 +65,7 @@ case "${!#}" in
     "cat /etc/lab.hosts") cat "$T/dns" ;;
     "cat /etc/dhcp/dhcpd_eth0.conf"|"cat /custom/dhcpd.conf") cat "$T/dhcpd" ;;
     "cat /etc/exports") cat "$T/exports" ;;
+    "for l in /share/*;"*) [[ ! -e $T/links-fail ]] || exit 1; cat "$T/share-links" 2>/dev/null || true ;;
     "bash -s")
         if [[ -e $T/down || -e $T/denied ]]; then cat >/dev/null; exit 255; fi
         exec bash -s ;;
@@ -1365,4 +1366,54 @@ protected_accounts() {
     [ "$status" -eq 0 ]
     [[ $(calls) == *"getent -s files passwd ${cmd[4]}"* ]]
     grep -E -- '--apply.*停.*本機管理帳號' <<< "$output"
+}
+
+@test "NFS 用共用資料夾的名稱，不用改名前的底層目錄名稱" {
+    cat > "$T/exports" <<'EXPORTS'
+"/share/VOL1/homes" 192.0.2.50(rw) 192.0.2.5(ro)
+"/share/NFSv=4/homes" 192.0.2.50(rw) 192.0.2.5(ro)
+"/share/VOL2/oldname" 192.0.2.50(rw) 192.0.2.5(rw)
+"/share/NFSv=4/newname" 192.0.2.50(rw) 192.0.2.5(rw)
+EXPORTS
+    printf 'homes VOL1/homes\nnewname VOL2/oldname\n' > "$T/share-links"
+    run apply_remove
+    [ "$status" -eq 2 ]
+    [[ $(steps) == *"nas-nfs-access.sh remove "*"--share homes,newname "* ]]
+}
+
+@test "查不到 NAS 共用資料夾名稱時在預檢停止" {
+    touch "$T/links-fail"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *共用資料夾* && $(steps) != *--yes* ]]
+    [ ! -s "$T/log/modules" ]
+}
+
+@test "查不到保護帳號的群組時停止" {
+    protected_accounts
+    stub id 'exit 1'
+    run "${here[@]}"
+    [ "$status" -eq 3 ]
+    [[ $output == *群組* ]]
+    [ ! -s "$T/log/modules" ]
+}
+
+@test "備援帳號只存在 LDAP 時停止" {
+    protected_accounts
+    stub getent '[[ $1 == passwd || $* == "-s files passwd ops" ]]'
+    run "${here[@]}"
+    [ "$status" -eq 3 ]
+    [[ $output == *本機帳號* ]]
+    [ ! -s "$T/log/modules" ]
+}
+
+@test "狀態檔說主機端已完成但主機又有上線設定時停止" {
+    sed "s|/etc/sssd/sssd.conf|$T/sssd.conf|g" /repo/onboard/remove-host.sh > "$R/onboard/remove-host.sh"
+    echo '# Managed by install-sssd-ldap.sh' > "$T/sssd.conf"
+    run bash "$R/onboard/remove-host.sh" here --check-only --name node-05 --admin ops
+    [ "$status" -eq 3 ]
+    [[ $output == *重新上線* ]]
+    rm "$T/sssd.conf"
+    run bash "$R/onboard/remove-host.sh" here --check-only --name node-05 --admin ops
+    [ "$status" -eq 0 ]
 }
