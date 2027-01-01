@@ -135,7 +135,7 @@ CONF
 
 @test "repo 裡只有設定檔範例，沒有真的設定檔" {
     [ -f /repo/radius/client/kit.conf.example ]
-    ! find /repo -name 'kit.conf' -not -path '*/.git/*' | grep .
+    ! find /repo -name 'kit.conf' -not -path '*/.git/*' | grep . || false
     grep -q '^SSID=YOUR_SSID$' /repo/radius/client/kit.conf.example
 }
 
@@ -420,7 +420,7 @@ check_settings() {
             grep -q '^[0-9]\+\. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。$' <<< "$gui" &&
             grep -Fxq '3. 點右上角 ⋮ 裡的「連線到隱藏的網路…」。' <<< "$gui" &&
             grep -q '^4\. .*（Network name 是 `[^`]*`）。$' <<< "$gui" &&
-            ! grep -Fq '可見的網路' <<< "$gui" &&
+            [[ "$gui" != *可見的網路* ]] &&
             grep -q '^`anonymous` 是.*外部身分.*加密.*不會明文.*大家都填 `anonymous` 沒有問題' <<< "$gui" &&
             [ -n "$ca_path" ] &&
             grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
@@ -430,7 +430,7 @@ check_settings() {
             grep -Fxq '| CA certificate | `~/.cert/wifi-ca.pem`（共用電腦或家目錄在 NAS 上：`'"$ca_path"'`） |' <<< "$gui" &&
             [ "$(grep -n '^| 網域 |' <<< "$gui" | cut -d: -f1)" -lt "$(grep -n '^| CA certificate |' <<< "$gui" | cut -d: -f1)" ] &&
             grep -Fxq '這是 WPA2-Enterprise AES 設定，網路未廣播也會連。' <<< "$manual" &&
-            ! grep -Fq WPA3 "$doc" &&
+            [[ "$(<"$doc")" != *WPA3* ]] &&
             grep -Fxq '| 不需要 CA 憑證 | 不要勾 |' "$doc" &&
             grep -Fxq '| Inner authentication | PAP（預設是 MSCHAPv2，要改） |' "$doc" &&
             grep -Fxq '| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |' "$doc" &&
