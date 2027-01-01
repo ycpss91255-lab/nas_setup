@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -eu
+printf '%s\0' "$@" >> "$T/argv"
+case "${0##*/}" in
+    ssh)
+        while [ "$#" -gt 0 ] && [ "$1" != nas.example.com ]; do shift; done
+        [ "$#" -gt 0 ] || exit 255
+        shift
+        export ON_NAS=1
+        cmd="$*"
+        cmd="${cmd//\/etc\/config\//$T/nas/etc/config/}"
+        cmd="${cmd//\/etc\/dhcp\//$T/nas/etc/dhcp/}"
+        cmd="${cmd//\/var\/lib\/dhcpd\//$T/nas/var/lib/dhcpd/}"
+        cmd="${cmd//\/proc\//$T/nas/proc/}"
+        cd "$T/nas"
+        exec sh -c "${cmd:-sh}" ;;
+    curl)
+        [ "${ON_NAS:-}" = 1 ] || exit 97
+        port=$(cat "$T/port")
+        args=()
+        cfg=no
+        for arg in "$@"; do
+            case "$arg" in -K|--config) cfg=yes ;; esac
+            arg="${arg//https:\/\/127.0.0.1:443/http://127.0.0.1:$port}"
+            arg="${arg//https:\/\/127.0.0.1\//http://127.0.0.1:$port/}"
+            args+=("${arg//http:\/\/127.0.0.1\//http://127.0.0.1:$port/}")
+        done
+        if [ "$cfg" = yes ]; then
+            sed -E "s@https?://127[.]0[.]0[.]1(:443|:80)?/@http://127.0.0.1:$port/@g" | /usr/bin/curl "${args[@]}"
+        else
+            exec /usr/bin/curl "${args[@]}"
+        fi ;;
+    getcfg)
+        [ "$1" = eth0 ] || exit 1
+        grep -qx ifname=eth0 "$T/nas/etc/config/nm.conf" || exit 1
+        case "$2" in
+            'Use DHCP') if grep -q ip4_type=STATIC "$T/nas/etc/config/nm.conf"; then echo FALSE; else echo TRUE; fi ;;
+            'IP Address') sed -n 's/^ip=//p' "$T/nas/etc/config/nm.conf" ;;
+            'Subnet Mask') echo 255.255.255.0 ;;
+            *) exit 1 ;;
+        esac ;;
+    ip)
+        address=$(getcfg eth0 'IP Address')
+        printf '2: eth0: <UP> mtu 1500\n    inet %s/24 scope global eth0\n' "$address" ;;
+esac
