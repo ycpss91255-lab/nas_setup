@@ -45,6 +45,7 @@ snap_held() {
     info="$(LC_ALL=C snap refresh --time --abs-time)" || die "無法查詢 snap 更新狀態"
     hold="$(awk '$1 == "hold:" {print $2}' <<< "$info")"
     [ -n "$hold" ] || return 1
+    [ "$hold" != forever ] || return 0
     until="$(date -u -d "$hold" +%s 2>/dev/null)" || return 1
     [ "$until" -ge "$(date -u -d '+10 years' +%s)" ]
 }
