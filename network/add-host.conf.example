@@ -8,8 +8,6 @@ HELPER_WAIT=150
 NAS_WEB=
 NAS_USER=
 NAS_PW_FILE=
-NAS_CACERT=
-NAS_PIN=
 
 DHCP_IF=eth0
 DHCP_CONF=/etc/config/nm_dhcpd.conf

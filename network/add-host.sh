@@ -7,7 +7,7 @@ usage() {
   1. 自動挑一個沒人用的保留 IP(對照 NAS 的 DHCP 保留、DNS,再 ping / 看 ARP)
   2. NAS 內建 DHCP 伺服器加一筆保留(和網頁上「保留的 IP」是同一個設定)。預設交給 NAS 上的
      DHCP 小幫手(nas-dhcp-helper.sh install 裝一次),不用登入網頁、不用密碼和驗證碼;
-     設定檔 DHCP_MODE=api 才改用網頁 API(要密碼與兩步驟驗證碼)
+     設定檔 DHCP_MODE=api 才改用網頁 API(只需 NAS 管理員帳號與密碼)
   3. NAS DNS(CoreDNS 的 lab.hosts)同一行加 <名稱>.<網域> 和 <HOSTS_PREFIX>.<名稱>
   4. 這台電腦的 ssh 設定照現有格式加上
   5. 設定檔有 HOSTS_LIST 時，批次工具用的主機清單加一行「<名稱> <SSH_PREFIX>.<名稱>」(remove 時拿掉)
@@ -26,8 +26,6 @@ usage() {
   --config FILE         站點設定檔，預設是環境變數 ADD_HOST_CONF,
                         沒有的話是 repo 上一層的 conf/add-host.conf
   --password-file FILE  DHCP_MODE=api 時的 NAS 管理員密碼檔(權限 600);沒給就當場輸入
-  --otp-stdin           DHCP_MODE=api 時從標準輸入讀兩步驟驗證碼(不在終端機執行時用);
-                        沒給而需要時在終端機問
   -h, --help            顯示這份說明
 
 同一個名稱和 MAC 再跑一次不會改任何東西;上次中途失敗時，再跑一次會補完缺的部分。
@@ -47,14 +45,11 @@ warn() { echo "警告:$*" >&2; }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY=(python3 "$HERE/hostcfg.py")
-ACTION=""; NAME=""; MAC=""; IP_ARG=""; CONFIG="${ADD_HOST_CONF:-}"; PW_FILE=""; OTP=""; DRY=0; YES=0
-WORK=""; SID=""; BASE=""; NAS_USER=""; STARTED=0; INHERIT=0; PENDING=""; OTP_STDIN=0
+ACTION=""; NAME=""; MAC=""; IP_ARG=""; CONFIG="${ADD_HOST_CONF:-}"; PW_FILE=""; DRY=0; YES=0
+WORK=""; SID=""; NAS_USER=""; STARTED=0; PENDING=""
 if [ "${ADD_HOST_SESSION_FD:-}" = 6 ] && { true <&6; } 2>/dev/null; then
     IFS= read -r SID <&6 || true
-    IFS= read -r BASE <&6 || true
-    IFS= read -r NAS_USER <&6 || true
     exec 6<&-
-    [ -z "$SID" ] || INHERIT=1
 fi
 unset ADD_HOST_SESSION_FD
 HOSTS_ARG=""
@@ -62,18 +57,11 @@ declare -A C=()
 
 cleanup() {
     if [ -n "$PENDING" ]; then rssh "rm -f $PENDING" >/dev/null 2>&1 || true; fi
-    if [ -n "$SID" ] && [ "$INHERIT" = 0 ]; then qcurl 10 "${BASE}/cgi-bin/authLogout.cgi" "logout=1&del_client=1&user=${NAS_USER}&sid=${SID}" >/dev/null 2>&1 || true; fi
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-qcurl() {
-    local t="$1" url="$2" data="${3:-}" ctype="${4:-}"
-    { printf 'url = "%s"\n' "$url"; [ -z "$data" ] || printf 'data-binary = "%s"\n' "$data"; [ -z "$ctype" ] || printf 'header = "Content-Type: %s"\n' "$ctype"; } \
-        | curl -q -s ${CURL_TLS[@]+"${CURL_TLS[@]}"} --noproxy '*' --max-time "$t" -K -
-}
 
 pos=()
 while [ $# -gt 0 ]; do
@@ -86,8 +74,7 @@ while [ $# -gt 0 ]; do
         --yes)           YES=1; shift ;;
         --config)        CONFIG="${2:?--config 要給值}"; shift 2 ;;
         --password-file) PW_FILE="${2:?--password-file 要給值}"; shift 2 ;;
-        --otp)           die "--otp 不再接受命令列上的驗證碼(會留在 ps 與 shell 歷史);改用 --otp-stdin,或在終端機輸入" ;;
-        --otp-stdin)     OTP_STDIN=1; shift ;;
+        --otp|--otp=*|--otp-stdin|--otp-stdin=*) die "${1%%=*} 不再使用，腳本不接受兩步驟驗證碼" ;;
         -*)              die "不認得的參數:$1(請看 --help)" ;;
         *)               pos+=("$1"); shift ;;
     esac
@@ -139,8 +126,6 @@ if [ "$ACTION" = add ]; then
 fi
 [ "${CHECK:-0}" = 0 ] || exit 0
 [ -z "$IP_ARG" ] || valid_ip "$IP_ARG" || die "--ip 不正確:$IP_ARG"
-if [ "$OTP_STDIN" = 1 ]; then IFS= read -r OTP || true; [ -n "$OTP" ] || die "--otp-stdin 沒有讀到驗證碼"; fi
-[ -z "$OTP" ] || [[ "$OTP" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
 [ "$ACTION" = add ] || [ -z "$IP_ARG" ] || die "remove 不接受 --ip,只看名稱"
 
 [ -n "$CONFIG" ] || CONFIG="$(cd "$HERE/../.." && pwd)/conf/add-host.conf"
@@ -149,6 +134,7 @@ n=0
 while IFS= read -r line || [ -n "$line" ]; do
     n=$((n+1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    case "$line" in NAS_CACERT=*|NAS_PIN=*) continue ;; esac
     [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9._@:/,~\ *?=+%-]*)$ ]] || die "設定檔第 ${n} 行格式不對(只能是 KEY=值，值不能有引號、\$、;):$line"
     v="${BASH_REMATCH[2]}"
     while [[ "$v" == *" " ]]; do v="${v% }"; done
@@ -169,8 +155,6 @@ done
 : "${C[NAS_WEB]:=}"
 : "${C[NAS_USER]:=}"
 : "${C[NAS_PW_FILE]:=}"
-: "${C[NAS_CACERT]:=}"
-: "${C[NAS_PIN]:=}"
 : "${C[DHCPD_PID]:=/var/lib/dhcpd/${C[DHCP_IF]}.pid}"
 : "${C[DHCP_MODE]:=helper}"
 : "${C[HELPER_DIR]:=}"
@@ -209,8 +193,6 @@ for o in "${ex_list[@]+"${ex_list[@]}"}"; do
     EXCL="$EXCL,$((10#$o))"
 done
 EXCL="$EXCL,"
-[ -z "${C[NAS_CACERT]}" ] || [ -r "${C[NAS_CACERT]}" ] || die "讀不到 NAS_CACERT:${C[NAS_CACERT]}"
-[ -z "${C[NAS_PIN]}" ] || [[ "${C[NAS_PIN]}" =~ ^sha256//[A-Za-z0-9+/=]+(\;sha256//[A-Za-z0-9+/=]+)*$ ]] || die "設定檔的 NAS_PIN 格式要是 sha256//..."
 read -ra POOL_LIST <<< "${C[POOLS]}"
 for p in "${POOL_LIST[@]}"; do
     [[ "$p" =~ ^([A-Za-z0-9._*?-]+)=([0-9]{1,3})-([0-9]{1,3})$ ]] || die "設定檔 POOLS 的格式不對(要是 名稱樣式=起-迄):$p"
@@ -233,10 +215,6 @@ for f in "${LOCAL_FILES[@]}"; do
     [ "$DRY" = 1 ] || [ -w "$f" ] || die "沒辦法寫入 $f"
 done
 for c in python3 dig ping ip getent flock; do command -v "$c" >/dev/null || die "找不到 $c"; done
-CURL_TLS=()
-if [ -n "${C[NAS_CACERT]}" ]; then CURL_TLS=(--cacert "${C[NAS_CACERT]}"); elif [ -n "${C[NAS_PIN]}" ]; then CURL_TLS=(-k); fi
-[ -z "${C[NAS_PIN]}" ] || CURL_TLS+=(--pinnedpubkey "${C[NAS_PIN]}")
-
 FQDN="${NAME}.${C[DOMAIN]}"
 WNAME="${C[HOSTS_PREFIX]}.${NAME}"
 WORK="$(mktemp -d)"; chmod 700 "$WORK"
@@ -415,16 +393,22 @@ lock() {
 
 xml_field() {
     local v
-    v="$(sed -n "s/.*<$2>\(.*\)<\/$2>.*/\1/p" <<< "$1" | head -n1)"
+    v="$(printf '%s\n' "$1" | sed -n "s/.*<$2>\(.*\)<\/$2>.*/\1/p" | head -n1)"
     v="${v#<![CDATA[}"; printf '%s' "${v%]]>}"
 }
 form_b64() { base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g'; }
 
-auth_request() {
-    local pw="$1" code="${2:-}" body
-    body="user=${NAS_USER}&pwd=$(printf '%s' "$pw" | form_b64)&remme=0&serviceKey=1"
-    [ -z "$code" ] || body+="&security_code=${code}"
-    qcurl 20 "${BASE}/cgi-bin/authLogin.cgi" "$body" || true
+api() {
+    local t="$1" path="$2" body="${3:-}"
+    [[ "$path" =~ ^/[A-Za-z0-9/._?\&=-]+$ ]] || return 1
+    {
+        printf 'url = "https://127.0.0.1:443%s"\n' "$path"
+        if [ -n "$body" ]; then
+            [ "$#" -lt 4 ] || printf 'header = "Content-Type: %s"\n' "$4"
+            body="${body//\\/\\\\}"
+            printf 'data-binary = "%s"\n' "${body//\"/\\\"}"
+        fi
+    } | ssh -T -o BatchMode=yes -o ConnectTimeout=10 "${C[NAS_SSH]}" "curl -q -sk --noproxy '*' --max-time $t -K -" 2>/dev/null
 }
 
 tty_read() {
@@ -439,13 +423,7 @@ tty_read() {
 login() {
     [ "${C[DHCP_MODE]}" = api ] || return 0
     [ -z "$SID" ] || return 0
-    local pw resp code
-    command -v curl >/dev/null || die "找不到 curl"
-    BASE="${C[NAS_WEB]}"
-    [ -n "$BASE" ] || BASE="$(ssh -G "${C[NAS_SSH]}" 2>/dev/null | awk '$1=="hostname"{print $2; exit}')"
-    [[ "$BASE" =~ ^[A-Za-z0-9._:-]+$ ]] || die "NAS 網頁位址不正確:$BASE"
-    BASE="https://$BASE"
-    local typed
+    local pw resp typed
     NAS_USER="${C[NAS_USER]}"
     if typed="$(tty_read "NAS 帳號 [${NAS_USER}]: " 0)"; then
         [ -z "$typed" ] || NAS_USER="$typed"
@@ -458,15 +436,12 @@ login() {
         pw="$(tty_read "NAS ${NAS_USER} 的密碼: " 1)" || die "沒有密碼檔，也沒有終端機可以輸入密碼"
     fi
     [ -n "$pw" ] || die "密碼是空的"
-    resp="$(auth_request "$pw")"
-    [ -n "$resp" ] || die "連不到 ${BASE}(NAS 是自簽憑證時要在設定檔填 NAS_PIN 或 NAS_CACERT)"
-    if [ "$(xml_field "$resp" authPassed)" != 1 ] && { [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; }; then
-        code="$OTP"
-        [ -n "$code" ] || code="$(tty_read '請輸入兩步驟驗證碼: ' 0)" || die "需要兩步驟驗證碼，不在終端機執行時請用 --otp-stdin"
-        [[ "$code" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
-        resp="$(auth_request "$pw" "$code")"
-    fi
+    resp="$(api 20 /cgi-bin/authLogin.cgi "user=${NAS_USER}&pwd=$(printf '%s' "$pw" | form_b64)&remme=0&serviceKey=1")" || die "經 SSH 呼叫 NAS 登入 API 失敗"
     pw=""
+    [ -n "$resp" ] || die "NAS 上連不到 https://127.0.0.1:443"
+    if [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; then
+        die "NAS 仍要求兩步驟驗證，腳本不支援，已停止，沒有修改設定"
+    fi
     [ "$(xml_field "$resp" authPassed)" = 1 ] || die "登入 NAS 失敗(${NAS_USER})"
     SID="$(xml_field "$resp" authSid)"
     [[ "$SID" =~ ^[A-Za-z0-9]+$ ]] || die "NAS 沒有回傳 session"
@@ -498,20 +473,21 @@ dhcp_apply() {
     if [ "${C[DHCP_MODE]}" = helper ]; then helper_apply "$@"; return 0; fi
     login
     OLDPID="$(dhcpd_pid)"
-    "${PY[@]}" combo-body "$act" "${C[DHCP_IF]}" "$NAME" "$mac" "$ip" > "$WORK/combo.json"
-    resp="$(qcurl 60 "${BASE}/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" "@$WORK/combo.json" application/json || true)"
+    local body
+    body="$("${PY[@]}" combo-body "$act" "${C[DHCP_IF]}" "$NAME" "$mac" "$ip")"
+    resp="$(api 60 "/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" "$body" application/json || true)"
     if [[ "$resp" == *"Bad Request"* || "$resp" == *"<h1>"* ]]; then
-        die "NAS 拒絕這次 DHCP 請求(HTTP $(grep -o '[0-9][0-9][0-9]' <<< "$resp" | head -n1 || true)),沒有寫入"
+        die "NAS 拒絕這次 DHCP 請求(HTTP $(printf '%s' "$resp" | grep -o '[0-9][0-9][0-9]' | head -n1 || true)),沒有寫入"
     fi
-    rc=0; issue="$("${PY[@]}" issue-no <<< "$resp")" || rc=$?
+    rc=0; issue="$(printf '%s' "$resp" | "${PY[@]}" issue-no)" || rc=$?
     case "$rc" in
         0) ;;
         3) die "NAS 拒絕這次 DHCP 設定:$issue" ;;
         *) warn "NAS 的回應看不懂，改用讀回設定檔確認"; return 0 ;;
     esac
     for ((i=0; i<30; i++)); do
-        r="$(qcurl 10 "${BASE}/netmgr/api.fcgi/api/asd?sid=${SID}&issue_no=${issue}" || true)"
-        rc=0; out="$("${PY[@]}" asd-result <<< "$r")" || rc=$?
+        r="$(api 10 "/netmgr/api.fcgi/api/asd?sid=${SID}&issue_no=${issue}" || true)"
+        rc=0; out="$(printf '%s' "$r" | "${PY[@]}" asd-result)" || rc=$?
         case "$rc" in
             0) return 0 ;;
             2) sleep 1 ;;
@@ -743,7 +719,7 @@ if [ ${#MULTI[@]} -gt 0 ]; then
         log "[$(( i / 2 + 1 ))/$(( ${#MULTI[@]} / 2 ))] ${MULTI[i]}"
         rc=0
         if [ -n "$SID" ]; then
-            ADD_HOST_SESSION_FD=6 bash "$0" add "${MULTI[i]}" "${MULTI[i+1]}" "${sub[@]}" 6< <(printf '%s\n%s\n%s\n' "$SID" "$BASE" "$NAS_USER") || rc=$?
+            ADD_HOST_SESSION_FD=6 bash "$0" add "${MULTI[i]}" "${MULTI[i+1]}" "${sub[@]}" 6< <(printf '%s\n' "$SID") || rc=$?
         else
             bash "$0" add "${MULTI[i]}" "${MULTI[i+1]}" "${sub[@]}" || rc=$?
         fi
