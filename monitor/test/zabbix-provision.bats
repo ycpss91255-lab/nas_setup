@@ -1,13 +1,14 @@
 #!/usr/bin/env bats
 
 setup_file() {
+    export FTMP="$(mktemp -d)"
     for name in localhost wrong.example.invalid other; do
         openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$name" \
-            -addext "subjectAltName=DNS:$name" -keyout "$BATS_FILE_TMPDIR/$name.key" \
-            -out "$BATS_FILE_TMPDIR/$name.pem" 2>/dev/null
+            -addext "subjectAltName=DNS:$name" -keyout "$FTMP/$name.key" \
+            -out "$FTMP/$name.pem" 2>/dev/null
     done
     (
-        cd "$BATS_FILE_TMPDIR"
+        cd "$FTMP"
         openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=plain-ca \
             -addext 'basicConstraints=critical,CA:TRUE' -keyout plain-ca.key -out plain-ca.pem
         openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout signed.key -out signed.csr
@@ -17,11 +18,16 @@ setup_file() {
     ) 2>/dev/null
 }
 
+teardown_file() {
+    rm -rf "$FTMP"
+}
+
 check_provision() {
-    python3 - "$1" "$BATS_FILE_TMPDIR" <<'PY'
+    python3 - "$1" "$FTMP" <<'PY'
 import importlib.util
 import os
 import re
+import socket
 import socketserver
 import ssl
 import sys
@@ -55,7 +61,9 @@ def start():
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
 
 
-if scenario not in ("down", "recover", "unset", "empty"):
+if scenario == "hang":
+    server.server_activate()
+elif scenario not in ("down", "recover", "unset", "empty"):
     start()
 
 os.environ.update(LDAP_HOST="localhost", LDAP_PORT=str(server.server_address[1]),
@@ -115,6 +123,16 @@ def strict_context(*args, **kwargs):
 
 if scenario == "plain-ca":
     ssl.create_default_context = strict_context
+connect = socket.create_connection
+
+
+def short_connect(address, timeout=None):
+    assert timeout == 10, timeout
+    return connect(address, timeout=0.3)
+
+
+if scenario == "hang":
+    socket.create_connection = short_connect
 app.call = fake_call
 app.read_token = lambda: "test-token"
 app.log = logs.append
@@ -153,6 +171,10 @@ PY
 
 @test "LDAP 連不上時不呼叫 user.provision，預設 60 秒後重試" {
     check_provision down
+}
+
+@test "LDAP 接受連線但不回應交握時逾時跳過" {
+    check_provision hang
 }
 
 @test "LDAP 憑證不受信任時不呼叫 user.provision" {
