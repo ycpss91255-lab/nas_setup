@@ -307,7 +307,20 @@ subid_main() {
     manager_hint "$USER_NAME"
 }
 
+UI_LANG=en
+t() { if [ "$UI_LANG" = zh ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+say() { t "$1" "$2"; echo; }
+detect_lang() {
+    local lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$lang" in
+        ''|C|C.*|POSIX) ;;
+        *) [ -z "${LANGUAGE:-}" ] || lang="${LANGUAGE%%:*}" ;;
+    esac
+    case "$lang" in [zZ][hH]*) UI_LANG=zh ;; esac
+}
+
 wrap_main() {
+    detect_lang
     local uid sock; uid="$(id -u)"; sock="/run/user/${uid}/docker.sock"
     if [ -z "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ] && eligible_uid "$uid"; then
         export DOCKER_HOST="unix://${sock}"
@@ -315,11 +328,11 @@ wrap_main() {
     case "${1:-}" in ""|--version|-v|--help|-h|help) exec "$REAL_DOCKER" "$@" ;; esac
     if [ "${DOCKER_HOST:-}" = "unix://${sock}" ] && [ ! -S "$sock" ]; then
         [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/${uid}"
-        echo "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
+        say "==> First use: starting your rootless docker daemon (systemctl --user enable --now docker)" "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
         if systemctl --user --no-block enable --now docker.service >/dev/null 2>&1; then
             local _; for _ in $(seq 1 40); do [ -S "$sock" ] && break; sleep 0.5; done
         else
-            echo "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
+            say "Warning: the rootless docker daemon did not start. See systemctl --user status docker, journalctl --user -u docker" "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
         fi
     fi
     exec "$REAL_DOCKER" "$@"
