@@ -938,7 +938,7 @@ stub_early_systemd_exit() {
     ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
 }
 
-@test "onboard:--one-session 執行中管理端終端機被關掉、服務還在跑或查不到狀態時,不刪腳本目錄,只刪密碼檔" {
+@test "onboard:--one-session 執行中管理端終端機被關掉、服務還在跑或查不到狀態時,保留腳本目錄、刪密碼檔並請執行中的服務停止" {
     export HANGUP=1
     for st in active activating ""; do
         : > "$T/log/calls"
@@ -948,6 +948,10 @@ stub_early_systemd_exit() {
         [ "$status" -eq 129 ]
         calls | grep -qF 'sudo bash /tmp/onboard.rd/'
         calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+        if [ -n "$st" ]; then
+            calls | grep 'installer@node-01' | grep -qF 'touch /tmp/onboard.rd/stop'
+            [[ "$output" == *"已請 node-01 做完目前步驟就停"* ]]
+        fi
         ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
     done
 }
@@ -961,6 +965,7 @@ stub_early_systemd_exit() {
         echo "$output"
         [ "$status" -eq 129 ]
         calls | grep -qF 'rm -rf /tmp/onboard.rd'
+        [[ "$(calls)" != *"/tmp/onboard.rd/stop"* ]]
     done
 }
 
@@ -2151,4 +2156,105 @@ personal() {
     run one_remote --from timesync --until timesync --login installer --session-id waiting --renew-wait 5 --connect-ip 192.0.2.160
     [ "$status" -ne 0 ]
     [[ "$output" == *"ssh -t installer@192.0.2.160 sudo tail /var/log/onboard/waiting.log"* ]]
+}
+
+@test "onboard info:只在有設定 SSH_IDENTITY 時列出 identity" {
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class cluster
+    [ "$status" -eq 0 ]
+    ! grep -q '^identity' <<< "$output" || false
+    echo "SSH_IDENTITY=$T/key" >> "$T/onboard.conf"
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class cluster
+    [ "$status" -eq 0 ]
+    grep -Fxq "identity $T/key" <<< "$output"
+}
+
+@test "onboard here:別的 onboard 服務還在執行，請先等它結束，不啟動新工作" {
+    one_host_stubs
+    stub systemctl 'case "$1" in
+        show) echo inactive ;;
+        list-units) echo "onboard-previous.service loaded active running" ;;
+    esac'
+    run h --class cluster --one-session --session-id next --until timesync
+    [ "$status" -ne 0 ]
+    calls | grep -Fxq "systemctl list-units --no-legend --state=active,activating onboard-*.service"
+    [[ "$output" == *上一次*等* ]]
+    [ -z "$(steps)" ]
+    [[ "$(calls)" != *systemd-run* ]]
+}
+
+stop_after_uid() {
+    one_host_stubs
+    local rd
+    rd="$(mktemp -d /tmp/onboard.XXXXXX)"
+    cp -r "$R/." "$rd/"
+    cp /repo/onboard/onboard.sh "$rd/onboard/"
+    echo 'touch "$ONBOARD_ROOT/stop"' >> "$rd/ldap/fix-local-uid.sh"
+    ONBOARD_ROOT="$rd" run bash "$rd/onboard/onboard.sh" here --config "$T/onboard.conf" --name node-01 --class cluster \
+        --one-session --session-id stoptest --bind-pw-file "$T/bind" --from uid --until folders "$@"
+    rm -rf "$rd"
+    echo "$output"
+    [ "$status" -eq 6 ]
+    [ "$(cat /var/log/onboard/stoptest.rc)" = 6 ]
+    rm -f /var/log/onboard/stoptest.{rc,log}
+}
+
+@test "onboard here:步驟中收到 stop，做完這一步才停，回傳 6" {
+    stop_after_uid --skip ldapca
+    [ "$(steps)" = $'unit-start\nldap/fix-local-uid.sh' ]
+    [[ "$output" == *"收到停止要求，從 ldap 接著做（--from ldap）"* ]]
+}
+
+@test "onboard here:設定個人帳號時 uid 之後收到 stop 仍做完 sessionkey" {
+    personal
+    stop_after_uid --session-pubkey "$T/personal.pub"
+    [ "$(steps)" = $'unit-start\nldap/fix-local-uid.sh\nldap/install-sssd-ldap.sh\nldap/install-home-perms.sh\nonboard/session-key.sh' ]
+    [[ "$output" == *"收到停止要求，從 folders 接著做（--from folders）"* ]]
+}
+
+prepare_monitor() {
+    bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host "$1" --class cluster --name "$1" --from monitor --until monitor
+}
+
+@test "onboard:兩台同時準備映像檔，從 pull 到還原 tag 都不重疊" {
+    stage_monitor
+    export XDG_RUNTIME_DIR="$T"
+    stub ssh 'case "${!#}" in
+        *uname*) echo "x86_64 none" ;;
+        *mktemp*) echo /tmp/onboard.rd ;;
+        *) cat >/dev/null ;;
+    esac'
+    stub docker '
+    if [[ "$1" != image ]] && flock -n "$T/nas_setup-images-$UID.lock" true; then
+        touch "$T/unlocked"
+        exit 1
+    fi
+    case "$1" in
+        image) [ -d "$T/pulling" ] && echo sha256:new || echo sha256:old ;;
+        pull) mkdir "$T/pulling" || exit 1; sleep 0.5 ;;
+        tag) if [ "$2" = sha256:old ]; then rmdir "$T/pulling"; fi ;;
+        save) cp "$T/image.tar" "$3" ;;
+    esac'
+    prepare_monitor node-01 > "$T/first" 2>&1 &
+    first=$!
+    prepare_monitor node-02 > "$T/second" 2>&1 &
+    second=$!
+    rc=0
+    wait "$first" || rc=$?
+    wait "$second" || rc=$?
+    [ "$rc" -eq 0 ]
+    [ -f "$T/nas_setup-images-$UID.lock" ]
+    [ ! -e "$T/unlocked" ]
+    [ ! -d "$T/pulling" ]
+    [ "$(calls | awk '/^docker pull / {print "pull"} /^docker tag sha256:old / {print "restore"}')" = $'pull\nrestore\npull\nrestore' ]
+}
+
+@test "onboard:映像檔鎖是符號連結時不執行 pull" {
+    stage_monitor
+    stub_monitor_ssh "x86_64 none"
+    export XDG_RUNTIME_DIR="$T"
+    touch "$T/other"
+    ln -s "$T/other" "$T/nas_setup-images-$UID.lock"
+    run prepare_monitor node-01
+    [ "$status" -ne 0 ]
+    [[ "$(calls)" != *"docker pull"* ]]
 }

@@ -5,7 +5,9 @@ load helper
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
+    export MH_LOG_DIR="$T/mh"
     mkdir -p "$R/network" "$R/ldap" "$R/onboard" "$R/syslog" "$R/desktop" "$R/monitor/client"
+    ln -s /repo/multi-host "$R/multi-host"
     mkdir -p "$R/tools"; cp /repo/tools/images-common.sh "$R/tools/"
     printf '#!/bin/bash\necho "add-host $*" >> %s/log/steps\n' "$T" > "$R/network/add-host.sh"
     cat > "$R/ldap/nas-nfs-access.sh" <<'STUB'
@@ -15,12 +17,20 @@ args="$*"
 args="${args// --password-file $T\/default.pw/}"
 echo "nfs ${args// --user nasowner --no-user-prompt/}" >> "$T/log/steps"
 STUB
-    cat > "$R/onboard/onboard.sh" <<STUB
+    cat > "$R/onboard/onboard.sh" <<'STUB'
 #!/bin/bash
-if [ "\$1" = info ]; then exec bash /repo/onboard/onboard.sh "\$@"; fi
-echo "onboard \$*" >> $T/log/steps
+if [ "$1" = info ]; then exec bash /repo/onboard/onboard.sh "$@"; fi
+echo "onboard $*" >> "$T/log/steps"
 if env | grep -q s3cret; then touch "$T/log/leak"; fi
-while read -r m rc; do [[ " \$* " == *" \$m "* ]] && exit "\$rc"; done < <(cat $T/onboard-rc 2>/dev/null)
+args=" $* "
+host=${args#* --host }
+host=${host%% *}
+if [ -f "$T/onboard-hook" ]; then source "$T/onboard-hook"; fi
+while read -r m rc; do
+    [[ "$args" == *" $m "* ]] || continue
+    if [[ "$args" == *" --until monitor "* && "$rc" =~ ^[24]$ ]]; then continue; fi
+    exit "$rc"
+done < "$T/onboard-rc"
 exit 0
 STUB
     mkdir -p "$R/monitor/zabbix"
@@ -38,9 +48,11 @@ STUB
     mkdir -m 700 "$XDG_RUNTIME_DIR"
     echo sample > "$T/default.pw"
     chmod 600 "$T/default.pw"
+    fp="$(ssh-keygen -lf "$T/key.pub" | awk '{print $2}')"
     for n in box-01 box-02; do echo "ip.lab.$n $(cut -d' ' -f1,2 "$T/key.pub")"; done > "$T/kh"
     stub ssh-keyscan 'echo "${!#} $(cut -d" " -f1,2 "$T/key.pub")"'
     base=(bash /repo/onboard/new-host.sh --config "$T/onboard.conf" --add-host-config "$T/add-host.conf" --renew-wait 2)
+    pair=(box-01 02:00:00:00:00:01 box-02 02:00:00:00:00:02)
     one=(--class gpu box-01 02:00:00:00:00:01)
     cat > "$T/onboard.conf" <<CONF
 NAS=192.0.2.10
@@ -132,7 +144,15 @@ nh_args() {
     cmd+=("$@")
 }
 nh() { nh_args "$@"; setsid -w "${cmd[@]}"; }
-two() { nh --class gpu --yes "$@" box-01 02:00:00:00:00:01 box-02 02:00:00:00:00:02; }
+two() { nh --class gpu --yes "$@" "${pair[@]}"; }
+three() {
+    echo "ip.lab.box-03 $(cut -d' ' -f1,2 "$T/key.pub")" >> "$T/kh"
+    echo '192.0.2.47 box-03.lab.example' >> "$T/nas-dns"
+    echo '192.0.2.47 ip.lab.box-03' >> "$T/hosts"
+    echo '02:00:00:00:00:03' > "$T/mac.192.0.2.47"
+    touch "$T/up.192.0.2.47"
+    nh --class gpu --yes "$@" "${pair[@]}" box-03 02:00:00:00:00:03
+}
 steps() { cat "$T/log/steps" 2>/dev/null || true; }
 kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
 
@@ -141,21 +161,38 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"新主機上線"* ]]
     [[ "$output" == *"--from"* ]]
+    [[ "$output" == *"--jobs"* ]]
     [[ "$output" == *"3. onboard"*"folders engine rootless docker syslog hostaudit servermode noise mdns monitor"*"--from STEP"*"folders engine rootless docker syslog hostaudit servermode noise mdns monitor"* ]]
 }
 
-@test "new-host:兩台依序 add-host、一次 NFS、每台一個 onboard session" {
-    run two
+@test "new-host:兩台共用一次 add-host 與 NFS，第一段同時執行，自動重開依序執行" {
+    cat > "$T/onboard-hook" <<'HOOK'
+if [[ "$args" == *" --until monitor "* ]]; then
+    touch "$T/ready.$host"
+    for i in {1..100}; do
+        if [[ -e "$T/ready.box-01" && -e "$T/ready.box-02" ]]; then return 0; fi
+        sleep 0.05
+    done
+    exit 1
+fi
+[[ "$args" == *" --from reboot "* ]] || exit 1
+echo "開始 $host" >> "$T/log/reboot"
+sleep 0.3
+echo "結束 $host" >> "$T/log/reboot"
+HOOK
+    run two --reboot auto
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    [ "$(kinds)" = "add-host nfs onboard onboard onboard onboard " ]
     grep -q "^add-host add box-01 02:00:00:00:00:01 box-02 02:00:00:00:00:02 --config $T/add-host.conf --yes$" "$T/log/steps"
-    sed -n 3p "$T/log/steps" | grep -q -- '--host box-01 --class gpu --name box-01 --no-nfs-allow --one-session'
-    sed -n 4p "$T/log/steps" | grep -q -- '--host box-02 '
-    ! grep -q -- '--until' "$T/log/steps"
+    for n in box-01 box-02; do
+        sed -n '3,4p' "$T/log/steps" | grep -F -- "--host $n --class gpu --name $n --no-nfs-allow --one-session" | grep -q -- '--until monitor'
+        sed -n '5,6p' "$T/log/steps" | grep -F -- "--host $n " | grep -q -- '--from reboot'
+    done
+    [ "$(cat "$T/log/reboot")" = $'開始 box-01\n結束 box-01\n開始 box-02\n結束 box-02' ]
 }
 
-@test "new-host:這支腳本自己不 ssh -t、不 sudo,sudo 只在 onboard 的單一 session" {
+@test "new-host:單台不做登入預檢，sudo 只在 onboard 的單一 session" {
     rm "$T/up.192.0.2.45"
     printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.160"; touch "$T/up.192.0.2.160"
     printf 'lease 192.0.2.160 {\n  binding state active;\n  hardware ethernet 02:00:00:00:00:01;\n}\n' > "$T/leases"
@@ -163,6 +200,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     echo "$output"
     [ "$status" -eq 0 ]
     ! grep -q 'sudo' "$T/log/calls" || false
+    [ ! -d "$MH_LOG_DIR" ]
     ! grep -q 'ssh -t' "$T/log/calls" || false
     [ "$(grep -c '^onboard ' "$T/log/steps")" -eq 1 ]
 }
@@ -219,7 +257,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     run two --login installer --from ldap
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q -- '--login' "$T/log/steps" || false
+    ! grep -- '--from ldap' "$T/log/steps" | grep -q -- '--login' || false
     grep -q -- '--from ldap' "$T/log/steps"
     run two --login installer --from admin
     grep -q -- '--login installer' "$T/log/steps"
@@ -228,20 +266,20 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
 @test "new-host:--from nfs 跳過 add-host" {
     run two --from nfs
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "nfs onboard onboard " ]
+    [ "$(kinds)" = "nfs onboard onboard onboard onboard " ]
 }
 
 @test "new-host:--from syslog 只做 onboard 的那一步之後,不做 NFS" {
     run two --from syslog
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "onboard onboard " ]
+    [ "$(kinds)" = "onboard onboard onboard onboard " ]
     grep -q -- '--from syslog' "$T/log/steps"
 }
 
 @test "new-host:--from admin 從 admin 開始" {
     run two --from admin
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "onboard onboard " ]
+    [ "$(kinds)" = "onboard onboard onboard onboard " ]
     sed -n 1p "$T/log/steps" | grep -q -- '--from admin'
 }
 
@@ -252,12 +290,13 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [ ! -s "$T/log/steps" ]
 }
 
-@test "new-host:某台失敗就停下,後面的主機不做,印出接著做的指令" {
+@test "new-host:第一段失敗沒有步驟記錄時從起點接續，另一台照做" {
     echo "box-01 1" > "$T/onboard-rc"
     run two
     echo "$output"
     [ "$status" -eq 1 ]
-    [ "$(kinds)" = "add-host nfs onboard " ]
+    [ "$(kinds)" = "add-host nfs onboard onboard onboard " ]
+    grep -q -- '--host box-02 .*--from reboot' "$T/log/steps"
     [[ "$output" == *"--from hostname"* ]]
 }
 
@@ -272,7 +311,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
 }
 
 @test "new-host:驗證有 NG 時結束碼 2,不說全部完成" {
-    printf -- '--one-session 2\n' > "$T/onboard-rc"
+    printf 'box-01 2\nbox-02 2\n' > "$T/onboard-rc"
     run two
     echo "$output"
     [ "$status" -eq 2 ]
@@ -548,19 +587,19 @@ L
     run two
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    [ "$(kinds)" = "add-host nfs onboard onboard onboard onboard " ]
     grep -q -- '--ip 192.0.2.45 --ip 192.0.2.46' "$T/log/steps"
     ! grep -q '192.0.2.60' "$T/log/steps" || false
 }
 
 @test "new-host:NAS DNS 沒有答案或有多個 IP 時停下,不加進 NFS 名單" {
     printf '192.0.2.45 box-01.lab.example\n' > "$T/nas-dns"
-    run two
+    run two --current-ip box-02=192.0.2.46
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"box-02"* ]]
     printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n192.0.2.60 box-02.lab.example\n' > "$T/nas-dns"
-    run two
+    run two --current-ip box-02=192.0.2.46
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"box-02"* ]]
@@ -584,15 +623,15 @@ L
     run two --skip nfs,folders
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "add-host onboard onboard " ]
-    [ "$(grep -c -- '^onboard .* --skip folders' "$T/log/steps")" -eq 2 ]
+    [ "$(kinds)" = "add-host onboard onboard onboard onboard " ]
+    [ "$(grep -- '--until monitor' "$T/log/steps" | grep -c -- '^onboard .* --skip folders')" -eq 2 ]
     [[ "$output" == *"跳過"*"nfs,folders"* ]]
 }
 
 @test "new-host:--skip add-host 不做 add-host,其他照做" {
     run two --skip add-host
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "nfs onboard onboard " ]
+    [ "$(kinds)" = "nfs onboard onboard onboard onboard " ]
     ! grep -q -- '--skip' "$T/log/steps" || false
 }
 
@@ -628,11 +667,11 @@ L
 }
 
 @test "new-host:--hostkey-fp 名稱=指紋 只交給那一台的 onboard" {
-    run two --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    run two --hostkey-fp "box-01=$fp"
     echo "$output"
     [ "$status" -eq 0 ]
-    sed -n 3p "$T/log/steps" | grep -q -- '--host box-01 .*--hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
-    ! sed -n 4p "$T/log/steps" | grep -q -- '--hostkey-fp' || false
+    [ "$(grep -F -- "--host box-01 " "$T/log/steps" | grep -Fc -- "--hostkey-fp $fp")" -eq 2 ]
+    ! grep -q -- '--host box-02 .*--hostkey-fp' "$T/log/steps" || false
 }
 
 @test "new-host:只有一台時 --hostkey-fp 可以省略名稱;多台時要寫名稱" {
@@ -663,9 +702,12 @@ L
     run two --login installer --login-pw-file "$T/lpw" --admin-pw-file "$T/apw"
     echo "$output"
     [ "$status" -ne 0 ]
-    sed -n 3p "$T/log/steps" | grep -q -- "--login-pw-file $T/lpw"
-    sed -n 3p "$T/log/steps" | grep -q -- "--admin-pw-file $T/apw"
-    [[ "$output" == *"--login-pw-file $T/lpw"*"--from hostname"* ]]
+    for n in box-01 box-02; do
+        first="$(grep -F -- "--host $n " "$T/log/steps" | grep -- '--until monitor')"
+        [[ "$first" == *"--login-pw-file $T/lpw"* && "$first" == *"--admin-pw-file $T/apw"* ]]
+    done
+    retry="$(grep 'new-host.sh .*--from hostname' <<< "$output")"
+    [[ "$retry" == *"--login-pw-file $T/lpw"* && "$retry" == *"--admin-pw-file $T/apw"* ]]
 }
 
 @test "new-host:--login-pw-file 權限不是 600 時停止,什麼都不做" {
@@ -679,7 +721,7 @@ L
     run two --login installer
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(grep -c -- '^onboard .*--remove-account installer' "$T/log/steps")" -eq 2 ]
+    [ "$(grep -- '--from reboot' "$T/log/steps" | grep -c -- '^onboard .*--remove-account installer')" -eq 2 ]
 }
 
 @test "new-host:--skip cleanup 時不刪安裝帳號" {
@@ -701,7 +743,7 @@ L
     chmod 600 "$T/password"
     run two --nas-pw-file "$T/password"
     [ "$status" -eq 0 ]
-    [ "$(cat "$T/log/before-zabbix")" = 2 ]
+    [ "$(cat "$T/log/before-zabbix")" = 4 ]
     [ "$(wc -l < "$T/log/zabbix")" -eq 1 ]
     args="$(cat "$T/log/zabbix") "
     [[ "$args" == "add "* ]]
@@ -799,6 +841,7 @@ L
     run two --from zabbix
     [ "$status" -eq 0 ]
     [ ! -s "$T/log/steps" ]
+    [[ "$(calls)" != *ssh-keyscan* ]]
     grep -q '^add .*--host box-01 .*--host box-02' "$T/log/zabbix"
     [[ "$(cat "$T/log/zabbix")" != *--gpu* ]]
 }
@@ -834,7 +877,7 @@ L
 @test "new-host:Zabbix 失敗的接續指令不帶 --hostkey-fp" {
     echo 'box-01 3' > "$T/onboard-rc"
     export ZABBIX_RC=5
-    run two --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    run two --hostkey-fp "box-01=$fp"
     echo "$output"
     [ "$status" -eq 3 ]
     retry="$(grep 'new-host.sh .*--from zabbix' <<< "$output")"
@@ -843,15 +886,15 @@ L
 
 @test "new-host:第二台失敗時,接續指令只剩沒做完的主機和它的參數,並保留 --yes" {
     echo "box-02 1" > "$T/onboard-rc"
-    run two --login installer --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA --hostkey-fp box-02=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    run two --login installer --hostkey-fp "box-01=$fp" --hostkey-fp "box-02=$fp"
     echo "$output"
     [ "$status" -eq 1 ]
     retry="$(grep 'new-host.sh .*--from hostname' <<< "$output")"
     [[ "$retry" == *"box-02 02:00:00:00:00:02 --from hostname --yes" ]]
     [[ "$retry" == *"--hostkey-fp box-02="* ]]
     [[ "$retry" != *box-01* ]]
-    done="$(grep 'new-host.sh .*--from zabbix' <<< "$output")"
-    [[ "$done" == *box-01* && "$done" != *box-02* && "$done" != *--hostkey-fp* ]]
+    ! grep -q 'new-host.sh .*--from zabbix' <<< "$output" || false
+    [[ "$(cat "$T/log/zabbix")" == *"--host box-01"* && "$(cat "$T/log/zabbix")" != *box-02* ]]
 }
 
 @test "new-host:第一台等 docker、第二台失敗時,兩台的接續指令都印" {
@@ -901,7 +944,7 @@ L
 
 @test "new-host:安裝帳號要併入 LDAP 又中途失敗時,說明併入後要從 onboard 說的那一步接著做" {
     echo "box-02 1" > "$T/onboard-rc"
-    run two --login alice --merge-to-ldap alice
+    run nh --class gpu --yes --login alice --merge-to-ldap alice box-02 02:00:00:00:00:02
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"alice"*"併入 LDAP"*"--from hostname"*"onboard 說的那一步"* ]]
@@ -924,14 +967,13 @@ L
     [[ "$v" == *box-01* && "$v" != *box-02* ]]
 }
 
-@test "new-host:併入帳號的那一台失敗時,還沒開始的主機另外印接續指令" {
-    echo "box-01 1" > "$T/onboard-rc"
+@test "new-host:併入帳號時兩台停在同一步，合併接續指令" {
+    echo '--one-session 1' > "$T/onboard-rc"
+    echo 'echo "【8/12】homes:開始"' > "$T/onboard-hook"
     run two --login alice --merge-to-ldap alice
-    echo "$output"
     [ "$status" -eq 1 ]
-    [ "$(grep -c 'new-host.sh .*--from hostname' <<< "$output")" -eq 2 ]
-    grep 'new-host.sh .*box-01 .*--from hostname' <<< "$output" | grep -vq box-02
-    grep 'new-host.sh .*box-02 .*--from hostname' <<< "$output" | grep -vq box-01
+    [ "$(grep -c 'new-host.sh .*--from homes' <<< "$output")" -eq 1 ]
+    grep -q 'new-host.sh .*box-01 .*box-02 .*--from homes' <<< "$output"
 }
 
 no_tty() { setsid -w "${base[@]}" "${one[@]}" --yes "$@" < /dev/null; }
@@ -1124,7 +1166,7 @@ INPUT
     echo 'box-01 4' > "$T/onboard-rc"
     run two --reboot auto --reboot-wait 77
     [ "$status" -eq 4 ]
-    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    [ "$(kinds)" = "add-host nfs onboard onboard onboard onboard " ]
     [[ "$output" == *box-01*等重開機* ]]
     [[ "$(cat "$T/log/zabbix")" == *"--host box-02"* && "$(cat "$T/log/zabbix")" != *box-01* ]]
     retry="$(grep 'new-host.sh .*--from reboot' <<< "$output")"
@@ -1346,4 +1388,237 @@ INPUT
     [[ "$output" == *"類別用 gpu"*"開始嗎"* ]]
     [[ "$(steps)" == *"--class gpu"*"--hostkey-fp SHA256:"*"--login-pw-file"* ]]
     [ ! -s "$T/kh" ]
+}
+
+@test "new-host:第二段首台失敗，下一台未執行，兩台都從 reboot 接續" {
+    cat > "$T/onboard-hook" <<'HOOK'
+if [[ "$args" == *" --until monitor "* ]]; then
+    echo '【12/12】monitor:完成'
+elif [ "$host" = box-01 ]; then
+    exit 1
+fi
+HOOK
+    run two --reboot auto
+    [ "$status" -eq 1 ]
+    [ "$(grep -c -- '--until monitor' "$T/log/steps")" -eq 2 ]
+    [ "$(grep -c -- '--from reboot' "$T/log/steps")" -eq 1 ]
+    grep -q -- '--host box-01 .*--from reboot' "$T/log/steps"
+    grep -q 'box-01 .*失敗（reboot）' <<< "$output"
+    grep -q 'box-02 .*未執行' <<< "$output"
+    retry="$(grep 'new-host.sh .*--from reboot' <<< "$output")"
+    [[ "$retry" == *box-01* && "$retry" == *box-02* ]]
+    [ ! -s "$T/log/zabbix" ]
+}
+
+@test "new-host:三台中一台失敗，另外兩台進 Zabbix，照記錄的最後一步重跑成功" {
+    cat > "$T/onboard-hook" <<'HOOK'
+if [[ "$host" == box-02 && "$args" != *" --from syslog "* ]]; then
+    echo '【3/8】homes:完成'
+    echo '【4/8】syslog:開始'
+    echo '執行失敗' >&2
+    exit 1
+fi
+HOOK
+    run three --jobs 2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -q 'box-02 .*失敗（syslog）' <<< "$output"
+    [[ "$output" == *"$MH_LOG_DIR/box-02.log"* ]]
+    grep -q '【4/8】syslog:' "$MH_LOG_DIR/box-02.log"
+    [ "$(grep -c -- '--from reboot' "$T/log/steps")" -eq 2 ]
+    ! grep -q -- '--host box-02 .*--from reboot' "$T/log/steps" || false
+    [ "$(wc -l < "$T/log/zabbix")" -eq 1 ]
+    args="$(cat "$T/log/zabbix")"
+    [[ "$args" == *"--host box-01"* && "$args" == *"--host box-03"* && "$args" != *box-02* ]]
+    retry="$(grep 'bash onboard/new-host.sh ' <<< "$output")"
+    [[ "$retry" == *"--jobs 2"*"box-02 02:00:00:00:00:02 --from syslog"* && "$retry" != *box-01* && "$retry" != *box-03* ]]
+    : > "$T/log/steps"
+    cd /repo
+    run setsid -w bash -c "$retry"
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "onboard " ]
+    grep -q -- '--host box-02 .*--from syslog' "$T/log/steps"
+    tail -1 "$T/log/zabbix" | grep -q -- '--host box-02'
+}
+
+@test "new-host:略過 reboot 時只做一段，不限制到 monitor" {
+    echo 'box-02 2' > "$T/onboard-rc"
+    run two --skip reboot
+    [ "$status" -eq 2 ]
+    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    [[ "$(steps)" != *--until* && "$(steps)" != *"--from reboot"* ]]
+}
+
+@test "new-host:三台指定 --jobs 2，最多同時執行兩台" {
+    cat > "$T/onboard-hook" <<'HOOK'
+echo "+ $host" >> "$T/log/jobs"
+for i in {1..100}; do
+    [ "$(grep -c '^+' "$T/log/jobs")" -lt 2 ] || break
+    sleep 0.05
+done
+sleep 0.3
+echo "- $host" >> "$T/log/jobs"
+HOOK
+    run three --jobs 2 --skip reboot
+    [ "$status" -eq 0 ]
+    awk '$1=="+" {n++; count++; if(n>peak) peak=n} $1=="-" {n--}
+         END {exit !(count==3 && peak==2 && n==0)}' "$T/log/jobs"
+}
+
+@test "new-host:--jobs 超出範圍或不是整數時不開始" {
+    for n in 0 51 abc; do
+        run two --jobs "$n"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *--jobs* ]]
+    done
+    [ -z "$(calls)$(steps)" ]
+    [ ! -e "$T/log/zabbix" ]
+}
+
+login_stub() {
+    mv "$T/bin/ssh" "$T/bin/original"
+    stub ssh '
+case "$*" in
+    "-G "*) exec "$T/bin/original" "$@" ;;
+    *192.0.2.*)
+        echo "$(echo "$*" | tr "\n" " ")" >> "$T/log/login"
+        if env | grep -q s3cret; then touch "$T/log/leak"; fi
+        source "$T/check"
+        exit 0 ;;
+esac
+exec "$T/bin/original" "$@"'
+}
+
+@test "new-host:登入或 sudo 密碼錯只試首台，修改前停下並列出整批重跑指令" {
+    login_stub
+    echo login-s3cret > "$T/lpw"
+    chmod 600 "$T/lpw"
+    cat > "$T/check" <<'HOOK'
+[ "$("$SSH_ASKPASS" "Password:")" = login-s3cret ] || exit 99
+read -r pw
+[ "$pw" = login-s3cret ] || exit 99
+if [ -f "$T/sudo" ]; then
+    echo 'sudo: 1 incorrect password attempt' >&2
+    exit 1
+fi
+echo 'Permission denied (publickey,password).' >&2
+exit 255
+HOOK
+    for start in add-host admin; do
+        : > "$T/log/login"
+        opts=()
+        if [ "$start" = admin ]; then touch "$T/sudo"; opts=(--from admin); fi
+        run two --login installer --login-pw-file "$T/lpw" "${opts[@]}"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *密碼錯誤* ]]
+        [ "$(wc -l < "$T/log/login")" -eq 1 ]
+        args="$(cat "$T/log/login")"
+        [[ "$args" == *NumberOfPasswordPrompts=1* && "$args" == *installer* && "$args" == *192.0.2.45* ]]
+        [[ "$args" == *"sudo -S -p '' -v"* && "$args" != *"sudo -n"* ]]
+        grep -q "new-host.sh .*box-01 .*box-02 .*--from $start" <<< "$output"
+        [ -z "$(steps)" ]
+        [ ! -e "$T/log/zabbix" ]
+        [ ! -e "$T/log/leak" ]
+        [[ "$output$(calls)" != *s3cret* ]]
+        ! grep -rqs s3cret "$MH_LOG_DIR" || false
+    done
+}
+
+@test "new-host:首台連不上，只有通過預檢的主機進入共用步驟和 onboard" {
+    login_stub
+    cat > "$T/check" <<'HOOK'
+if [[ "$*" == *192.0.2.45* ]]; then
+    echo 'Connection timed out' >&2
+    exit 255
+fi
+HOOK
+    run two
+    [ "$status" -eq 1 ]
+    grep -q 'box-01 .*連不上' <<< "$output"
+    [ "$(wc -l < "$T/log/login")" -eq 2 ]
+    [ "$(grep -c opsadmin "$T/log/login")" -eq 2 ]
+    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    grep -q '^add-host add box-02 02:00:00:00:00:02 --config' "$T/log/steps"
+    grep -q '^nfs .*--ip 192.0.2.46' "$T/log/steps"
+    [[ "$(steps)" != *box-01* && "$(steps)" != *192.0.2.45* ]]
+    [[ "$(cat "$T/log/zabbix")" == *"--host box-02"* && "$(cat "$T/log/zabbix")" != *box-01* ]]
+    retry="$(grep 'new-host.sh .*--from add-host' <<< "$output")"
+    [[ "$retry" == *box-01* && "$retry" != *box-02* ]]
+}
+
+@test "new-host:有第二段時 NAS 上的管理密碼不能取代本機密碼檔" {
+    printf 'NAS_SSH=vault\nADMIN_PW_NAS=/private/admin\n' >> "$T/onboard.conf"
+    run setsid -w "${base[@]}" --class gpu --yes --login installer --login-pw-file "$T/default.pw" --skip ldap,nfs,zabbix --reboot manual "${pair[@]}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--admin-pw-file* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:第一段收到 TERM 後清掉程序和密碼暫存，列出接續指令，不做 Zabbix" {
+    cat > "$T/onboard-hook" <<'HOOK'
+echo "$$" > "$T/pid.$host"
+if [ "$host" = box-01 ]; then
+    for i in {1..100}; do
+        [ ! -s "$T/pid.box-02" ] || break
+        sleep 0.03
+    done
+    kill -TERM "$(cat "$T/parent")"
+fi
+exec sleep 6
+HOOK
+    run python3 /repo/onboard/test/new-host-tty.py bash -c 'echo "$$" > "$T/parent"; exec "$@"' _ "${base[@]}" --class gpu --from syslog --reboot auto --nas-user nasowner --nas-pw-file "$T/default.pw" "${pair[@]}" <<'INPUT'
+密碼=admin-s3cret
+開始嗎=y
+INPUT
+    echo "$output"
+    [ "$status" -eq 143 ]
+    [ -s "$T/log/admin.path" ]
+    [ ! -e "$(cat "$T/log/admin.path")" ]
+    [ ! -s "$T/log/zabbix" ]
+    for n in box-01 box-02; do
+        [ -s "$T/pid.$n" ]
+        ! kill -0 "$(cat "$T/pid.$n")" 2>/dev/null || false
+        grep -q "$n .*已中斷" <<< "$output"
+        grep -q "new-host.sh .*$n .*--from syslog" <<< "$output"
+    done
+    [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ]
+    [[ "$output" != *"$XDG_RUNTIME_DIR"* && "$output" != *s3cret* ]]
+}
+
+@test "new-host:同時啟動兩份單台工作時 add-host 排隊" {
+    cat >> "$R/network/add-host.sh" <<'HOOK'
+if flock -n "/tmp/nas_setup-shared-$UID.lock" true; then exit 1; fi
+mkdir "$T/adding" || exit 1
+sleep 0.5
+rmdir "$T/adding"
+HOOK
+    nh "${one[@]}" --yes > "$T/first" 2>&1 &
+    first=$!
+    nh --class gpu --yes box-02 02:00:00:00:00:02 > "$T/second" 2>&1 &
+    second=$!
+    rc=0
+    wait "$first" || rc=$?
+    wait "$second" || rc=$?
+    [ "$rc" -eq 0 ]
+    [ "$(grep -c '^add-host ' "$T/log/steps")" -eq 2 ]
+}
+
+@test "new-host:從 verify 開始只跑一段，預檢使用個人金鑰和對應的 sudo 密碼" {
+    personal
+    login_stub
+    echo personal-s3cret > "$T/spw"
+    chmod 600 "$T/spw"
+    cat > "$T/check" <<'HOOK'
+[[ "$*" == *ldapuser* && "$*" == *"$T/key"* ]] || exit 99
+read -r pw
+[ "$pw" = personal-s3cret ] || exit 99
+HOOK
+    run two --from verify --session-pw-file "$T/spw"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/log/login")" -eq 2 ]
+    [ "$(kinds)" = "onboard onboard " ]
+    [ "$(grep -c -- '--from verify' "$T/log/steps")" -eq 2 ]
+    [ ! -e "$T/log/leak" ]
+    [[ "$output$(calls)$(steps)" != *s3cret* ]]
+    ! grep -rqs s3cret "$MH_LOG_DIR" || false
 }
