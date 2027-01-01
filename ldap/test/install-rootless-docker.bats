@@ -1380,3 +1380,17 @@ SH
     [ ! -e /etc/rootless-docker/auto-linger ]
     calls | grep -q 'loginctl disable-linger rlu5'
 }
+
+@test "rootless:重新安裝中途失敗時保留已移除的標記(#715)" {
+    export FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session acl"
+    s here
+    s remove
+    stub systemctl '[ "$*" != daemon-reload ]'
+    run s here
+    [ "$status" -ne 0 ]
+    [ -e /run/rootless-docker/removed ]
+    stub systemctl '[ "$1" != enable ]'
+    run s here
+    [ "$status" -ne 0 ]
+    [ -e /run/rootless-docker/removed ]
+}
