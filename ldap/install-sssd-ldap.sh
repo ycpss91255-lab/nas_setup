@@ -1242,6 +1242,7 @@ deploy_tool() {
     local i rc ok=() bad=() results=()
     echo
     if [ ${#T_HOST[@]} -gt 1 ]; then
+        # shellcheck source-path=SCRIPTDIR source=batch.sh
         source "$(dirname "$SELF")/batch.sh"
         batch_check || exit $?
     fi

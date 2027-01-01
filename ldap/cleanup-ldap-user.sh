@@ -505,6 +505,7 @@ remote_main() {
     local i rc ok=() bad=() fine=() results=()
     echo
     if [ ${#T_HOST[@]} -gt 1 ]; then
+        # shellcheck source-path=SCRIPTDIR source=batch.sh
         source "$(dirname "$SELF")/batch.sh"
         batch_check || exit $?
     fi

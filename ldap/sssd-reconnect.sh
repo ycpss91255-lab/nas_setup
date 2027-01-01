@@ -258,7 +258,7 @@ reconnect_one() {
 }
 
 run_batch() {
-    local h rc mode=(--disruptive)
+    local h r rc mode=(--disruptive)
     [ "$DRY" -eq 0 ] || mode=()
     : "${MH_NAME:=sssd-reconnect}"
     source "$(dirname -- "${BASH_SOURCE[0]}")/../multi-host/multi-host.sh"
@@ -268,7 +268,7 @@ run_batch() {
             STATE[$h]="${MH_STATE[$h]}"
             [ "$rc" -le 1 ] || SIGNAL="$rc"
             if [ -n "$SIGNAL" ] || [ "${STATE[$h]}" = auth ]; then
-                for h in "${READY[@]}"; do STATE[$h]=skipped; done
+                for r in "${READY[@]}"; do STATE[$r]=skipped; done
                 return 0
             fi
             if [ "${STATE[$h]}" != ok ]; then rm -f "$WORK/asked"; continue; fi

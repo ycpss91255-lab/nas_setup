@@ -62,7 +62,7 @@ batch_check_one() {
 batch_check() {
     local i j g h key rc
     local -a pending=("${!T_HOST[@]}") group=() names waiting data
-    local -A failed=() proven=() tried
+    local -A denied=() proven=() tried
     batch_begin
     for i in "${pending[@]}"; do
         group[i]=$i
@@ -74,9 +74,9 @@ batch_check() {
         names=(); waiting=(); tried=()
         for i in "${pending[@]}"; do
             g="${group[i]}"; key="$g:${T_SHOW[i]%@*}"
-            if [ -n "${failed[$g]:-}" ]; then
+            if [ -n "${denied[$g]:-}" ]; then
                 BATCH_CODE[i]=1
-                BATCH_REASON[i]="和 ${failed[$g]} 用同一組密碼,那台沒有通過,這台沒有試"
+                BATCH_REASON[i]="和 ${denied[$g]} 用同一組密碼,那台沒有通過,這台沒有試"
             elif [ -n "${proven[$key]:-}" ]; then
                 names+=("${T_HOST[i]}")
             elif [ -z "${tried[$g]:-}" ]; then
@@ -98,7 +98,7 @@ batch_check() {
             case "${MH_STATE[$h]}" in
                 skipped) waiting+=("$i") ;;
                 auth)
-                    failed[$g]="${T_SHOW[i]}"
+                    denied[$g]="${T_SHOW[i]}"
                     mapfile -d '' -t data < "$(mh_out "$h")"
                     BATCH_REASON[i]="${data[1]:-SSH 密碼登入失敗}"
                     [[ "${BATCH_REASON[i]}" == *密碼錯誤* ]] || BATCH_REASON[i]+="(密碼錯誤)" ;;
@@ -139,6 +139,7 @@ batch_run() {
     for i in "$@"; do names+=("${T_HOST[i]}"); done
     echo; log "先做一台,成功後其他台同時做,每台的輸出在 $MH_LOG_DIR"
     mh_run --disruptive --jobs "$JOBS" --progress '^==> ' -- batch_run_one "${names[@]}" || rc=$?
+    # shellcheck disable=SC2034
     [ "$rc" -le 1 ] || BATCH_SIGNAL="$rc"
     for i in "$@"; do
         h="${T_HOST[i]}"
