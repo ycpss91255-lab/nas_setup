@@ -25,6 +25,9 @@
 #
 # 參數
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。預設執行時詢問
+#   --hosts-file 檔案      主機清單,一行一台:名稱 [SSH_USER@IP],# 後面是註解,可重複
+#   --jobs N               多台時同時處理的上限,預設 5。修改時先做一台,成功才同時做其他台,
+#                          最多同時做一半;一台修改失敗就不再開始還沒做的
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
 # 有機器被跳過或失敗時,結束碼是 1;本來就沒裝、不用移除的不算。
@@ -48,8 +51,11 @@ KEY_STAMPS="/var/lib/ldap-offline-key"
 
 ASSUME_YES=0
 ARG_HOSTS=()
+ORIG_ARGS=()
+JOBS=5
+BATCH_VARS=(T_ROOT)
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_RDIR=()
 SO=()
 REASON=""
 
@@ -314,6 +320,7 @@ run_on() {
     local i="$1" rdir rc=0
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/sssd-ldap-rm.XXXXXX')" || return 1
     [[ "$rdir" =~ ^/tmp/sssd-ldap-rm\.[A-Za-z0-9]{6}$ ]] || { warn "遠端 mktemp 路徑不正確"; return 1; }
+    T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     local cmd; cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
@@ -322,6 +329,7 @@ run_on() {
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
     r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
+    unset "T_RDIR[$i]"
     return "$rc"
 }
 
@@ -338,9 +346,15 @@ remote_main() {
 
     local i rc ok=() bad=() fine=() results=() names=()
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        # shellcheck source-path=SCRIPTDIR source=batch.sh
+        source "$(dirname "$SELF")/batch.sh"
+        batch_check || exit $?
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        rc=0; precheck "$i" || rc=$?
+        rc=0
+        if [ ${#T_HOST[@]} -gt 1 ]; then batch_result "$i" || rc=$?
+        else log "檢查 ${T_SHOW[$i]}"; precheck "$i" || rc=$?; fi
         case "$rc" in
             0) ok+=("$i") ;;
             2) fine+=("${T_SHOW[$i]}:$REASON") ;;
@@ -352,6 +366,7 @@ remote_main() {
     for i in "${fine[@]}"; do echo "  不用移除  $i"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#T_HOST[@]} -eq 1 ] || batch_report
         [ ${#bad[@]} -gt 0 ] || { log "都不需要移除"; return 0; }
         die "沒有可以移除的機器,沒有修改任何東西"
     fi
@@ -371,13 +386,16 @@ EOF
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
 
-    for i in "${ok[@]}"; do
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_run run_on "${ok[@]}"
+    else
+        i="${ok[0]}"
         echo; log "========== ${T_SHOW[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
-    done
+    fi
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_report; [ -z "$BATCH_SIGNAL" ] || exit "$BATCH_SIGNAL"; fi
     [ ${#bad[@]} -eq 0 ] || return 1
     for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
@@ -387,9 +405,12 @@ main() {
         here)           remove_here; return ;;
         -h|--help|help) usage 0 ;;
     esac
+    ORIG_ARGS=("$@")
     while [ $# -gt 0 ]; do
         case "$1" in
             --host) IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file) source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; shift 2 ;;
+            --jobs) [[ "${2:?}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要是 1 到 50:$2"; JOBS="$2"; shift 2 ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac

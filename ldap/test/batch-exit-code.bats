@@ -2,7 +2,7 @@
 
 setup() {
     T="$(mktemp -d)"; mkdir "$T/bin"; export T
-    export PATH="$T/bin:$PATH"
+    export PATH="$T/bin:$PATH" MH_LOG_DIR="$T/log"
     printf '#!/bin/sh\necho "OpenSSH_9.6p1" >&2\n' > "$T/bin/ssh"
     cp "$T/bin/ssh" "$T/bin/scp"; cp "$T/bin/ssh" "$T/bin/ldapsearch"; chmod +x "$T/bin/"*
     printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
@@ -28,6 +28,7 @@ SH
 }
 teardown() { rm -rf "$T"; }
 
+ran() { grep -qx "RUN $1" "$T/log/$1.log"; }
 in_tty() { script -qec "$1" /dev/null </dev/null; }
 deploy() {
     case "$1" in
@@ -39,29 +40,31 @@ deploy() {
 
 @test "全部成功時回傳 0" {
     for s in install remove cleanup; do
+        rm -rf "$T/log"
         run deploy "$s" "ok1 ok2"
         echo "$s: $output"
         [ "$status" -eq 0 ]
-        [[ "$output" == *"RUN ok1"*"RUN ok2"* ]]
+        ran ok1; ran ok2
     done
 }
 
-@test "install-sssd-ldap:有一台失敗就回傳非零,其他台照做" {
-    run deploy install "fail1 ok1"
+@test "install-sssd-ldap:有一台失敗就回傳非零,還沒做的列為未執行" {
+    run deploy install "ok1 fail1 ok2"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"RUN ok1"* ]]
+    ran ok1
+    [[ "$output" == *"完成    ok1"*"失敗    fail1"*"未執行  ok2"* ]]
 }
 
 @test "install-sssd-ldap:有一台跳過就回傳非零" {
     run deploy install "ok1 skip1"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"RUN ok1"* ]]
+    ran ok1
 }
 
 @test "remove-sssd-ldap:有一台失敗就回傳非零" {
-    run deploy remove "fail1 ok1"
+    run deploy remove "ok1 fail1"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"RUN ok1"* ]]
+    ran ok1
 }
 
 @test "remove-sssd-ldap:有一台跳過就回傳非零" {
@@ -72,7 +75,7 @@ deploy() {
 @test "remove-sssd-ldap:不用移除的機器不算失敗" {
     run deploy remove "ok1 none1"
     [ "$status" -eq 0 ]
-    [[ "$output" != *"RUN none1"* ]]
+    ! ran none1 || false
     run deploy remove "none1 none2"
     [ "$status" -eq 0 ]
     [[ "$output" == *不用移除*none1*不用移除*none2* ]]
@@ -80,9 +83,9 @@ deploy() {
 }
 
 @test "cleanup-ldap-user:有一台失敗就回傳非零" {
-    run deploy cleanup "fail1 ok1"
+    run deploy cleanup "ok1 fail1"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"RUN ok1"* ]]
+    ran ok1
 }
 
 @test "cleanup-ldap-user:有一台跳過就回傳非零" {
@@ -93,7 +96,7 @@ deploy() {
 @test "cleanup-ldap-user:沒有東西要清的機器不算失敗" {
     run deploy cleanup "ok1 none1"
     [ "$status" -eq 0 ]
-    [[ "$output" != *"RUN none1"* ]]
+    ! ran none1 || false
     run deploy cleanup "none1"
     [ "$status" -eq 0 ]
 }

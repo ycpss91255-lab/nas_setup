@@ -58,6 +58,9 @@
 #
 # 參數
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。預設執行時詢問
+#   --hosts-file 檔案      主機清單,一行一台:名稱 [SSH_USER@IP],# 後面是註解,可重複
+#   --jobs N               多台時同時處理的上限,預設 5。修改時先做一台,成功才同時做其他台,
+#                          最多同時做一半;一台修改失敗就不再開始還沒做的
 #   --uid N                第一個新編號,預設 5000;要改多個帳號時依序找下一個沒用過的
 #   --merge-to-ldap LIST   要併入 LDAP 的同名本機帳號,逗號分隔(見上面「併入 LDAP」)
 #   --yes                  跳過一般確認(here 遇到 bind mount 需要確認時停止)
@@ -96,9 +99,12 @@ ASSUME_YES=0
 ALLOW_BIND_MOUNTS=0
 FAILED=0
 ARG_HOSTS=()
+ORIG_ARGS=()
+JOBS=5
+BATCH_VARS=(T_ROOT T_PLAN T_BINDS)
 MERGE=()
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_PLAN=(); T_BINDS=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_PLAN=(); T_BINDS=(); T_RDIR=()
 SO=()
 REASON=""
 
@@ -681,7 +687,8 @@ precheck() {
         [ "${x%%(*}" = "$me" ] && { REASON="登入用的 ${me} 自己就要改號;請改用另一個有 sudo 的帳號"; return 1; }
     done
     if [ -n "$c$mg$pend" ]; then
-        T_BINDS[i]="$(remote_script "$i" bind-mounts)" || { REASON="查不到受影響的 bind mount 來源"; return 1; }
+        remote_script "$i" bind-mounts > "$WORK/binds.$i" || { REASON="查不到受影響的 bind mount 來源"; return 1; }
+        T_BINDS[i]="$(< "$WORK/binds.$i")"
     fi
     T_PLAN[i]="${pend:+繼續上次沒做完的:${pend} }併入 LDAP:${mg:-無}  改號:${c:-無}  移出群組 ${NAS_GID}:${m:-無}  主要群組改掉:${p:-無}  新帳號設定:$([ -n "$n" ] && echo 要改 || echo 已設好)"
     T_PLAN[i]+="${T_BINDS[i]:+  受影響的 bind mount 來源:${T_BINDS[i]}}"
@@ -690,6 +697,7 @@ precheck() {
 remote_script() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/fix-uid.XXXXXX')" || return 1
+    T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") $2 --uid ${NEW_UID_START}"
     [ ${#MERGE[@]} -eq 0 ] || cmd+=" --merge-to-ldap $(IFS=','; printf '%q' "${MERGE[*]}")"
@@ -699,6 +707,7 @@ remote_script() {
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
     r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
+    unset "T_RDIR[$i]"
     return "$rc"
 }
 
@@ -722,9 +731,15 @@ remote_main() {
 
     local i rc ok=() bad=() fine=() results=() names=() failed=0
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        # shellcheck source-path=SCRIPTDIR source=batch.sh
+        source "$(dirname "$SELF")/batch.sh"
+        batch_check || exit $?
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        rc=0; precheck "$i" || rc=$?
+        rc=0
+        if [ ${#T_HOST[@]} -gt 1 ]; then batch_result "$i" || rc=$?
+        else log "檢查 ${T_SHOW[$i]}"; precheck "$i" || rc=$?; fi
         case "$rc" in
             0) ok+=("$i") ;;
             2) fine+=("${T_SHOW[$i]}") ;;
@@ -736,6 +751,7 @@ remote_main() {
     for i in "${fine[@]}"; do echo "  不用改  $i(沒有撞號的本機帳號)"; done
     for i in "${bad[@]}";  do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#T_HOST[@]} -eq 1 ] || batch_report
         [ ${#bad[@]} -eq 0 ] && { log "都不需要改號"; exit 0; }
         die "沒有可以修改的機器,沒有修改任何東西"
     fi
@@ -764,14 +780,19 @@ EOF
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
 
-    for i in "${ok[@]}"; do
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        batch_run run_on "${ok[@]}"
+        [ ${#BATCH_DONE[@]} -eq ${#T_HOST[@]} ] || failed=1
+    else
+        i="${ok[0]}"
         echo; log "========== ${T_SHOW[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
-    done
+    fi
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "改號的帳號請重新登入確認。"
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_report; [ -z "$BATCH_SIGNAL" ] || exit "$BATCH_SIGNAL"; fi
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
@@ -782,9 +803,12 @@ main() {
         check)          check_tool; return ;;
         here|bind-mounts) shift ;;
     esac
+    ORIG_ARGS=("$@")
     while [ $# -gt 0 ]; do
         case "$1" in
             --host)  IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file) source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; shift 2 ;;
+            --jobs) [[ "${2:?}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要是 1 到 50:$2"; JOBS="$2"; shift 2 ;;
             --uid)   NEW_UID_START="${2:?}"; shift 2 ;;
             --merge-to-ldap) IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
             --allow-bind-mounts) ALLOW_BIND_MOUNTS=1; shift ;;
