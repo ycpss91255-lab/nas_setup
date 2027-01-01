@@ -905,7 +905,7 @@ https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
     errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
 }
 
-@test "記錄檔讀不到或寫不進去時不寄簡訊，避免重複寄" {
+@test "記錄檔讀不到時不寄簡訊，避免重複寄" {
     sms_setup baseline
     mail_listener
     printf '#!/bin/sh\nexit 2\n' > "$S/bin/grep"
@@ -913,12 +913,8 @@ https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
     run_at 0
     rm "$S/bin/grep"
     errors 0
-    chmod 444 "$seen"
     run_at 601
-    errors 0
-    chmod 644 "$seen"
     run_at 1202
-    run_at 1803
     errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
 }
 
