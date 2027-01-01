@@ -131,6 +131,8 @@ jobs:
         run: bash tools/test/run.sh
       - if: ${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
         run: bash welcome-mail/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.syslog-watch != 'false' }}
+        run: bash syslog-watch/test/run.sh
 
   radius-macos:
     needs: changes

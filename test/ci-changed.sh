@@ -34,3 +34,4 @@ flag radius-windows radius/client/test/windows.Tests.ps1 radius/client
 flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
 flag monitor monitor/test/zabbix-alert.sh monitor tools
 flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py
+flag syslog-watch syslog-watch/test/run.sh syslog-watch

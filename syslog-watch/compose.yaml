@@ -1,0 +1,19 @@
+services:
+  syslog-watch:
+    build: .
+    container_name: syslog-watch
+    network_mode: host
+    restart: unless-stopped
+    user: "0:0"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/nodes/secrets]
+    environment:
+      TZ: CST-8
+      SILENCE_MINUTES: ${SILENCE_MINUTES:-120}
+      SYSLOG_HOST: ${SYSLOG_HOST}
+      NODES_NAME: ${NODES_NAME}
+    volumes:
+      - ./state:/state
+      - ${SYSLOG_DIR}:/logs:ro
+      - ${NODES_DIR}:/nodes:ro

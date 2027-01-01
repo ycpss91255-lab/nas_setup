@@ -133,6 +133,7 @@ services|jump/test/run.sh|${{ !cancelled() && steps.diff.outputs.jump != 'false'
 services|gateway/test/run.sh|${{ !cancelled() && steps.diff.outputs.gateway != 'false' }}
 services|tools/test/run.sh|${{ !cancelled() && steps.diff.outputs.tools != 'false' }}
 services|welcome-mail/test/run.sh|${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
+services|syslog-watch/test/run.sh|${{ !cancelled() && steps.diff.outputs.syslog-watch != 'false' }}
 EOF
     diff expected actual
     job radius-macos | grep -qx "    if: needs.changes.outputs.radius-macos != 'false'"
@@ -158,5 +159,12 @@ rollup() {
         rollup "{\"monitor\":{\"result\":\"success\"},$bad}"
         [ "$status" -ne 0 ]
         [[ "$output" == *"::error::"* ]]
+    done
+}
+
+@test "syslog-watch、login-watch 由 services 執行，不進 harness" {
+    for name in syslog-watch login-watch; do
+        [ -d "/repo/$name" ] || continue
+        grep -F -- "-path ./$name " /repo/test/run.sh
     done
 }
