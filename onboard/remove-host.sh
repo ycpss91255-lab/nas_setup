@@ -70,7 +70,12 @@ check_name() {
 }
 
 check_protected_account() {
-    local account=$1 role=$2 name linger=/etc/rootless-docker/auto-linger
+    local account=$1 role=$2 name groups linger=/etc/rootless-docker/auto-linger
+    getent passwd "$account" >/dev/null || return 0
+    if ! getent -s files passwd "$account" >/dev/null; then
+        echo "${role}必須是本機帳號，移除 SSSD 後將無法登入" >&2
+        exit 3
+    fi
     if [[ -f $linger ]]; then
         while read -r name || [[ -n $name ]]; do
             [[ $name == "$account" ]] || continue
@@ -78,7 +83,11 @@ check_protected_account() {
             exit 3
         done < "$linger"
     fi
-    if [[ " $(id -Gn "$account" 2>/dev/null) " == *" nas-gpu-exporter "* ]]; then
+    if ! groups="$(id -Gn "$account")"; then
+        echo "無法查詢${role}的群組，停止移除" >&2
+        exit 3
+    fi
+    if [[ " $groups " == *" nas-gpu-exporter "* ]]; then
         echo "${role}是 nas-gpu-exporter 群組成員，停止移除" >&2
         exit 3
     fi
@@ -192,7 +201,13 @@ here() {
     check_host here
     check_protected_account "$ADMIN" 登入管理帳號
     if [[ -n $PROTECT ]]; then check_protected_account "$PROTECT" 備援管理帳號; fi
-    if ((check_only)); then return 0; fi
+    if ((check_only)); then
+        if head -n1 /etc/sssd/sssd.conf 2>/dev/null | grep -q '^# Managed by install-sssd-ldap[.]sh'; then
+            echo "狀態檔記錄主機端已移除，但主機仍有上線設定，可能已重新上線；請確認後刪除狀態檔再重跑" >&2
+            exit 3
+        fi
+        return 0
+    fi
     check_sudo_rules
     module monitor/client/remove-gpu-exporter.sh here
     module monitor/client/remove-node-exporter.sh here
@@ -568,20 +583,27 @@ echo "移除預覽 $NAME（$IP）"
 echo "$plan"
 
 exports="$(rssh 'cat /etc/exports')" || die "讀不到 NAS 的 /etc/exports"
+links="$(rssh 'for l in /share/*; do if [ -L "$l" ]; then echo "${l##*/} $(readlink "$l")"; fi; done')" ||
+    die "讀不到 NAS 的共用資料夾名稱"
 shares="$(python3 -c '
 import ipaddress
+import posixpath
 import re
 import shlex
 import sys
 
 ip = ipaddress.IPv4Address(sys.argv[1])
+names = {}
+for link in sys.argv[2].splitlines():
+    name, target = link.split(" ", 1)
+    names[posixpath.join("/share", target)] = name
 shares = {}
 remaining = set()
 for line in sys.stdin:
     fields = shlex.split(line, comments=True)
     if not fields:
         continue
-    share = fields[0].split("/")[-1]
+    share = names.get(fields[0], fields[0].split("/")[-1])
     for client in fields[1:]:
         host = client.partition("(")[0]
         if host and not host.startswith("-") and host != str(ip):
@@ -601,7 +623,7 @@ for share in shares:
     if share not in remaining:
         sys.exit(f"{share} 拿掉 {ip} 後 NFS 允許名單會變空，請先調整名單")
 print(",".join(shares))
-' "$IP" <<< "$exports")" || die "NFS 預檢失敗"
+' "$IP" "$links" <<< "$exports")" || die "NFS 預檢失敗"
 zabbix="$ROOT/monitor/zabbix/add-node.sh"
 z_status=未涵蓋
 if [[ -f $zabbix ]]; then z_status=要做; fi

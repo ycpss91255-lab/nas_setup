@@ -55,7 +55,8 @@ EXPORTS
         "-eo uid=,user:256=") awk "{print \$1, \$2}" "$T/processes" ;;
         *) cat "$T/ps" ;;
     esac'
-    stub getent 'if [[ $1 == -s ]]; then [[ $* == "-s files passwd ops" && ! -e $T/ldap-only ]]; else cat "$T/getent"; fi'
+    stub getent 'if [[ $1 == -s ]]; then [[ $* == "-s files passwd ops" && ! -e $T/ldap-only ]]; elif [[ $* == "passwd shared" ]]; then false; else cat "$T/getent"; fi'
+    stub id 'if [[ $1 == -Gn ]]; then echo "$2"; else exec /usr/bin/id "$@"; fi'
     stub nc "[[ ! -e '$T/down' ]]"
     stub setsid 'if [[ -e $T/no-setsid ]]; then shift; exec "$@"; fi
 exec /usr/bin/setsid "$@"'
@@ -1283,7 +1284,7 @@ protected_accounts() {
     protect=$(sed -n 's/^ADMIN_USER=//p' "$T/onboard.conf")
     here[1]="$R/onboard/remove-host.sh"
     here+=(--protect "$protect")
-    stub getent '[[ $* == "-s files passwd "* ]]'
+    stub getent '[[ $* == "-s files passwd "* || $1 == passwd ]]'
     stub id 'if [[ ${!#} == "${member:-}" ]]; then echo "${!#} nas-gpu-exporter"; else echo "${!#}"; fi'
     sed -i "s|/etc/rootless-docker|$T/rootless-docker|g" "${here[1]}"
     mkdir "$T/rootless-docker"
