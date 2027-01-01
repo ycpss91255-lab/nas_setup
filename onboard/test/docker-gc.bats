@@ -1,0 +1,233 @@
+#!/usr/bin/env bats
+
+load helper
+
+S=/repo/onboard/docker-gc.sh
+BIN=/usr/local/sbin/lab-docker-gc
+SERVICE=/etc/systemd/system/lab-docker-gc.service
+TIMER=/etc/systemd/system/lab-docker-gc.timer
+CONF=/etc/docker/daemon.json
+CALLS=/tmp/docker-gc-calls
+
+setup() {
+    common_setup
+    clean
+    mkdir -p /etc/docker
+    : > "$CALLS"; chmod 666 "$CALLS"
+    cat > /usr/bin/docker <<'SH'
+#!/bin/bash
+echo "host=${DOCKER_HOST:-} config=${DOCKER_CONFIG:-} $*" >> /tmp/docker-gc-calls
+case "$1 $2" in
+    "info "*) echo /var/lib ;;
+    "buildx prune") echo "Total: 5GB"; [ ! -e /tmp/docker-gc-prunefail ] || exit 1 ;;
+    "image inspect") [ "${@: -1}" != sha256:renamed ] || echo race:keep ;;
+    "image ls") cat /tmp/docker-gc-images 2>/dev/null ;;
+    "image rm") [ "$3" != sha256:stuck ] || exit 124; [ "$3" != sha256:used ] || exit 1; echo "Deleted: $3" ;;
+esac
+exit 0
+SH
+    chmod 755 /usr/bin/docker
+    stub dockerd '[ ! -e "$T/bad" ]'
+    stub systemctl
+    stub df 'echo "1B-blocks"; echo "${FAKE_SIZE:-224000000000}"'
+    setup_done
+}
+clean() {
+    rm -rf /etc/docker /run/user/4001
+    rm -f "$BIN" "$SERVICE" "$TIMER" /usr/bin/docker /tmp/docker-gc-*
+}
+teardown() { setup_ok || return 0; clean; common_teardown; }
+gc() { python3 -c 'import json,sys; print(json.load(open("/etc/docker/daemon.json"))["builder"]["gc"][sys.argv[1]])' "$1"; }
+
+@test "docker-gc:here 裝清理腳本與計時器，不重啟也不重載 docker" {
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp "$S" "$BIN"
+    grep -qx "ExecStart=$BIN run" "$SERVICE"
+    grep -q '^TimeoutStartSec=' "$SERVICE"
+    grep -qx 'Persistent=true' "$TIMER"
+    calls | grep -qx 'systemctl enable --now lab-docker-gc.timer'
+    ! calls | grep -qE 'systemctl .*(restart|reload) .*docker' || false
+    grep -q '下次 Docker 啟動' <<< "$output"
+}
+
+@test "docker-gc:here 依磁碟大小寫上限，沒有 daemon.json 時建立" {
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(gc enabled)" = True ]
+    [ "$(gc defaultMaxUsedSpace)" = 22GB ]
+    [ "$(gc defaultMinFreeSpace)" = 44GB ]
+    [ "$(gc defaultReservedSpace)" = 2GB ]
+    [ "$(stat -c %a "$CONF")" = 644 ]
+}
+
+@test "docker-gc:大磁碟的上限封頂，小磁碟有下限" {
+    FAKE_SIZE=4000000000000 run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(gc defaultMaxUsedSpace)" = 50GB ]
+    [ "$(gc defaultMinFreeSpace)" = 100GB ]
+    FAKE_SIZE=30000000000 run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(gc defaultMaxUsedSpace)" = 5GB ]
+    [ "$(gc defaultMinFreeSpace)" = 6GB ]
+}
+
+@test "docker-gc:合併時保留 GPU runtime、address pools 與 builder 的其他設定" {
+    echo '{"runtimes":{"nvidia":{"args":[],"path":"nvidia-container-runtime"}},"default-address-pools":[{"base":"10.9.0.0/16","size":24}],"builder":{"entitlements":{"network-host":true}}}' > "$CONF"
+    cp "$CONF" "$T/before"
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    python3 - "$T/before" "$CONF" <<'PY'
+import json, sys
+old, new = (json.load(open(p)) for p in sys.argv[1:])
+assert new["builder"].pop("gc")
+assert old == new
+PY
+    [ "$(ls /etc/docker)" = daemon.json ]
+}
+
+@test "docker-gc:重跑時不改 daemon.json，也不多留檔案" {
+    echo '{"runtimes":{}}' > "$CONF"
+    bash "$S" here
+    sum="$(md5sum "$CONF")"; n="$(ls /etc/docker | wc -l)"
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(md5sum "$CONF")" = "$sum" ]
+    [ "$(ls /etc/docker | wc -l)" = "$n" ]
+}
+
+@test "docker-gc:daemon.json 不是合法 JSON 時停止，不改檔、不裝計時器" {
+    echo '{壞掉' > "$CONF"
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q "$CONF" <<< "$output"
+    [ "$(cat "$CONF")" = '{壞掉' ]
+    [ ! -e "$TIMER" ]
+}
+
+@test "docker-gc:dockerd 驗證不過時停止，原檔不變" {
+    echo '{"runtimes":{}}' > "$CONF"
+    : > "$T/bad"
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -q '^dockerd --validate --config-file'
+    [ "$(cat "$CONF")" = '{"runtimes":{}}' ]
+    [ "$(ls /etc/docker)" = daemon.json ]
+    [ ! -e "$TIMER" ]
+}
+
+@test "docker-gc:寫入後 check 不過時還原 daemon.json，不留備份檔" {
+    echo '{"runtimes":{}}' > "$CONF"; chmod 600 "$CONF"
+    stub systemctl '[ "$1" != is-enabled ]'
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q '已還原' <<< "$output"
+    [ "$(cat "$CONF")" = '{"runtimes":{}}' ]
+    [ "$(stat -c %a "$CONF")" = 600 ]
+    [ "$(ls /etc/docker)" = daemon.json ]
+    rm "$CONF"
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    [ -z "$(ls /etc/docker)" ]
+}
+
+@test "docker-gc:中途被終止時還原 daemon.json" {
+    echo '{"runtimes":{}}' > "$CONF"
+    stub systemctl '[ "$1" != enable ] || kill -TERM "$PPID"'
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$CONF")" = '{"runtimes":{}}' ]
+    [ "$(ls /etc/docker)" = daemon.json ]
+}
+
+@test "docker-gc:run 只清系統 Docker，不連使用者的 rootless Docker" {
+    mkdir -p /run/user/4001
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("/run/user/4001/docker.sock")'
+    chown -R 4001 /run/user/4001
+    DOCKER_HOST=unix:///run/user/4001/docker.sock DOCKER_CONFIG=/home/x run bash "$S" run
+    echo "$output"; cat "$CALLS"
+    [ "$status" -eq 0 ]
+    grep -qE '^host=unix:///run/docker.sock config=[^ ]+ buildx prune --builder default -af --max-used-space 22GB --min-free-space 44GB --reserved-space 2GB$' "$CALLS"
+    ! grep -vq '^host=unix:///run/docker.sock ' "$CALLS" || false
+    ! grep -qE '4001|/home/x' "$CALLS" || false
+    ! grep -qE ' (volume|container|system|image prune) ' "$CALLS" || false
+}
+
+@test "docker-gc:只刪沒有名稱、超過 7 天的映像，不強制，使用中的留著" {
+    printf '<none> sha256:old\nalpine sha256:named\n<none> sha256:used\n<none> sha256:renamed\n' > /tmp/docker-gc-images
+    run bash "$S" run
+    echo "$output"; cat "$CALLS"
+    [ "$status" -eq 0 ]
+    grep -q 'image ls --no-trunc --filter dangling=true --filter until=168h ' "$CALLS"
+    grep -q 'image rm sha256:old$' "$CALLS"
+    ! grep -qE 'image rm .*(named|renamed|-f|--force)' "$CALLS" || false
+    grep -q '刪除 1 個' <<< "$output"
+}
+
+@test "docker-gc:清理失敗時列警告，結束碼 0" {
+    : > /tmp/docker-gc-prunefail
+    run bash "$S" run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^<4>' <<< "$output"
+    ! grep -q 'image rm' "$CALLS" || false
+}
+
+@test "docker-gc:刪映像逾時就停止這次清理" {
+    printf '<none> sha256:stuck\n<none> sha256:next\n' > /tmp/docker-gc-images
+    run bash "$S" run
+    [ "$status" -eq 0 ]
+    grep -q 'image rm sha256:stuck$' "$CALLS"
+    ! grep -q 'sha256:next' "$CALLS" || false
+    grep -q '^<4>' <<< "$output"
+}
+
+@test "docker-gc:系統 Docker 停用時不連線，避免把它叫醒" {
+    stub systemctl '[ "$1" != is-active ]'
+    run bash "$S" run
+    [ "$status" -eq 0 ]
+    [ ! -s "$CALLS" ]
+}
+
+@test "docker-gc:check 在設定齊全時通過，缺計時器或上限不符時 NG" {
+    run bash "$S" check
+    [ "$status" -eq 1 ]
+    bash "$S" here
+    run bash "$S" check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    FAKE_SIZE=30000000000 run bash "$S" check
+    [ "$status" -eq 1 ]
+    rm "$TIMER"
+    run bash "$S" check
+    [ "$status" -eq 1 ]
+}
+
+@test "docker-gc:remove 只拿掉自己的設定，保留其他內容" {
+    echo '{"runtimes":{"nvidia":{"path":"x"}}}' > "$CONF"
+    bash "$S" here
+    run bash "$S" remove
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$BIN" ]; [ ! -e "$SERVICE" ]; [ ! -e "$TIMER" ]
+    [ "$(python3 -c 'import json; print(json.load(open("/etc/docker/daemon.json")))')" = "{'runtimes': {'nvidia': {'path': 'x'}}}" ]
+    [ "$(ls /etc/docker)" = daemon.json ]
+    calls | grep -qx 'systemctl disable --now lab-docker-gc.timer'
+    rm "$CONF"; bash "$S" here
+    bash "$S" remove
+    [ ! -e "$CONF" ]
+}
+
+@test "docker-gc:沒有 docker 的主機 here 與 check 都直接通過" {
+    rm -f /usr/bin/docker
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ ! -e "$TIMER" ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+}

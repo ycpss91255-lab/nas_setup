@@ -33,6 +33,7 @@
   - [測試](#測試)
 - [主機降噪](#主機降噪)
 - [記錄被拒絕的 SSH 公鑰](#記錄被拒絕的-ssh-公鑰)
+- [Docker 空間清理](#docker-空間清理)
 
 ## 一個指令上線
 
@@ -381,6 +382,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
+| `dockergc` | 限制系統 Docker 的[建置快取與清理舊映像](#docker-空間清理)，不重啟 Docker | [`docker-gc.sh`](docker-gc.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
@@ -1018,3 +1020,43 @@ sudo bash onboard/sshd-log.sh remove
 ```
 
 每次 SSH 連線會在 journal 多出數行連線、驗證與工作階段紀錄，增加量取決於連線次數、嘗試的金鑰數和開啟的工作階段數。若有 rsyslog，腳本會先安裝過濾規則並在規則變更時重啟 rsyslog。例行的 info 和 debug 訊息經過濾後不寫入本機日誌檔，也不送往 NAS。登入成功、失敗與斷線紀錄仍保留，每次被拒絕的公鑰嘗試也會增加紀錄。沒有 rsyslog 時只調整 sshd。
+
+## Docker 空間清理
+
+`docker-gc.sh` 每 6 小時清理一次系統 Docker。使用者的 rootless Docker 不清，由使用者自己管理。
+
+- **會刪**
+  - 超過上限的建置快取，先刪最久沒用的。
+  - 沒有名稱、沒有容器使用、建立超過 7 天的映像。
+- **不刪**：有名稱的映像、volume、容器（含停止的）。
+- **上限依磁碟大小計算**
+
+| 項目 | 算法 |
+| --- | --- |
+| 建置快取上限 | 磁碟的 10%，最少 5 GB、最多 50 GB |
+| 磁碟最低可用空間 | 磁碟的 20%，最多 100 GB |
+| 空間不足時仍保留的快取 | 約 2 GB |
+
+```bash
+sudo bash onboard/docker-gc.sh here
+sudo bash onboard/docker-gc.sh check
+sudo bash onboard/docker-gc.sh run
+sudo bash onboard/docker-gc.sh remove
+```
+
+多台一起執行，用管理用電腦上的多台執行模組。`here` 不重啟 Docker，不用加 `--disruptive`。
+
+```bash
+bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/docker-gc.sh here
+bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/docker-gc.sh check
+```
+
+`here` 也把上限寫進系統 Docker 的 `/etc/docker/daemon.json`，只改 `builder.gc`，保留其他內容。寫入前先驗證，最後再檢查一次，不通過就還原這個檔，修好後重跑 `here`，或執行 `remove` 清掉已裝的計時器；成功後不留備份檔。腳本不重啟 Docker，因為重啟會停掉執行中的容器，所以這份設定要等下次 Docker 啟動才生效。定期清理不用等重啟。
+
+**限制**
+
+- 「建立超過 7 天」看映像裡記錄的建立時間。重建時全部用到快取，或建置時固定了時間，今天做出來的也可能算舊的。要留的映像請加名稱。
+- 刪除前會再確認一次沒有名稱。若剛好在刪除的同一瞬間才加上名稱，仍可能被刪。
+- 用 `docker-container` 這類 builder 建置時，快取放在 volume 裡，不會清。
+
+清理紀錄用 `journalctl -u lab-docker-gc` 看。
