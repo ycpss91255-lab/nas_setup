@@ -66,7 +66,7 @@ uplink_restore() {
         [ -z "$bk" ] || rm -f "$STATE/backup"
     else
         warn "$UPLINK_CON 改回原設定失敗,保留 $STATE/backup"
-        try logger -t lab-split -p user.err "還原:$UPLINK_CON 改回原設定失敗"
+        try logger -t lab-split -p user.err "Jump restore failed: $UPLINK_CON could not be reverted to its original settings."
         REMOVE_RC=1
     fi
 }

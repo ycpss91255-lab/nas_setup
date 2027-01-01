@@ -11,7 +11,7 @@
 - [client:每台機器的 node-exporter](#client每台機器的-node-exporter)
 - [GPU](#gpu)
 - [加減機器](#加減機器)
-- [安全:9100 沒有登入保護](#安全9100-沒有登入保護)
+- [安全:9100 只給內網使用](#安全9100-只給內網使用)
 - [移除](#移除)
 - [還沒做](#還沒做)
 - [檔案說明](#檔案說明)
@@ -57,6 +57,19 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 - 裝完照[加減機器](#加減機器)把這台加進 Zabbix。
 
 在機器上直接執行:`bash install-node-exporter.sh here`;只看狀態:`bash install-node-exporter.sh check`。
+
+直接用 `install-node-exporter.sh --host` 或 `ldap/install-all.sh` 時，目標機器仍依 tag 自行拉取映像檔。
+
+### 升級 node-exporter
+
+1. 用 `docker buildx imagetools inspect prom/node-exporter:<新版>` 查出 `linux/amd64` 和 `linux/arm64` 各自的 manifest digest。
+2. 在儲存庫根目錄，將 `<架構>` 分別換成 `amd64`、`arm64`，填入對應的 digest，產生兩個 lock 檔。指令失敗時會留下空檔，用 `git checkout` 還原後重做。
+
+   ```bash
+   bash tools/stage-image.sh lock --platform linux/<架構> prom/node-exporter:<新版>@sha256:<摘要> > monitor/client/images-<架構>.lock
+   ```
+
+3. 將 `client/install-node-exporter.sh` 的 `IMAGE` 改成相同的 `prom/node-exporter:<新版>`。
 
 ## GPU
 
@@ -126,14 +139,11 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 - 拿掉機器:從 `nodes.yml` 刪掉那筆後,Zabbix 裡的主機**不會自動刪除**,要在網頁刪(見 [`zabbix/README.md`](zabbix/README.md) 的「加減機器、改權限」)。
 - 誰看得到新機器,依 NAS 上私有檔 `access` 的主機正規式決定(見 [`zabbix/README.md`](zabbix/README.md) 的「誰能看」)。
 
-## 安全:9100 沒有登入保護
+## 安全:9100 只給內網使用
 
 - **9100 是什麼**:node_exporter 開的 HTTP 埠。Zabbix 每分鐘來 `http://<這台>:9100/metrics` 拿一份文字格式(Prometheus 格式)的數據。
-- **沒有登入保護**:node_exporter 官方預設就是這樣,靠網路限制(防火牆、內網)保護。GPU exporter 的 9835 / 9101 也一樣(內容是 GPU 型號、序號、使用率等)。
-  - node_exporter 本身支援 TLS 與帳號密碼(`--web.config.file`),只是預設不開。
-  - 內容:CPU、記憶體、磁碟、網路的數字,還有主機名稱、掛載點、網卡名稱、核心版本。沒有密碼或檔案內容,但對想攻擊的人有參考價值。
-- **目前的做法**:只在內網使用。Zabbix 的網頁和 API 依 LDAP 群組隔離,但在區網直接抓 9100 還是看得到任何一台的數據。
-- **要再收緊**(目前沒做):client 開 TLS + 帳號密碼,或只聽特定網卡;主機防火牆只讓 NAS 連 9100(這要改主機設定)。
+- **只在內網使用,不要對外開放**。GPU exporter 的 9835 / 9101 也一樣。內容是 CPU、記憶體、磁碟、網路、GPU 等數據,沒有密碼或檔案內容。
+- **要再收緊**:client 開 TLS + 帳號密碼(`--web.config.file`),或只聽特定網卡;主機防火牆只讓 NAS 連 9100(這要改主機設定)。
 
 ## 移除
 
@@ -145,7 +155,6 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 - NAS 本身的資源(QNAP 不適合跑 node_exporter,要用 SNMP,未查證)。
 - NAT 後面、NAS 連不進去的機器。
-- client 的 TLS + 帳號密碼(見[安全](#安全9100-沒有登入保護))。
 
 ## 檔案說明
 
