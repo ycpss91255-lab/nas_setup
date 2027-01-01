@@ -2413,7 +2413,7 @@ stop_after_uid() {
     personal
     stop_after_uid --session-pubkey "$T/personal.pub"
     [ "$(steps)" = $'unit-start\nldap/fix-local-uid.sh\nldap/install-sssd-ldap.sh\nldap/install-home-perms.sh\nonboard/session-key.sh' ]
-    [[ "$output" == *"收到停止要求，從 folders 接著做（--from folders）"* ]]
+    [[ "$output" == *"收到停止要求，從 language 接著做（--from language）"* ]]
 }
 
 prepare_monitor() {
