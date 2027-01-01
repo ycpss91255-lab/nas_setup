@@ -401,13 +401,15 @@ check_ldap() {
 }
 
 check_folders() {
-    local m f any=0 have=","
-    while read -r m; do
-        any=1; have+="${m##*/},"
+    local m src f want any=0 have=","
+    while read -r m src; do
+        any=1
+        [ "$m" != "/mnt/nas/${src##*:/}" ] || have+="${src##*:/},"
         ls "$m" >/dev/null 2>&1 || true
         if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
-    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2}' /etc/fstab)
-    for f in ${FOLDERS//,/ }; do [[ "$have" == *",$f,"* ]] || ng "/etc/fstab 沒有 NAS 資料夾 $f"; done
+    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2, $1}' /etc/fstab)
+    IFS=, read -ra want <<< "$FOLDERS"
+    for f in "${want[@]}"; do [[ "$have" == *",$f,"* ]] || ng "/etc/fstab 沒有 NAS 資料夾 $f"; done
     if [ "$NO_FOLDERS" -eq 1 ]; then
         [ "$any" -eq 0 ] && ok "這台不掛 NAS 資料夾" || ng "這台不應該掛 NAS 資料夾,但 /etc/fstab 還有"
     else
