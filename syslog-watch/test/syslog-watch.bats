@@ -31,13 +31,21 @@ setup() {
     [ ! -f "$BATS_TEST_TMPDIR/cmd" ]
 }
 
-@test "上傳獨立容器、唯讀掛載單檔與紀錄、重新建立容器" {
+@test "上傳獨立容器、唯讀掛載節點清單目錄與紀錄、遮住機密、重新建立容器" {
     bash "$script" install "${args[@]}"
     cd "$BATS_TEST_TMPDIR"
     tar -xf archive
     grep -Fx "SILENCE_MINUTES='120'" .env
-    grep -Fx "NODES_FILE='/private/nodes.yml'" .env
-    grep -F '${NODES_FILE}:/nodes.yml:ro' compose.yaml
+    grep -Fx "NODES_DIR='/private'" .env
+    grep -Fx "NODES_NAME='nodes.yml'" .env
+    grep -F '${NODES_DIR}:/nodes:ro' compose.yaml
+    grep -F 'NODES_NAME: ${NODES_NAME}' compose.yaml
+    grep -F 'tmpfs: [/nodes/secrets]' compose.yaml
+    grep -F 'user: "65534:0"' compose.yaml
+    grep -F 'cap_drop: [ALL]' compose.yaml
+    grep -F "test -d '/private/secrets'" cmd
+    grep -F 'chgrp 0 /share/Container/syslog-watch/state' cmd
+    grep -F 'chmod 770 /share/Container/syslog-watch/state' cmd
     grep -F '${SYSLOG_DIR}:/logs:ro' compose.yaml
     grep -F './state:/state' compose.yaml
     grep -F 'SILENCE_MINUTES: ${SILENCE_MINUTES:-120}' compose.yaml
