@@ -86,7 +86,7 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     for name in firefox firmware-updater snap-store desktop-security-center prompting-client 'gnome-*' 'mesa-*' bare; do
         grep -Fxq "remove-snap,$name" "$csv"
     done
-    for name in unattended-upgrades kdump-tools 'memtest86*' dgxstation-grub dmraid kpartx-boot; do
+    for name in unattended-upgrades kdump-tools 'memtest86*' dgxstation-grub dmraid kpartx-boot cowsay; do
         grep -Fxq "keep,$name" "$csv"
     done
     for name in 'libcufft*' 'libcufile*' 'libcurand*' 'libcusolver*' 'libcusparse*' 'libnpp*' 'libnvjitlink*' 'libnvfatbin*' 'libnvjpeg*' \
