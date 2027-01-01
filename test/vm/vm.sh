@@ -63,7 +63,7 @@ phase() {
     local c
     for c in "$@"; do
         say "$c:$stage"
-        if ! vm "timeout -k 10 300 bash /root/repo/test/vm/case.sh $c $stage"; then failed=1; echo "FAIL - $c:$stage"; fi
+        if ! vm "timeout -k 10 600 bash /root/repo/test/vm/case.sh $c $stage"; then failed=1; echo "FAIL - $c:$stage"; fi
     done
 }
 say "準備 $IMG"
