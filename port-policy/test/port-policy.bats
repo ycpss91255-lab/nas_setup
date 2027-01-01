@@ -602,3 +602,66 @@ confdir() {
     run pp check
     [ "$status" -ne 0 ]
 }
+
+@test "off 中途失敗後,舊的 confirm 不能取消關閉;重跑 add 會再卸載" {
+    real=$(command -v nft)
+    pp add --config "$T/conf"; pp confirm
+    pp add --config "$T/conf"
+    stub nft "[ \"\$1\" != delete ] || exit 1; exec $real \"\$@\""
+    run pp off
+    [ "$status" -ne 0 ]
+    run pp confirm
+    [ "$status" -ne 0 ]
+    [ -e "$PP_ROOT/etc/lab-ports.off" ]
+    run pp add --config "$T/conf"
+    [ "$status" -ne 0 ]
+    rm "$T/bin/nft"; hash -r
+    pp add --config "$T/conf"
+    ! table || false
+}
+
+@test "on 等待確認時 show 說明已有限制,confirm 中途失敗會回到關閉" {
+    pp add --config "$T/conf"; pp confirm; pp off; pp on
+    run pp show 8000
+    [ "$status" -eq 1 ]
+    [[ "$output" == *連不到* ]]
+    stub systemctl '[ "$1" != enable ]'
+    run pp confirm
+    [ "$status" -ne 0 ]
+    pp rollback
+    ! table || false
+    [ -e "$PP_ROOT/etc/lab-ports.off" ]
+}
+
+@test "off 之後查不到規則時 check 要失敗;提示的指令一定存在;關閉記錄會寫進磁碟" {
+    real=$(command -v nft)
+    stub sync
+    pp off
+    calls | grep -q "^sync .*lab-ports.off"
+    run pp check
+    [[ "$output" == *port-policy.sh\ on* ]]
+    stub nft "[ \"\$1\" != list ] || exit 1; exec $real \"\$@\""
+    run pp check
+    [ "$status" -ne 0 ]
+}
+
+@test "off 與 remove 會停掉還在重試的自動退回" {
+    for c in off remove; do
+        : > "$T/calls"
+        pp $c
+        calls | grep -q 'systemctl stop lab-ports-rollback.service'
+    done
+}
+
+@test "類別檔的 port 蓋過共用設定,CLASS 不能寫在共用設定,add 印出用了哪些設定檔" {
+    confdir
+    printf 'SYSTEM_TCP=22,9100,7777\n' > "$T/d/class-field.conf"; echo CLASS=field > "$T/d/box.conf"
+    serve tcp:7777
+    run pp add --config "$T/d"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *default.conf*class-field.conf*box.conf* ]]
+    [ "$(probe tcp 192.0.2.1 7777)" = open ]
+    echo CLASS=field >> "$T/d/default.conf"
+    run pp add --config "$T/d"
+    [ "$status" -ne 0 ]
+}
