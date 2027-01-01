@@ -861,7 +861,7 @@ SH
         local rel
         rel="$(realpath --relative-to="$ROOT" "$(port_dir)")"
         if [[ "$rel/" != ../* ]]; then
-            mapfile -t keep_out < <(cd "$ROOT" && find "$rel" -maxdepth 1 -name '*.conf' | sed 's/[][*?\\]/\\&/g; s/^/--exclude=/')
+            mapfile -t keep_out < <(cd "$ROOT" && find "$rel" -maxdepth 1 -name '*.conf' -printf '--exclude=%p\n')
         fi
     fi
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)

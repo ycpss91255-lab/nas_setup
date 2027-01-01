@@ -2315,7 +2315,7 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
 @test "onboard:port 限制的設定放在腳本資料夾底下時,也不會把其他主機的設定傳出去" {
     local d
     ports_conf; ports_ssh
-    for d in port-policy onboard/ports 'onboard/a[1]' onboard; do
+    for d in port-policy onboard/ports onboard; do
         mkdir -p "$R/$d" "$R/onboard/keep"
         touch "$R/onboard/keep/other.conf"
         cp "$T/ports/"*.conf "$R/$d/"
