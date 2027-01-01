@@ -31,7 +31,7 @@ EOF
 }
 
 run_diff() {
-    run env PATH="$PWD:$PATH" EVENT=pull_request CHANGED="$1" GITHUB_OUTPUT="$PWD/results" bash diff.sh
+    run env PATH="$PWD:$PATH" EVENT="${event:-pull_request}" GROUP_BASE=base CHANGED="$1" GITHUB_OUTPUT="$PWD/results" bash diff.sh
 }
 
 @test "只改 radius/client 時啟用三個 radius 測試，略過 dns" {
@@ -80,4 +80,35 @@ run_diff() {
     while read -r job; do
         grep -Fx "$job" needs
     done < jobs
+}
+
+@test "PR 只跑 Ubuntu 26.04，合併隊伍跑 26.04、24.04、22.04" {
+    run_diff unrelated
+    [ "$status" -eq 0 ]
+    grep -Fx 'ubuntu=["26.04"]' results
+    rm results
+    event=merge_group run_diff unrelated
+    [ "$status" -eq 0 ]
+    grep -Fx 'ubuntu=["26.04","24.04","22.04"]' results
+}
+
+@test "harness、onboard、jump、gateway 的 Ubuntu 版本都由 changes 決定" {
+    local job
+    for job in harness onboard jump gateway; do
+        awk -v job="  $job:" '$0 == job { found = 1; next } found && /^  [^ ]/ { exit } found { print }' "$workflow" > job
+        grep -Fx '        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}' job
+        grep -F '          UBUNTU: ${{ matrix.ubuntu }}' job
+        grep -E '^    needs: changes$' job
+    done
+}
+
+@test "測試映像檔與執行腳本預設都是 Ubuntu 26.04" {
+    local f
+    for f in test onboard/test jump/test gateway/test; do
+        grep -Fx 'ARG UBUNTU=26.04' "/repo/$f/Dockerfile"
+        grep -Fx 'UBUNTU="${UBUNTU:-26.04}"' "/repo/$f/run.sh"
+    done
+    grep -Fx 'UBUNTU="${UBUNTU:-26.04}"' /repo/onboard/test/fleet-run.sh
+    grep -Fx 'IMAGE="${TEST_IMAGE:-ubuntu:26.04}"' /repo/tools/test/run.sh
+    grep -Fx 'IMAGE="nas-setup-test:26.04"' /repo/radius/client/test/run-windows.sh
 }
