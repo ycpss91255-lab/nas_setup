@@ -523,6 +523,7 @@ fleet() {
         [ -z "$LOGIN" ] || target="${target#*@}"
         TARGET["$h"]="${LOGIN:+$LOGIN@}$target"
         LIST+=("$h")
+        # shellcheck disable=SC2034
         SPEC["$h"]="$spec $target"
     done
     [ ${#LIST[@]} -gt 0 ] || die "要給 --hosts"
@@ -586,6 +587,7 @@ fleet() {
     echo
     if [ ${#DEVS[@]} -eq 0 ]; then echo "沒有偏差"; else printf '%s\n' "${DEVS[@]}"; fi
     if [ ${#LIST[@]} -gt 1 ]; then
+        # shellcheck disable=SC2034
         MH_ORDER=("${LIST[@]}")
         for h in "${LIST[@]}"; do
             MH_STATE["$h"]="${STATE[$h]}" MH_RC["$h"]="${RCS[$h]}" MH_SEC["$h"]="${SECS[$h]}"

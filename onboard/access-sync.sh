@@ -344,7 +344,7 @@ apply_one() {
 run_one() { "${MODE}_one" "$1" 2>&1 | tee -- "$MH_OUT"; }
 
 multi_main() {
-    local h rc=0 worst=0 opts=(--jobs "$JOBS" --ok-codes 0,2)
+    local h rc=0 worst=0 opts=(--jobs "$JOBS" --ok-codes "0,2")
     load_multi
     MH_TARGET=()
     for h in "${ORDER[@]}"; do MH_TARGET["$h"]="${TARGET[$h]:-$h}"; done
@@ -361,6 +361,7 @@ multi_main() {
         DRY=0
     fi
     if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${CHANGE_FIRST[@]}" || rc=$?; fi
+    # shellcheck disable=SC2034
     MH_ORDER=("${ORDER[@]}")
     for h in "${ORDER[@]}"; do
         [ -n "${MH_STATE[$h]:-}" ] || continue

@@ -113,6 +113,7 @@ collect_many() {
     local +x password
     export MH_NAME=ssh-guide
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
+    # shellcheck disable=SC2034
     for host in "${names[@]}"; do mh_add "$host" "${targets[$host]}" || exit 1; SPEC[$host]="$host ${targets[$host]}"; done
     if [[ -n $PASSWORD_FILE ]]; then
         IFS= read -r password < "$PASSWORD_FILE" || :

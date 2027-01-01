@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/../multi-host/multi-host.sh"
 declare -gA SPEC MH_TARGET
@@ -16,7 +17,7 @@ add_hosts() {
 
 check_sudo_password() {
     local +x mh_password=$1
-    local mh_sudo=1 h rc asked
+    local mh_sudo=1 h r rc asked
     local -a mh_ssh hosts
     local -A lost=()
     shift
@@ -33,11 +34,11 @@ check_sudo_password() {
             lost[$h]=${MH_SEC[$h]}
         else
             if [[ ${MH_STATE[$h]} == unreachable ]]; then MH_STATE[$h]=auth; fi
-            for h in "${hosts[@]}"; do
-                if [[ ${lost[$h]+x} ]]; then
-                    MH_STATE[$h]=unreachable MH_RC[$h]=69 MH_SEC[$h]=${lost[$h]}
-                elif [[ ! ${MH_STATE[$h]+x} ]]; then
-                    MH_STATE[$h]=skipped MH_RC[$h]=0 MH_SEC[$h]=0
+            for r in "${hosts[@]}"; do
+                if [[ ${lost[$r]+x} ]]; then
+                    MH_STATE[$r]=unreachable MH_RC[$r]=69 MH_SEC[$r]=${lost[$r]}
+                elif [[ ! ${MH_STATE[$r]+x} ]]; then
+                    MH_STATE[$r]=skipped MH_RC[$r]=0 MH_SEC[$r]=0
                 fi
             done
             MH_ORDER=("${hosts[@]}")

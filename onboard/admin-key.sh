@@ -191,6 +191,7 @@ rotate() {
     local added
     if [ "$MULTI" -eq 1 ] && [[ "$before" != *"$nfp"* ]]; then
         trap '' PIPE
+        # shellcheck disable=SC2064
         trap "undo_add '$ofp' '$nbody' '$obody'" TERM
     fi
     added="$(remote "$OLD_KEY" "$ofp" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)")"
@@ -252,6 +253,7 @@ run_all() {
         DRY=0
     fi
     if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${CHANGE_FIRST[@]}" || rc=$?; fi
+    # shellcheck disable=SC2034
     MH_ORDER=("${MH_HOSTS[@]}")
     [ "$rc" -ne 2 ] || exit 1
     show_hosts
