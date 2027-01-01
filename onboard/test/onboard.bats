@@ -2288,13 +2288,17 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
 }
 
 @test "onboard here:續跑時跳過 reboot,還沒確認也不往下做" {
-    ports_conf; mkdir -p /run/lab-ports
-    run h --class cluster --from reboot --skip reboot
-    rm -rf /run/lab-ports
-    echo "$output"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"lab-ports confirm"* ]]
-    [ ! -s "$T/log/steps" ]
+    local a
+    ports_conf
+    for a in "--from reboot --skip reboot" "--from verify"; do
+        mkdir -p /run/lab-ports
+        run h --class cluster $a
+        rm -rf /run/lab-ports
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"lab-ports confirm"* ]]
+        [ ! -s "$T/log/steps" ]
+    done
 }
 
 @test "onboard here:從 reboot 續跑時還沒確認就不重開機" {
