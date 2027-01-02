@@ -370,18 +370,23 @@ docker exec -i "$target" bash -c 'cat > /usr/local/bin/ldapadd; chmod 755 /usr/l
 #!/usr/bin/env bash
 file=${!#}
 if grep -qx 'dn: ou=wipe,dc=example,dc=com' "$file"; then rm -rf -- "$PWD"; exit 1; fi
+if grep -qx 'dn: ou=nodone,dc=example,dc=com' "$file"; then rm -f -- done; exit 1; fi
+if grep -qx 'dn: ou=noattempted,dc=example,dc=com' "$file"; then rm -f -- attempted; exit 130; fi
 exec /usr/bin/ldapadd "$@"
 WRAP
-rm -rf "$work/race-tmp"
-mkdir "$work/race-tmp"
-{ cat "$ldif"; units first wipe; } > "$work/wipe.ldif"
-TMPDIR="$work/race-tmp" run_restore here --ldif "$work/wipe.ldif" "${target_args[@]}"
-check '紀錄遺失使 here 失敗' test "$status" = 1
-check '紀錄遺失時說明未取回' grep -q '紀錄未取回' "$work/output"
-check '紀錄遺失時保留預定清單' grep -rqx 'dn: ou=first,dc=example,dc=com' "$work/race-tmp"
-docker exec "$target" ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -s one -b "$base" 1.1 |
-    sed -n 's/^dn: //p' | docker exec -i "$target" ldapdelete "${auth[@]}" -r >/dev/null
-check '移除遺留項目後與原本相同' same_as "$work/empty"
+for name in wipe nodone noattempted; do
+    stage="匯入紀錄遺失($name)"
+    rm -rf "$work/race-tmp"
+    mkdir "$work/race-tmp"
+    { cat "$ldif"; units first "$name"; } > "$work/$name.ldif"
+    TMPDIR="$work/race-tmp" run_restore here --ldif "$work/$name.ldif" "${target_args[@]}"
+    check "$name:紀錄遺失使 here 失敗" test "$status" = 1
+    check "$name:紀錄遺失時說明未取回" grep -q '紀錄未取回' "$work/output"
+    check "$name:紀錄遺失時保留預定清單" grep -qx 'dn: ou=first,dc=example,dc=com' "$work"/race-tmp/*/input
+    docker exec "$target" ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -s one -b "$base" 1.1 |
+        sed -n 's/^dn: //p' | docker exec -i "$target" ldapdelete "${auth[@]}" -r >/dev/null
+    check "$name:移除遺留項目後與原本相同" same_as "$work/empty"
+done
 docker exec "$target" rm /usr/local/bin/ldapadd
 rm -rf "$work/race-tmp"
 
