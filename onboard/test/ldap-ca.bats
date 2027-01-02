@@ -49,7 +49,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "onboard ldapca:沒有 LDAP_CA 時不做這一步、不帶 CA" {
-    sed -i '/^LDAP_CA=/d; s/^TLS_REQCERT=.*/TLS_REQCERT=allow/' "$T/onboard.conf"
+    sed -i '/^LDAP_CA=/d' "$T/onboard.conf"
     run h
     echo "$output"
     [ "$status" -eq 0 ]
@@ -95,4 +95,47 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep -q 'ldap/install-ldap-ca.sh' "$T/tarlist"
     grep -qx desktop/install-desktop-fixes.sh "$T/tarlist"
     ! grep -q '\.key$' "$T/tarlist"
+}
+
+@test "onboard ldapca:沒有 LDAP_CA 時 TLS_REQCERT=allow 也停止" {
+    sed -i '/^LDAP_CA=/d; s/^TLS_REQCERT=.*/TLS_REQCERT=allow/' "$T/onboard.conf"
+    run h
+    [ "$status" -ne 0 ]
+    [[ "$output" == *TLS_REQCERT* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard ldapca:沒有 LDAP_CA、目標機器也沒有實驗室 CA 時第一步之前就停止" {
+    sed -i '/^LDAP_CA=/d' "$T/onboard.conf"
+    ONBOARD_LAB_CA="$T/none.pem" run h
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/none.pem"* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard ldapca:沒有實驗室 CA 但不做 ldap 步驟時照常執行" {
+    sed -i '/^LDAP_CA=/d' "$T/onboard.conf"
+    ONBOARD_LAB_CA="$T/none.pem" run h --until uid
+    [ "$status" -eq 0 ]
+}
+
+@test "onboard ldapca:遠端模式目標機器沒有實驗室 CA 時，動手之前就停止" {
+    sed -i '/^LDAP_CA=/d' "$T/onboard.conf"
+    stub ssh 'for a; do case "$a" in "test -r /etc/ssl/nas-ldap-ca.pem") exit 1 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    for login in "" other; do
+        run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 ${login:+--login "$login"}
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == */etc/ssl/nas-ldap-ca.pem* ]]
+    done
+    ! calls | grep -qE 'tar -xf|mktemp|onboard.sh here' || false
+}
+
+@test "onboard ldapca:有 LDAP_CA 但跳過 ldapca 且目標沒有實驗室 CA 時第一步之前就停止" {
+    ONBOARD_LAB_CA="$T/none.pem" run h --skip ldapca
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/none.pem"* ]]
+    [ ! -e "$T/log/steps" ]
 }

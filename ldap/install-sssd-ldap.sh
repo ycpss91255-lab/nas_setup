@@ -42,9 +42,10 @@
 #   --sudo-groups LIST     可 sudo 的群組,"" = 不給。預設用選單勾選
 #   --merge-to-ldap LIST   這些同名本機帳號不中止,逗號分隔;要再用
 #                          fix-local-uid.sh --merge-to-ldap 併入 LDAP(install-all.sh 會自動做)
-#   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
-#   --tls-cacert FILE      (install)驗證 NAS 憑證用的 CA,目標機器上的路徑(見 install-ldap-ca.sh)。
-#                          已裝 LDAP CA(/etc/ssl/nas-ldap-ca.pem)又沒給 --tls-reqcert 時,自動沿用 hard 與這張 CA
+#   --tls-reqcert MODE     demand|hard。預設 hard;一律驗證 NAS 憑證
+#   --tls-cacert FILE      (install)驗證 NAS 憑證用的 CA,目標機器上的路徑。預設 /etc/ssl/nas-ldap-ca.pem
+#                          (見 install-ldap-ca.sh);讀不到或驗不過 NAS 憑證就停止,不修改任何設定。
+#                          從管理電腦設定多台時,這台電腦也要有 CA(同一路徑,或環境變數 LDAPTLS_CACERT)
 #   --no-cache-credentials 關閉離線登入快取
 #   --offline-days N       連不到 NAS 時離線登入(密碼與 SSH 公鑰)的期限天數，預設 30;
 #                          0 = 不過期(場域主機)
@@ -95,7 +96,7 @@ BIND_DN=""
 BIND_PW_FILE=""          # internal (deploy -> host)
 BIND_PW=""
 FROM_DEPLOY=0            # internal: install started by deploy on the PC
-TLS_REQCERT="allow"
+TLS_REQCERT="hard"
 TLS_REQCERT_SET=0
 TLS_CACERT=""
 NAS_LDAP_CA="/etc/ssl/nas-ldap-ca.pem"
@@ -128,6 +129,7 @@ KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
 KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
+msg() { case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in zh*) printf '%s' "$1" ;; *) printf '%s' "$2" ;; esac; }
 
 APT_LOG="/var/log/install-sssd-ldap-apt.log"
 # apt_q ARGS...: run apt-get quietly, full output in $APT_LOG, tail on failure
@@ -197,20 +199,29 @@ parse_opts() {
             *)                      die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    case "$TLS_REQCERT" in demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
     [[ "$OFFLINE_DAYS" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$OFFLINE_DAYS" -le 24855 ] \
         || die "--offline-days 要是 0 到 24855 的整數，不能有前導零(0 = 不過期):${OFFLINE_DAYS}"
     local _n; for _n in "${MERGE[@]}"; do valid_name "$_n" || die "--merge-to-ldap 名稱不正確:$_n"; done
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
 }
 
-check_tls_cacert() { [ -z "$TLS_CACERT" ] || [ -r "$TLS_CACERT" ] || die "讀不到 --tls-cacert:$TLS_CACERT"; }
-
-keep_tls() {
-    [ "$TLS_REQCERT_SET" -eq 0 ] && [ -z "$TLS_CACERT" ] && [ -r "$NAS_LDAP_CA" ] || return 0
-    TLS_REQCERT="hard"; TLS_CACERT="$NAS_LDAP_CA"
-    log "這台已裝 LDAP CA,沿用 ldap_tls_reqcert = hard、ldap_tls_cacert = $NAS_LDAP_CA"
+check_tls_cacert() {
+    [ -r "$1" ] || die "$(msg "讀不到實驗室 LDAP CA:$1(先用 install-ldap-ca.sh 安裝),沒有修改任何設定" \
+        "cannot read the lab LDAP CA: $1 (install it with install-ldap-ca.sh first); nothing was changed")"
 }
+
+verify_tls_cacert() {
+    local opt=-verify_hostname out=""
+    [[ ! "$LDAP_HOST" =~ ^[0-9.]+$ ]] || opt=-verify_ip
+    out="$(timeout 20 openssl s_client -connect "${LDAP_HOST}:${LDAP_PORT}" -servername "$LDAP_HOST" -CAfile "$TLS_CACERT" \
+        -no-CApath -no-CAstore -verify_return_error "$opt" "$LDAP_HOST" </dev/null 2>/dev/null)" || out=""
+    [[ "$out" == *"Verify return code: 0 (ok)"* ]] \
+        || die "$(msg "${LDAP_HOST}:${LDAP_PORT} 的憑證用 ${TLS_CACERT} 驗證不過(CA、名稱或時間不對),沒有修改任何設定" \
+            "the certificate of ${LDAP_HOST}:${LDAP_PORT} does not verify with ${TLS_CACERT} (wrong CA, name or time); nothing was changed")"
+}
+
+keep_tls() { [ -n "$TLS_CACERT" ] || TLS_CACERT="$NAS_LDAP_CA"; }
 
 # apply_defaults: fill what the options did not give from the CFG_* block
 apply_defaults() {
@@ -235,9 +246,7 @@ ldap_query_as() {
     local dn="$1" pw="$2"; shift 2
     local pwf rc=0; pwf="$(mktemp -p "${WORK:-${TMPDIR:-/tmp}}")"; chmod 600 "$pwf"
     printf '%s' "$pw" > "$pwf"
-    local tls=(LDAPTLS_REQCERT="$TLS_REQCERT")
-    [ -z "$TLS_CACERT" ] || tls+=(LDAPTLS_CACERT="$TLS_CACERT")
-    env "${tls[@]}" ldapsearch -x -LLL -o ldif-wrap=no \
+    env LDAPTLS_REQCERT="$TLS_REQCERT" LDAPTLS_CACERT="${TLS_CACERT:-${LDAPTLS_CACERT:-$NAS_LDAP_CA}}" ldapsearch -x -LLL -o ldif-wrap=no \
         -H "ldaps://${LDAP_HOST}:${LDAP_PORT}" -D "$dn" -y "$pwf" "$@" || rc=$?
     rm -f "$pwf"
     return "$rc"
@@ -554,7 +563,7 @@ ldap_group_search_base = ${GROUP_BASE}
 ldap_default_bind_dn = ${BIND_DN}
 ldap_default_authtok_type = password
 ldap_default_authtok = ${BIND_PW}
-# allow = encrypted, not verified; hard = verified with ldap_tls_cacert (see --tls-reqcert).
+# demand/hard = server certificate verified with ldap_tls_cacert (see --tls-reqcert).
 ldap_tls_reqcert = ${TLS_REQCERT}
 ${TLS_CACERT:+ldap_tls_cacert = ${TLS_CACERT}
 }
@@ -934,13 +943,14 @@ install_tool() {
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/sssd-install.XXXXXX")"
     cleanup_on_exit deploy_cleanup
     keep_tls
-    check_tls_cacert
+    check_tls_cacert "$TLS_CACERT"
 
     ask_nas
     if ! check_nas; then
         [ "$FORCE" -eq 1 ] && [ "$FROM_DEPLOY" -eq 0 ] || die "這台連不到 NAS,LDAP 登入會失敗"
         warn "因為 --force,繼續執行"
     fi
+    verify_tls_cacert
 
     log "安裝 ldap-utils"
     apt_q update
@@ -1215,6 +1225,7 @@ deploy_tool() {
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"
     command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
     check_ssh_version
+    check_tls_cacert "${LDAPTLS_CACERT:-$NAS_LDAP_CA}"
 
     WORK="$(mktemp -d /tmp/sssd-deploy.XXXXXX)"; chmod 700 "$WORK"
     cleanup_on_exit deploy_cleanup

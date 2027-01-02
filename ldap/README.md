@@ -231,7 +231,7 @@ sudo docker rm -f <容器>
 
 | 項目 | 說明 |
 |---|---|
-| 憑證驗證 | 上線前先用自建 CA 設定好憑證驗證，見[LDAP 憑證驗證](#ldap-憑證驗證自建-ca)。NAS 原廠憑證是自簽、沒有 SAN,不能用 `demand`。設定後用 `install-ldap-ca.sh check` 確認通過。`install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh` 都有 `--tls-reqcert` |
+| 憑證驗證 | 一律驗證。上線前先建自建 CA 並裝到主機與管理電腦，見[LDAP 憑證驗證](#ldap-憑證驗證自建-ca)。NAS 原廠憑證是自簽、沒有 SAN,驗證不會通過,要先換成實驗室 CA 簽的憑證。設定後用 `install-ldap-ca.sh check` 確認通過。`install-ldap-ca.sh remove` 會改回 `allow`,只在憑證出問題時當退路 |
 | host key | 第一次連線自動接受(`accept-new`),同網段可接受;之後 key 變了會拒絕 |
 | 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到的節點，連回後才會更新 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
@@ -314,7 +314,7 @@ openssl s_client -connect <NAS>:389 -starttls ldap -CAfile ca.pem -verify_hostna
 ```
 
   看到 `Verify return code: 0 (ok)` 才算完成。
-- 主機還是 `allow` 時換憑證不影響登入,所以先換 NAS,再改主機。
+- 還沒改成驗證的舊主機(`allow`)換憑證不影響登入,所以先換 NAS,再改主機。
 
 ## 主機改成驗證
 
@@ -364,7 +364,10 @@ ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem
 - 只處理一個 `[domain/...]` 的 `sssd.conf`;有多個,或 `/etc/sssd/conf.d/` 也設了 `ldap_uri`、`ldap_tls_*`,就停下不改。
 - `check`:唯讀檢查(要 root;有設 CA、是 hard/demand、Online、NAS 憑證用 openssl 與 ldapsearch 驗證通過、30 天內不會到期)。onboard 的驗證會跑它。
 - `remove`:改回 `allow`、拿掉 CA、`ldap.conf` 還原成第一次安裝前的內容,憑證出問題時的退路。
-- 之後重跑 `install-sssd-ldap.sh install` 沒給 `--tls-reqcert` 時,會沿用 `hard` 與這張 CA,不會悄悄改回 `allow`。從管理電腦一次設定多台(deploy)不支援 `--tls-cacert`。
+- `install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh`、`ldap-user.sh` 一律驗證 NAS 憑證(`--tls-reqcert` 只收 `hard`、`demand`,預設 `hard`)。沒有實驗室 CA,或 CA 驗不過 NAS 憑證,就停下,不修改任何設定。
+- 上述腳本預設讀 `/etc/ssl/nas-ldap-ca.pem`。管理電腦要先做 `sudo bash ldap/install-ldap-ca.sh install --ca ca.pem --nas <NAS 名稱>`,或用環境變數 `LDAPTLS_CACERT` 指向 CA。
+- NAS 位址要用憑證裡有寫的名稱或 IP(建議用 NAS 的完整名稱);`install-sssd-ldap.sh`、`cleanup-ldap-user.sh` 會把 ssh 設定的別名換成 `HostName`,換出來的值也要在憑證裡。
+- 從管理電腦一次設定多台(deploy)不支援 `--tls-cacert`,目標機器用 `/etc/ssl/nas-ldap-ca.pem`。
 - onboard 設定檔加 `LDAP_CA=<ca.pem 路徑>`、`TLS_REQCERT=hard`,新機器上線時自動做,見 [onboard](../onboard/README.md)。
 - 改之前每台主機要有能用的本機管理帳號,而且已經校時(時間不準時憑證檢查會失敗)。
 - 只看 `id`、能不能登入不夠:sssd 有離線快取,NAS 連不上時也可能照樣登入。要看 `sssctl domain-status -o <網域>` 是 `Online`。
@@ -721,7 +724,7 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設為所有帳號的主要群組)。
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
-- NAS 換成實驗室 CA 簽的憑證後，用 `--tls-reqcert demand` 驗證 NAS 憑證。
+- `ldap-user.sh` 一律驗證 NAS 憑證,CA 讀 `/etc/ssl/nas-ldap-ca.pem` 或環境變數 `LDAPTLS_CACERT`,見 [LDAP 憑證驗證](#ldap-憑證驗證自建-ca)。
 
 查看完整參數。
 

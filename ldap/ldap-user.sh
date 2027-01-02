@@ -39,7 +39,8 @@ usage() {
   --bind-pw-file FILE   查詢帳號的密碼檔(600);沒給就由家目錄步驟詢問
   --no-home             add 之後不建立 NAS 家目錄
   --port PORT           LDAPS 埠，預設 636
-  --tls-reqcert MODE    never|allow|try|demand,預設 allow
+  --tls-reqcert MODE    demand|hard,預設 hard;CA 讀 /etc/ssl/nas-ldap-ca.pem,
+                        其他路徑用環境變數 LDAPTLS_CACERT
   --dry-run             只顯示會做什麼，不修改
   --yes                 不問確認
   -h, --help            顯示這份說明
@@ -49,6 +50,7 @@ EOF
 }
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
+msg() { case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in zh*) printf '%s' "$1" ;; *) printf '%s' "$2" ;; esac; }
 warn() { echo "警告:$*" >&2; }
 log()  { echo "==> $*"; }
 
@@ -56,7 +58,8 @@ SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ACTION=""; NAS=""; DOMAIN=""; GROUP=""; USERS=(); GROUPS_ARG=(); ADMIN_DN=""; PW_FILE=""; UPW_FILE=""
 EVERYONE="Domain Users"; BACKUP=""; BACKUP_DIR="${HOME}/.local/share/nas_setup/ldap-backup"
 HOME_SSH=""; BIND_USER=""; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
-PORT=636; TLS=allow; DRY=0; YES=0; WORK=""
+PORT=636; TLS=hard; DRY=0; YES=0; WORK=""
+LAB_CA="${LDAPTLS_CACERT:-/etc/ssl/nas-ldap-ca.pem}"
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -99,7 +102,9 @@ parse() {
     [ -n "$NAS" ] || die "要給 --nas"
     [ -n "$DOMAIN" ] || die "要給 --domain"
     [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port 要是數字"
-    case "$TLS" in never|allow|try|demand) ;; *) die "--tls-reqcert 只能是 never|allow|try|demand" ;; esac
+    case "$TLS" in demand|hard) ;; *) die "--tls-reqcert 只能是 demand|hard" ;; esac
+    [ -r "$LAB_CA" ] || die "$(msg "讀不到實驗室 LDAP CA:${LAB_CA}(用 install-ldap-ca.sh 安裝,或設 LDAPTLS_CACERT),沒有修改任何東西" \
+        "cannot read the lab LDAP CA: ${LAB_CA} (install it with install-ldap-ca.sh or set LDAPTLS_CACERT); nothing was changed")"
     local u g
     for u in "${USERS[@]}"; do valid_user "$u" || die "帳號名稱只能有英數字和 . _ -:$u"; done
     for g in "${GROUPS_ARG[@]}"; do valid_group "$g" || die "群組名稱不合法:$g"; done
@@ -188,7 +193,7 @@ prepare_user_pw() {
     [ ${#HASH[@]} -eq 2 ] || die "算不出密碼雜湊"
 }
 
-ld() { local c="$1"; shift; LDAPTLS_REQCERT="$TLS" "$c" -x -H "ldaps://${NAS}:${PORT}" -D "$ADMIN_DN" -y "$WORK/apw" "$@"; }
+ld() { local c="$1"; shift; LDAPTLS_REQCERT="$TLS" LDAPTLS_CACERT="$LAB_CA" "$c" -x -H "ldaps://${NAS}:${PORT}" -D "$ADMIN_DN" -y "$WORK/apw" "$@"; }
 q() { local o; o="$(ld ldapsearch -LLL -o ldif-wrap=no "$@")" || die "查詢 LDAP 失敗(連線中斷或權限不足),${QUERY_STATUS:-沒有修改}"; printf '%s\n' "$o"; }
 modify() { [ "$DRY" -eq 1 ] && return 0; ld ldapmodify >/dev/null; }
 
