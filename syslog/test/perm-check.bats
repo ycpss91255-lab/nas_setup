@@ -111,6 +111,16 @@ sent() { grep -c 'perm-check: ' "$S/syslog" || true; }
     [ "$status" -ne 0 ]
 }
 
+@test "perm-check:沒有 timeout 指令時也送得出去" {
+    file a 664
+    items "example-item|640|$S/files/a"
+    for c in bash sed date hostname stat dirname; do ln -s "$(command -v "$c")" "$S/bin/$c"; done
+    PATH="$S/bin" run "$S/bin/bash" "$D/perm-check.sh"
+    sleep 0.3
+    [ "$status" -eq 0 ]
+    grep -q '^<28>.* perm-check: example-item mode 664 is wider than 640\.$' "$S/syslog"
+}
+
 install_setup() {
     I="${BATS_TEST_DIRNAME}/../install-perm-check.sh"
     export PERM_CRONTAB="$S/crontab"
@@ -156,6 +166,20 @@ CRON
         [ "$(stat -c %a "$T/$f")" = 600 ]
     done
     [ "$(stat -c %a "$T")" = 755 ]
+}
+
+@test "install-perm-check:既有目錄可被群組或其他人寫入時不安裝" {
+    install_setup
+    for mode in 775 757 777; do
+        T="$S/inst-$mode"
+        mkdir -m "$mode" "$T"
+        run bash "$I" "$T" 192.0.2.10
+        [ "$status" -ne 0 ]
+        [ -z "$(ls -A "$T")" ]
+        [ "$(stat -c %a "$T")" = "$mode" ]
+    done
+    [ "$(grep -c 'nas_setup-perm-check' "$PERM_CRONTAB")" -eq 0 ]
+    [ ! -e "$S/crontab.calls" ]
 }
 
 @test "install-perm-check:缺少參數時失敗" {
