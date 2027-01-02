@@ -1,0 +1,76 @@
+name: zabbix-https
+services:
+  cert:
+    image: &image zabbix/zabbix-web-nginx-pgsql:alpine-8.0.0
+    pull_policy: never
+    container_name: zabbix-https-cert
+    restart: unless-stopped
+    user: ${RUN_AS:?}
+    network_mode: none
+    entrypoint: ["sh", "/opt/cert.sh", "loop"]
+    environment: &env
+      SITE_NAME: ${SITE_NAME:?}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - ./cert.sh:/opt/cert.sh:ro
+      - ./certs:/certs
+      - {type: bind, source: "${CA_DIR:?}/ca.key", target: /ca/ca.key, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${CA_DIR:?}/ca.pem", target: /ca/ca.pem, read_only: true, bind: {create_host_path: false}}
+    healthcheck: {test: ["CMD", "sh", "/opt/cert.sh", "check"], interval: 1m, timeout: 10s, start_period: 20s, start_interval: 2s}
+    logging: &log
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  frontend:
+    image: *image
+    pull_policy: never
+    container_name: zabbix-https-frontend
+    restart: unless-stopped
+    group_add: ["0"]
+    environment:
+      ZBX_SERVER_HOST: server
+      ZBX_SERVER_NAME: Zabbix
+      DB_SERVER_HOST: db
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD_FILE: /run/zabbix/secrets/db_password
+      PHP_TZ: Asia/Taipei
+      HTTPS: "on"
+      WEB_REAL_IP_FROM: 0.0.0.0/0
+      WEB_REAL_IP_HEADER: X-Forwarded-For
+    volumes:
+      - ${ZABBIX_DIR:?}/ldap.conf:/etc/openldap/ldap.conf:ro
+      - ${ZABBIX_DIR:?}/ldap-ca.pem:/etc/openldap/ldap-ca.pem:ro
+      - ${ZABBIX_DIR:?}/secrets/db_password:/run/zabbix/secrets/db_password:ro
+    networks: [zabbix]
+    logging: *log
+  https:
+    image: *image
+    pull_policy: never
+    container_name: zabbix-https
+    restart: unless-stopped
+    depends_on: {cert: {condition: service_healthy}, frontend: {condition: service_started}}
+    user: ${RUN_AS:?}
+    entrypoint: ["sh", "/opt/proxy.sh"]
+    environment: *env
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - ./proxy.sh:/opt/proxy.sh:ro
+      - ./nginx.conf:/opt/nginx.conf:ro
+      - ./certs:/certs:ro
+    networks:
+      zabbix: {aliases: ["${SITE_NAME:?}"]}
+      lan: {ipv4_address: "${SITE_IP:?}", mac_address: "${SITE_MAC:?}"}
+    healthcheck: {test: ["CMD", "curl", "-fsSk", "-o", "/dev/null", "https://127.0.0.1/"], interval: 1m, timeout: 10s, start_period: 1m, start_interval: 3s}
+    logging: *log
+networks:
+  zabbix: {external: true, name: "${ZABBIX_NETWORK:-zabbix_default}"}
+  lan:
+    driver: macvlan
+    driver_opts: {parent: "${LAN_PARENT:?}"}
+    ipam: {config: [{subnet: "${LAN_SUBNET:?}"}]}

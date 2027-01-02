@@ -39,3 +39,8 @@ render() {
     render
     [[ "$output" == *'not ($programname == "kernel" and ltrim($msg) == "")'* ]]
 }
+
+@test "兩段佇列每次都只處理 1 筆" {
+    render
+    [ "$(grep -o 'queue.dequeueBatchSize="[0-9]*"' <<<"$output")" = $'queue.dequeueBatchSize="1"\nqueue.dequeueBatchSize="1"' ]
+}

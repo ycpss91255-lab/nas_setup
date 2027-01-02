@@ -19,7 +19,7 @@ PUBLISH 保留核對清單。PUBLISH_NO_SUMS 在目的地核對通過後刪除 �
 會先核對成品的 管理員用/SHA256SUMS。目的地要先存在。
 管理員用/SHA256SUMS 列的檔案(可以在子資料夾裡，例如 Linux/wifi-setup-linux.sh)
 和 管理員用/SHA256SUMS 本身會被複製過去，沒有的子資料夾會建立。
-未列入新清單的舊版核對清單、已知平放版檔案和 Windows 資料夾裡的舊腳本會直接刪掉。
+未列入新清單的舊版核對清單、已知平放版檔案、舊的連線說明和 Windows 資料夾裡的舊腳本會直接刪掉。
 內容相同的不動，內容不同的直接換新，不再備份。其他未列入清單的檔案不動。
 換完在目的地再核對一次。
 USAGE
@@ -100,7 +100,7 @@ mkd() {
     [ -d "$1" ] && return 0
     mkd "$(dirname "$1")"
     mkdir "$1"
-    chmod a+rx "$1" 2>/dev/null || true
+    chmod a+rx,g-w "$1" 2>/dev/null || true
 }
 listed() {
     name="$1"; shift
@@ -110,13 +110,39 @@ tmp="$(mktemp -d ./.publish.XXXXXX)"
 trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
 (cd "$tmp" && sha256sum -c 管理員用/SHA256SUMS >/dev/null)
+sig="^# SIG [#] Begin signature block"
+line=0
+changed=0
 for f in "$@"; do
-    chmod a+r "$tmp/$f" 2>/dev/null || true
+    line=$((line + 1))
+    case "$f" in *.ps1) ;; *) continue ;; esac
+    [ -f "$f" ] || continue
+    grep -q "$sig" "$f" || { [ "$?" -eq 1 ] && continue; exit 1; }
+    grep -q "$sig" "$tmp/$f" && continue
+    if ! sed "/$sig/,\$d" "$f" | sed "\$d" | cmp -s - "$tmp/$f"; then
+        echo "錯誤:$f 已簽章，內容有更新，請先重新簽章再發佈" >&2
+        changed=1
+        continue
+    fi
+    cp -f "$f" "$tmp/$f"
+    hash="$(sha256sum "$tmp/$f")"
+    sed -i "${line}s/^[0-9a-f]*/${hash%% *}/" "$tmp/管理員用/SHA256SUMS"
+done
+[ "$changed" -eq 0 ] || exit 1
+for f in "$@"; do
+    chmod a+r,g-w "$tmp/$f" 2>/dev/null || true
     if [ -e "$f" ] && cmp -s "$f" "$tmp/$f"; then continue; fi
     mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
 done
-for f in SHA256SUMS .SHA256SUMS Windows/wifi-setup-windows.ps1 Windows/wifi-mac-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-mac-windows.cmd CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-mac-linux.sh wifi-mac-macos.command wifi-mac-windows.cmd wifi-mac-windows.ps1 *.mobileconfig; do
+for f in SHA256SUMS .SHA256SUMS Windows/wifi-setup-windows.ps1 Windows/wifi-mac-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-mac-windows.cmd CONNECT.md \
+    連線說明.md 連線說明.pdf \
+    Windows/連線說明-Windows.md Windows/連線說明-Windows.pdf \
+    Android/連線說明-Android.md Android/連線說明-Android.pdf \
+    Linux/連線說明-Linux.md Linux/連線說明-Linux.pdf \
+    macOS與iPhone/連線說明-macOS.md macOS與iPhone/連線說明-macOS.pdf \
+    macOS與iPhone/連線說明-iPhone.md macOS與iPhone/連線說明-iPhone.pdf \
+    wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-mac-linux.sh wifi-mac-macos.command wifi-mac-windows.cmd wifi-mac-windows.ps1 *.mobileconfig; do
     case "$f" in Windows/*) [ ! -L Windows ] || continue ;; esac
     if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
         rm "./$f"

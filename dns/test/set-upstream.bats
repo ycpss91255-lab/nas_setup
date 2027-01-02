@@ -104,12 +104,26 @@ root_forward() { awk '/^\. \{/{r=1} r && /^[[:space:]]*forward /{print; exit}' "
 }
 
 @test "set-upstream:同一秒改兩次,備份不會被蓋掉" {
+    printf '#!/bin/sh\nif [ -e "%s/tick" ]; then echo 20260101-000001; else echo 20260101-000000; fi\n' "$T" > "$T/bin/date"
+    printf '#!/bin/sh\ntouch "%s/tick"\n' "$T" > "$T/bin/sleep"
+    chmod +x "$T/bin/date" "$T/bin/sleep"
     cp "$C" "$T/first"
-    u --upstream 198.51.100.53
+    u --upstream 198.51.100.53 --no-restart
     cp "$C" "$T/second"
-    u --upstream 203.0.113.53
-    [ "$(ls "$T"/Corefile.bak-* | wc -l)" -eq 2 ]
-    for b in "$T"/Corefile.bak-*; do cmp -s "$b" "$T/first" || cmp -s "$b" "$T/second"; done
+    u --upstream 203.0.113.53 --no-restart
+    cmp "$T/first" "$C".bak-20260101-000000-*
+    cmp "$T/second" "$C".bak-20260101-000001-*
+}
+
+@test "set-upstream:備份寫入失敗時不暴露半份備份也不留暫存檔" {
+    cp "$C" "$T/before"
+    printf '#!/bin/sh\necho partial > "$3"\nls "%s"/Corefile.bak-* > "%s/visible"\nexit 1\n' "$T" "$T" > "$T/bin/cp"
+    chmod +x "$T/bin/cp"
+    run u --upstream 198.51.100.53 --no-restart
+    [ "$status" -ne 0 ]
+    cmp "$T/before" "$C"
+    [ -f "$T/visible" ] && [ ! -s "$T/visible" ]
+    [ -z "$(ls "$C".* 2>/dev/null)" ]
 }
 
 @test "set-upstream:重新啟動後容器一直重啟時回報失敗" {
@@ -123,4 +137,109 @@ root_forward() { awk '/^\. \{/{r=1} r && /^[[:space:]]*forward /{print; exit}' "
     cd /repo/dns
     found="$(grep -nE '^[[:space:]]*#' Corefile.example compose.yaml set-upstream.sh test/compose.test.yaml | grep -v ':1:#!' || true)"
     [ -z "$found" ] || { echo "$found"; false; }
+}
+
+restore_corefile() { sh /repo/dns/set-upstream.sh restore --corefile "$C" "$@"; }
+
+@test "set-upstream:用法列出 restore" {
+    run u --help
+    [[ "$output" == *"set-upstream.sh restore"* ]]
+}
+
+@test "set-upstream:restore 依檔名從最後一份逐次還原,保留目前權限" {
+    first="$C.bak-20260101-000000-aaaaaa"
+    last="$C.bak-20260101-000000-zzzzzz"
+    cp "$C" "$T/original"
+    u --upstream 198.51.100.53 --no-restart
+    mv "$C".bak-* "$first"
+    cp "$C" "$last"
+    cp "$C" "$T/second"
+    touch -t 202001010000 "$last"
+    sed -i 's/198\.51\.100\.53/203.0.113.53/' "$C"
+    chmod 0600 "$C"
+    run restore_corefile --container test-dns
+    [ "$status" -eq 0 ]
+    [ "$(root_forward)" = "    forward . 198.51.100.53 {" ]
+    cmp "$C" "$T/second"
+    [ "$(stat -c %a "$C")" = 600 ]
+    [ ! -e "$last" ]
+    cmp "$first" "$T/original"
+    grep -qx 'docker restart test-dns' "$T/calls"
+    grep -q '^docker inspect .* test-dns$' "$T/calls"
+    rm "$T/calls"
+    run restore_corefile --no-restart
+    [ "$status" -eq 0 ]
+    cmp "$C" "$T/original"
+    [ ! -e "$T/calls" ]
+    [ -z "$(ls "$C".bak-* 2>/dev/null)" ]
+}
+
+@test "set-upstream:restore 沒有備份時報錯,不改檔也不重啟" {
+    cp "$C" "$T/before"
+    run restore_corefile
+    [ "$status" -eq 1 ]
+    [[ "$output" == *備份* ]]
+    cmp "$C" "$T/before"
+    [ ! -e "$T/calls" ]
+}
+
+@test "set-upstream:restore --dry-run 只顯示差異,保留備份" {
+    cp "$C" "$T/original"
+    u --upstream 198.51.100.53 --no-restart
+    cp "$C" "$T/before"
+    run restore_corefile --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"198.51.100.53"* ]]
+    [[ "$output" == *"192.0.2.1 192.0.2.3"* ]]
+    cmp "$C" "$T/before"
+    cmp "$T/original" "$C".bak-*
+    [ ! -e "$T/calls" ]
+}
+
+@test "set-upstream:restore 重啟後容器異常時保留備份" {
+    cp "$C" "$T/original"
+    u --upstream 198.51.100.53 --no-restart
+    FAKE_STATE="restarting true 3" run restore_corefile
+    [[ "$output" == *檔案已還原*備份保留*重跑* ]]
+    cmp "$C" "$T/original"
+    [ "$status" -ne 0 ]
+    grep -qx 'docker restart dns' "$T/calls"
+    cmp "$T/original" "$C".bak-*
+}
+
+@test "set-upstream:restore 跳過手動備份、空檔與符號連結" {
+    cp "$C" "$T/before"
+    echo manual > "$C.bak-manual"
+    echo invalid > "$C.bak-20260101-000000-abc!23"
+    echo invalid > "$C.bak-20260101-00000x-abc123"
+    touch "$C.bak-20260101-000001-abc123"
+    ln -s "$T/before" "$C.bak-20260101-000002-abc123"
+    run restore_corefile --no-restart
+    [ "$status" -eq 1 ]
+    cmp "$C" "$T/before"
+    [ "$(ls "$C".bak-* | wc -l)" -eq 5 ]
+}
+
+@test "set-upstream:awk 沒有空函式,NAS 的 BusyBox 1.24 不支援" {
+    run grep -nE 'function +[a-z_]+\([^)]*\) *\{ *\}' /repo/dns/set-upstream.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+}
+
+@test "set-upstream:PATH 沒有 docker 時,用 getcfg 找 Container Station 的 docker" {
+    mkdir -p "$T/cs/bin"
+    mv "$T/bin/docker" "$T/cs/bin/docker"
+    printf '#!/bin/sh\n[ "$1 $2 $3 $4" = "container-station Install_Path -f /etc/config/qpkg.conf" ] && echo "%s/cs"\n' "$T" > "$T/bin/getcfg"
+    chmod +x "$T/bin/getcfg"
+    run u --upstream 198.51.100.53
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'docker restart dns' "$T/calls"
+}
+
+@test "set-upstream:容器之前重啟過幾次,不影響判斷這次成功" {
+    printf '#!/bin/sh\ncase "$1" in restart) touch "%s/restarted" ;; inspect) if [ -e "%s/restarted" ]; then echo "running false 0"; else echo "restarting true 3"; fi ;; esac\n' "$T" "$T" > "$T/bin/docker"
+    run u --upstream 198.51.100.53
+    echo "$output"
+    [ "$status" -eq 0 ]
 }

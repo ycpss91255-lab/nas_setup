@@ -30,7 +30,10 @@ check_report() {
     run bash "$script" --lang zh
     [ "$status" = 0 ]
     [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"<== 無線網卡"*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理者* ]]
-    [[ "$output" != *"MAC:"* && "$output" != *"(Wi-Fi)"* && "$output" != *"<== Wi-Fi"* && "$output" != *Wired* && "$output" != *Permanent* && "$output" != *Hostname* ]]
+    local line
+    for line in "${lines[@]}"; do
+        [[ "$line" != "Hostname: "* && "$line" != *" (Wi-Fi) MAC: "* && "$line" != *" (Wired) MAC: "* && "$line" != *"  Permanent MAC: "* && "$line" != *"  <== Wi-Fi" ]]
+    done
     cmp "$T/english" "$file"
     [ ! -e "$desktop_file" ]
 
@@ -74,7 +77,7 @@ Hardware Port: Wi-Fi
 Device: en0
 Ethernet Address: 02:00:00:00:00:02
 
-Hardware Port: USB LAN
+Hardware Port: Wired Permanent Hostname Wi-Fi LAN
 Device: en1
 Ethernet Address: 02:00:00:00:00:03
 PORTS
@@ -87,7 +90,7 @@ case "$1" in
 esac
 SH
     chmod +x "$T/networksetup" "$T/ifconfig"
-    check_report wifi-mac-macos.command en0 en1
+    check_report wifi-mac-macos.command en0 "Wired Permanent Hostname Wi-Fi LAN (en1)"
 }
 
 @test "Linux 沒有 permaddr 而且目前是隨機位址時，標示永久 MAC 未知" {
@@ -98,5 +101,10 @@ SH
     cp "$BATS_TEST_DIRNAME/../templates/wifi-mac-linux.sh" "$T/s.sh"
     run bash "$T/s.sh"
     [ "$status" = 0 ]
+    grep -q 'wlan0 (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: unknown' "$file"
+    rm "$file"
+    run bash "$T/s.sh" --lang zh
+    [ "$status" = 0 ]
+    [[ "$output" == *"永久 MAC 位址：未知"* ]]
     grep -q 'wlan0 (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: unknown' "$file"
 }

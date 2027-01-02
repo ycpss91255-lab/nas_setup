@@ -14,6 +14,7 @@
 - [從外部(公司)連入](#從外部公司連入)
 - [資料夾](#資料夾)
 - [docker](#docker)
+  - [清理 docker 空間](#清理-docker-空間)
 - [GPU](#gpu)
 - [監控網頁](#監控網頁)
 - [改密碼](#改密碼)
@@ -37,10 +38,10 @@
 
 ## Wi-Fi
 
-照 [radius/guide/連線說明.md](radius/guide/連線說明.md) 設定。還沒連上實驗室網路時，向管理員借隨身碟，裡面有一份「連線說明」和一鍵設定檔;在實驗室有線網路裡，也可以用 NAS 網頁的 File Station 到管理員公告的資料夾下載。
+照 [radius/guide/README.md](radius/guide/README.md) 設定。還沒連上實驗室網路時，向管理員借隨身碟，裡面有一份 Wi-Fi 說明和一鍵設定檔;在實驗室有線網路裡，也可以用 NAS 網頁的 File Station 到管理員公告的資料夾下載。
 
 - 用自己的 LDAP 帳號和密碼登入，要先由管理員開通 Wi-Fi 權限。
-- **裝置要先登記**:每台裝置的 MAC 要由管理員加進白名單才連得上。查 MAC 的方法見連線說明的「登記裝置」，關掉隨機 MAC 的方法在各系統的說明裡。
+- **裝置要先登記**:每台裝置的 MAC 要由管理員加進白名單才連得上。查 MAC 的方法見 Wi-Fi 說明的「登記裝置」，關掉隨機 MAC 的方法在各系統的說明裡。
 
 ## 連線
 
@@ -146,6 +147,28 @@ docker run --rm --mount type=bind,src="$HOME/nas-home/",dst=/data ubuntu:24.04 l
 - 系統的 docker(`/run/docker.sock`)只給管理帳號與系統服務，一般帳號連不上。
 - 要用自己的 docker 跑 GitLab CI，見[一般使用者自建 GitLab Runner](doc/gitlab-runner.md)。
 
+### 清理 docker 空間
+
+自己的 docker 不會自動清理，用久了建置快取和舊映像會占滿節點的硬碟，要自己定期清。在要清理的節點執行，不用 `sudo`:
+
+```sh
+docker-clean
+```
+
+- 會先列出目前用量和會刪的項目，輸入 `y` 才刪，直接按 Enter 就取消。
+- **會刪**：建置快取、沒有名稱也沒有容器使用的映像。刪了之後，下次建置會比較慢。
+- **不會動**：容器、volume、有名稱的映像。這些不用時請自己刪。
+- 只清這一台、你自己的 docker，每台節點要各自執行。
+- 找不到 `docker-clean` 時，可以用 [docker-clean.sh](ldap/docker-clean.sh) 裝在自己的目錄，只有自己能用，不用 `sudo`，裝完重新登入:
+
+  ```sh
+  bash docker-clean.sh install
+  ```
+
+- 看裝了哪個版本、會用到哪一份：`docker-clean status`。兩份都有時，通常會用自己目錄那份。兩份版本不同時，會顯示更新自己那份的指令。
+- 移除自己那份：`docker-clean remove`。
+- 連到實驗室主機時預設顯示英文。想看中文，加 `--lang zh`，或自己設定語言（例如 `export LC_MESSAGES=zh_TW.UTF-8`）。
+
 ## GPU
 
 在有 NVIDIA GPU 的 x86 節點，用 docker 跑:
@@ -164,14 +187,17 @@ docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L
 
 ## 監控網頁
 
-瀏覽器開 `http://<NAS IP>:8081`(Zabbix),用 LDAP 帳號密碼登入，可以看到每台機器的 CPU、記憶體、磁碟、網路。
+瀏覽器開 `https://<監控網頁名稱>`(Zabbix),用 LDAP 帳號密碼登入，可以看到每台機器的 CPU、記憶體、磁碟、網路。
+
+- 只能在實驗室網路裡連線。
+- 瀏覽器顯示憑證警告時，先匯入實驗室的 CA 再連，見 [ldap/README.md](ldap/README.md) 的 `trust-lab-ca-browser.sh`。
 
 - 看得到哪些機器、能做什麼，依管理員設定的群組:
 
 | 身分 | 能做什麼 |
 |---|---|
 | 管理員群組 | 看全部機器、管理設定 |
-| 一般群組 | 只能看，只看得到自己能登入的機器 |
+| 一般群組 | 只能看，只看得到自己能登入的機器。看不到問題清單，也不能新增儀表板 |
 | 不在設定的群組 | 不能登入 |
 
 - 群組變更後，下次登入或最慢約 1 小時內生效。
@@ -185,7 +211,7 @@ docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L
 1. 瀏覽器登入 NAS 網頁(網址問管理員)。第一次登入會先出現 QNAP 使用條款，同意後才能進入。
 2. 右上角帳號 → **登入與安全性** → **密碼**。
 3. 改完後，節點正常連得到 NAS 時就用新密碼。節點連不到 NAS、或 NAS 剛恢復時，照上面[30 天期限](#nas-連不上時30-天期限)的規則，可能還是要用舊密碼。
-4. Wi-Fi 和監控網頁也用同一組密碼：手機、電腦存的 Wi-Fi 密碼要一起改，否則一直用舊密碼重試，會被當成登入失敗。改不了的話，照 [radius/guide/連線說明.md](radius/guide/連線說明.md) 重跑一鍵設定、重裝描述檔或手動新增網路，並再關一次這個網路的隨機 MAC;不要直接在 Wi-Fi 清單點這個網路輸入密碼。
+4. Wi-Fi 和監控網頁也用同一組密碼：手機、電腦存的 Wi-Fi 密碼要一起改，否則一直用舊密碼重試，會被當成登入失敗。改不了的話，照 [radius/guide/README.md](radius/guide/README.md) 重跑一鍵設定、重裝描述檔或手動新增網路，並再關一次這個網路的隨機 MAC;不要直接在 Wi-Fi 清單點這個網路輸入密碼。
 
 忘記密碼：找管理員重設。
 

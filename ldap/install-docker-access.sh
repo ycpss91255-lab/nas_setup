@@ -153,7 +153,11 @@ dropin_gid() {
     sed -nE 's/.* -m g:([0-9]+):rw .*/\1/p' "$DROPIN" | head -n1
 }
 
-has_acl() { getfacl -cpn "$2" 2>/dev/null | grep -q "^group:$1:"; }
+has_acl() {
+    local out
+    out="$(getfacl -cpn "$2" 2>/dev/null)" || die "getfacl 讀不到 $2,無法確認 ACL"
+    grep -q "^group:$1:" <<< "$out"
+}
 
 drop_acl() {
     has_acl "$1" "$2" || return 0
@@ -234,7 +238,7 @@ named_acl() {
     [ -n "$1" ] && [ -S "$1" ] || return 0
     local out
     if command -v getfacl >/dev/null; then
-        out="$(getfacl -cpn "$1" 2>/dev/null)" || { echo "(getfacl 讀不到 $1)"; return 0; }
+        out="$(getfacl -cpn "$1" 2>/dev/null)" || die "getfacl 讀不到 $1,無法確認 ACL"
         grep -E '^(user|group):[^:]+:' <<< "$out" || true
     elif [[ "$(ls -ld "$1")" =~ ^.{10}\+ ]]; then
         echo "(沒有 getfacl,看不到內容)"

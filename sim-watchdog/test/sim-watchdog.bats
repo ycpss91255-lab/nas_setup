@@ -1387,3 +1387,28 @@ END
     calls UserLogin 2
     grep -F "\"Input_Passwd\":\"$(printf %s replaced | base64)\"" "$S/curl.log"
 }
+
+@test "login-test 回傳登入結果，只在成功時登出，不碰監控狀態" {
+    mkdir "$S/install/state/lock"
+    echo original > "$state"
+    echo keep > "$S/install/state/cookies"
+    cp -a "$S/install/state" "$S/before"
+    expected=0
+    for result in ok timeout fail locked unknown; do
+        echo "$result" > "$S/login"
+        : > "$S/curl.log"
+        run bash "$script" login-test "$S/conf"
+        [ "$status" -eq "$expected" ]
+        [ "$(grep -c UserLogin "$S/curl.log")" -eq 1 ]
+        if [ "$expected" -eq 0 ]; then
+            grep -F UserLogout "$S/curl.log"
+        else
+            ! grep -F UserLogout "$S/curl.log" || false
+        fi
+        diff -r "$S/before" "$S/install/state"
+        [ ! -e "$S/ping.log" ]
+        [ ! -s "$S/syslog.log" ]
+        [ ! -e "$events" ]
+        expected=$((expected + 1))
+    done
+}

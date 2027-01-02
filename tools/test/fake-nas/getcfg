@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$*" = "container-station Install_Path -f /etc/config/qpkg.conf" ] || exit 1
+echo /opt/container-station
