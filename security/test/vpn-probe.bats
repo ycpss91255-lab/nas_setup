@@ -46,6 +46,22 @@ probe() {
 
 has() { [[ $output == *"$1"* ]]; }
 
+simulate() {
+    run timeout 60 python3 -c '
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("probe", "/repo/security/vpn-probe.py")
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+route, neighbour, udp, tcp = sys.argv[1:5]
+probe.udp = lambda address, port: "closed" if port in (40001, 40002) and udp == "closed" else udp
+probe.tcp = lambda address, port: tcp if port == 1723 or udp == "silent" else "closed"
+probe.subprocess.run = lambda command, **options: subprocess.CompletedProcess(
+    command, 0, route if "route" in command else neighbour, "")
+sys.exit(probe.main(sys.argv[5:]))
+' "$@"
+    printf '%s\n' "$output"
+}
+
 @test "port 全部關閉是沒看到，結束碼 0" {
     probe --targets 127.0.0.2
     [ "$status" = 0 ]
@@ -124,6 +140,7 @@ has() { [[ $output == *"$1"* ]]; }
     printf 'ADMIN_USER=x\nALLOW=127.0.0.2,*,tail*\n' > "$T/check.conf"
     probe --config "$T/check.conf" --targets 127.0.0.2
     [ "$status" = 0 ]
+    has '127.0.0.2  有  tailscale  -  已允許'
     [[ ${output#*## 已允許} == *'127.0.0.2  tailscale'* ]]
 }
 
@@ -137,7 +154,7 @@ has() { [[ $output == *"$1"* ]]; }
 @test "沒指定目標、公開位址、名稱或太大的網段都不探測" {
     probe
     [ "$status" = 2 ]
-    for bad in 8.8.8.8 host-a 10.0.0.0/8 8.8.8.0/30 '127.0.0.2,' ::1; do
+    for bad in 8.8.8.8 host-a 10.0.0.0/8 8.8.8.0/30 '127.0.0.2,' ::1 0.0.0.0 169.254.1.2 192.0.2.1 255.255.255.255 127.0.0.9/30; do
         probe --targets "$bad"
         [ "$status" = 2 ]
         [[ $output != *'##'* ]]
@@ -171,4 +188,34 @@ has() { [[ $output == *"$1"* ]]; }
     PATH="$T/bin:$PATH" VPN_SCAN_ROOT=$T/root run bash "$T/repo/security/vpn-scan.sh"
     printf '%s\n' "$output"
     has $'RUN\tport\t-\t40100/udp'
+}
+
+@test "同一區網沒回應也沒有鄰居紀錄的位址不列出，但要寫出數量" {
+    simulate "dev eth0" "" silent silent --targets 10.0.0.0/30
+    [ "$status" = 1 ]
+    has '2 個位址沒有回應也沒有鄰居紀錄，未列出'
+    has '總共 0 台'
+}
+
+@test "經過路由器的網段和單一位址沒回應時一定列出" {
+    simulate "via gateway" "" silent silent --targets 10.0.0.0/30
+    has '10.0.0.2  沒看到  -  ?  無法判斷'
+    has '總共 2 台'
+    simulate "dev eth0" "" silent silent --targets 10.0.0.1/32
+    has '10.0.0.1  沒看到  -  ?  無法判斷'
+}
+
+@test "TCP 的 VPN port 沒有回應不能算全部關閉" {
+    simulate "dev eth0" "" closed silent --targets 10.0.0.1
+    [ "$status" = 1 ]
+    has '10.0.0.1  沒看到  -  -  無法判斷'
+}
+
+@test "port 清單沒有 VPN 項目時不探測" {
+    mkdir -p "$T/repo"
+    cp /repo/security/vpn-probe.py "$T/repo/"
+    : > "$T/repo/vpn-ports.conf"
+    run python3 "$T/repo/vpn-probe.py" --targets 127.0.0.2
+    [ "$status" = 2 ]
+    [[ $output != *'##'* ]]
 }
