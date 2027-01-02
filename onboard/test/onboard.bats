@@ -1269,3 +1269,14 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$status" -eq 0 ]
     grep -Eq '^onboard/verify\.sh .*--device-group example-group( |$)' "$T/log/steps"
 }
+
+@test "onboard here:jump 類別的 verify 跳過 mdns,其他類別不跳過" {
+    run h --class jump
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -Eq -- '--skip [^ ]*,mdns( |$)|--skip mdns( |,)'
+    : > "$T/log/steps"
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/verify.sh' "$T/log/steps"
+    ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q mdns || false
+}
