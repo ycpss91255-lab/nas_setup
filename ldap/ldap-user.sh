@@ -563,21 +563,35 @@ same_group() {
     [ "$(vals cn <<< "$o")" = "$2" ]
 }
 
+restore_free() {
+    local o
+    o="$(q -b "$PEOPLE" "(uid=$1)" dn)" || exit 1
+    [ -z "$o" ] || die "帳號 $1 已經存在"
+    o="$(q -b "$PEOPLE" "(uidNumber=$2)" dn)" || exit 1
+    [ -z "$o" ] || die "uidNumber $2 已經存在"
+    [ -n "$3" ] || return 0
+    o="$(q -b "$BASE" "(sambaSID=$3)" dn)" || exit 1
+    [ -z "$o" ] || die "sambaSID $3 已經存在"
+}
+
+restore_members() {
+    local o dn
+    o="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(memberUid=$1))" dn)" || exit 1
+    while IFS= read -r dn; do
+        [ -z "$dn" ] || in_list "$2" "$dn" || die "備份以外的群組仍列有 $1,沒有修改;先移出再還原:$dn"
+    done < <(vals dn <<< "$o")
+}
+
 do_restore() {
     local u="${RESTORE[0]}" uidn="${RESTORE[1]}" sid="${RESTORE[2]}" gid="${RESTORE[3]}" o g primary="" pname=""
     local -a groups=() todo=()
-    o="$(q -b "$PEOPLE" "(uid=$u)" dn)"
-    [ -z "$o" ] || die "帳號 $u 已經存在"
-    o="$(q -b "$PEOPLE" "(uidNumber=$uidn)" dn)"
-    [ -z "$o" ] || die "uidNumber $uidn 已經存在"
-    if [ -n "$sid" ]; then
-        o="$(q -b "$BASE" "(sambaSID=$sid)" dn)"
-        [ -z "$o" ] || die "sambaSID $sid 已經存在"
-    fi
+    local okdn=""
+    restore_free "$u" "$uidn" "$sid"
     for g in "${RESTORE[@]:4}"; do
         [ "${g%% *}" != "$gid" ] || primary="${g#* }"
         if ! same_group "${g%% *}" "${g#* }"; then warn "群組 ${g#* }(gid ${g%% *})已不存在或已換成別的群組，跳過"; continue; fi
         groups+=("$g")
+        okdn+="$G_DN"$'\n'
         if in_list "$G_MEMBERS" "$u"; then log "$u 已經在 ${g#* },跳過"; continue; fi
         todo+=("$g")
     done
@@ -591,9 +605,12 @@ do_restore() {
             [ -n "$pname" ] || die "找不到主要群組(gid $gid),沒有修改"
         fi
     fi
+    restore_members "$u" "$okdn"
     local names; names="無、"; [ ${#groups[@]} -eq 0 ] || names="$(printf '%s、' "${groups[@]#* }")"
     confirm "將還原 $u(uid $uidn),主要群組:${pname:-無}(gid ${gid:-無}),群組:${names%、}"
     [ -z "$gid" ] || same_group "$gid" "$pname" || die "主要群組 $pname(gid $gid)在確認期間有變動，沒有修改"
+    restore_free "$u" "$uidn" "$sid"
+    restore_members "$u" "$okdn"
     ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組。若之後查得到這個帳號，請先核對 uid 是不是 $uidn,再決定要不要補群組"
     local QUERY_STATUS="帳號 $u 可能已還原，群組尚未加入" bad=""
     lookup_user "$u"
