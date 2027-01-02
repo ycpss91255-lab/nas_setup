@@ -17,6 +17,6 @@ mkdir "$WORKDIR/home" "$WORKDIR/tmp"
 MOUNT=()
 [ -z "${IN_DOCKER_MOUNT:-}" ] || MOUNT=(-v "$IN_DOCKER_MOUNT:$IN_DOCKER_MOUNT")
 docker build -q -t "$IMAGE" --build-arg "UID=$U" --build-arg "GID=$G" test/in-docker >/dev/null
-docker run --rm --init --user "$U:$G" "${GROUP[@]}" \
+docker run --rm --init --network host --user "$U:$G" "${GROUP[@]}" \
     -v "$SOCK:/var/run/docker.sock" -v /etc/localtime:/etc/localtime:ro -v "$PWD:$PWD" -v "$WORKDIR:$WORKDIR" "${MOUNT[@]}" -w "$PWD" \
     -e TINI_KILL_PROCESS_GROUP=1 -e "HOME=$WORKDIR/home" -e "TMPDIR=$WORKDIR/tmp" "$IMAGE" bash "$@"
