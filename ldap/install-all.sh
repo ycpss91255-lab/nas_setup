@@ -36,9 +36,9 @@
 #                          只要能登入這些機器並有 sudo(屬於 --sudo-groups 的群組)
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組(交給 install-sssd-ldap.sh),預設用選單勾選
-#   --tls-reqcert MODE     NAS 的 LDAP 憑證檢查(交給 install-sssd-ldap.sh):never|allow|try|demand,
-#                          沒給就用那支的預設;目標機器已用 install-ldap-ca.sh
-#                          裝好 CA 時不用給,會自動沿用
+#   --tls-reqcert MODE     NAS 的 LDAP 憑證檢查(交給 install-sssd-ldap.sh):demand|hard,
+#                          沒給就用那支的預設(hard);目標機器和這台電腦都要先用
+#                          install-ldap-ca.sh 裝好 CA
 #   --merge-to-ldap LIST   同名本機帳號併入 LDAP,逗號分隔(交給第 1、2 步);
 #                          不能包含 --ldap-admin(第 2 步要用它登入)
 #   --personal F:P         預設 homes:nas-home(交給 install-nas-folders.sh),可重複
@@ -170,7 +170,7 @@ if [ ${#PERSONAL[@]} -eq 0 ] && [ ${#SHARED[@]} -eq 0 ]; then
 fi
 if [ ${#SHARED_GROUPS[@]} -eq 0 ] && [ -n "$CFG_SHARED_GROUPS" ]; then IFS=',' read -ra SHARED_GROUPS <<< "$CFG_SHARED_GROUPS"; fi
 [ -n "$TLS_REQCERT" ]  || TLS_REQCERT="$CFG_TLS_REQCERT"
-case "$TLS_REQCERT" in ""|never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+case "$TLS_REQCERT" in ""|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
 [ "$CFG_YES" != "1" ] || YES=(--yes)
 [ -n "$SYSLOG" ] || SYSLOG="$CFG_SYSLOG"
 [ -n "$TZONE" ]  || TZONE="${CFG_TIMEZONE:-none}"

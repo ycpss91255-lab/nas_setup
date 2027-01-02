@@ -28,7 +28,8 @@
 #                          沒寫 SCAN_USER 會問,沒有預設值
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
-#   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
+#   --tls-reqcert MODE     demand|hard。預設 hard;CA 讀 /etc/ssl/nas-ldap-ca.pem,
+#                          其他路徑用環境變數 LDAPTLS_CACERT
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
 # 有機器被跳過或失敗時,結束碼是 1;他沒留下東西的機器不算。
@@ -47,7 +48,8 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 MIN_ID="1000000"          # LDAP ids start here; never touch anything below
 LDAP_PORT="636"
-TLS_REQCERT="allow"
+TLS_REQCERT="hard"
+LAB_CA="${LDAPTLS_CACERT:-/etc/ssl/nas-ldap-ca.pem}"
 TARGET_USER=""
 NAS_ARG=""; NAS_USER=""; LDAP_HOST=""; LDAP_DOMAIN=""
 BASE_DN=""; USER_BASE=""
@@ -59,6 +61,11 @@ SO=()
 REASON=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
+msg() { case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in zh*) printf '%s' "$1" ;; *) printf '%s' "$2" ;; esac; }
+check_lab_ca() {
+    [ -r "$LAB_CA" ] || die "$(msg "讀不到實驗室 LDAP CA:${LAB_CA}(用 install-ldap-ca.sh 安裝,或設 LDAPTLS_CACERT),沒有修改任何東西" \
+        "cannot read the lab LDAP CA: ${LAB_CA} (install it with install-ldap-ca.sh or set LDAPTLS_CACERT); nothing was changed")"
+}
 warn() { echo "警告:$*" >&2; }
 log()  { echo "==> $*"; }
 usage() { sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'; exit "${1:-1}"; }
@@ -276,7 +283,7 @@ ldap_query_as() {
     local dn="$1" pw="$2"; shift 2
     local pwf rc=0; pwf="$(mktemp -p "${WORK:-${TMPDIR:-/tmp}}")"; chmod 600 "$pwf"
     printf '%s' "$pw" > "$pwf"
-    LDAPTLS_REQCERT="$TLS_REQCERT" ldapsearch -x -LLL -o ldif-wrap=no \
+    LDAPTLS_REQCERT="$TLS_REQCERT" LDAPTLS_CACERT="$LAB_CA" ldapsearch -x -LLL -o ldif-wrap=no \
         -H "ldaps://${LDAP_HOST}:${LDAP_PORT}" -D "$dn" -y "$pwf" "$@" || rc=$?
     rm -f "$pwf"
     return "$rc"
@@ -476,6 +483,7 @@ remote_main() {
     [ -t 0 ] || die "需要互動式終端機"
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"
     check_ssh_version
+    check_lab_ca
     WORK="$(mktemp -d /tmp/ldap-user-rm.XXXXXX)"; chmod 700 "$WORK"
     cleanup_on_exit cleanup
     printf '#!/bin/sh\nexec cat "$PW_FILE"\n' > "${WORK}/askpass"; chmod 700 "${WORK}/askpass"
@@ -555,7 +563,7 @@ main() {
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    case "$TLS_REQCERT" in demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
     [ -n "$NAS_ARG" ]     || NAS_ARG="$CFG_NAS"
     [ -n "$LDAP_DOMAIN" ] || LDAP_DOMAIN="$CFG_DOMAIN"
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi

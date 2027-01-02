@@ -146,8 +146,9 @@ load_config() {
 ldap_ca_file() { if [ -n "$LDAPCA" ]; then printf '%s' "$LDAPCA"; elif [ -n "$(cfg LDAP_CA)" ]; then home_path "$(cfg LDAP_CA)"; fi; }
 
 check_ldap_ca() {
+    case "$(cfg TLS_REQCERT)" in ""|demand|hard) ;; *) die "TLS_REQCERT 要是 demand 或 hard(現在是 $(cfg TLS_REQCERT))" ;; esac
     [ -n "$(cfg LDAP_CA)" ] || [ -n "$LDAPCA" ] || return 0
-    case "$(cfg TLS_REQCERT)" in demand|hard) ;; *) die "有 LDAP_CA 時 TLS_REQCERT 要是 demand 或 hard(現在是 $(cfg TLS_REQCERT allow))" ;; esac
+    [ -n "$(cfg TLS_REQCERT)" ] || die "有 LDAP_CA 時 TLS_REQCERT 要是 demand 或 hard(現在沒有設定)"
     [ -r "$(ldap_ca_file)" ] || die "讀不到 LDAP_CA:$(ldap_ca_file)"
 }
 
@@ -484,6 +485,9 @@ here_main() {
     load_config
     check_one
     plan_steps
+    local lab_ca="${ONBOARD_LAB_CA:-/etc/ssl/nas-ldap-ca.pem}"
+    [ "$DRY" -eq 1 ] || [ -n "$(ldap_ca_file)" ] || [[ " ${todo[*]} " != *" ldap "* ]] || [ -r "$lab_ca" ] \
+        || die "沒有設定 LDAP_CA,這台也沒有實驗室 LDAP CA($lab_ca);沒有修改任何東西"
     if [ "$IN_UNIT" -eq 1 ]; then unit_start
     else
         check_bind_file
