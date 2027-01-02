@@ -940,3 +940,16 @@ assert set(t)=={"triggerid","tags","recovery_mode","recovery_expression"}, t'
     [[ "$output" == *"warning: "*"Space is critically low"* ]]
     q 'assert d["exit"]==0 and not find("triggerprototype.update"), d["exit"]'
 }
+
+@test "setup remove 把磁碟 trigger prototype 的標籤與恢復條件改回套用前" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert d["exit"]==0, d["exit"]
+applied=d["applied"]["triggerprototype"][0]
+assert {"tag":"lab-mail","value":"disk-full"} in applied["tags"] and applied["recovery_mode"]=="1", applied
+first, last = d["initial"]["triggerprototype"][0], d["state"]["triggerprototype"][0]
+for field in ("tags", "recovery_mode", "recovery_expression"):
+    assert last[field]==first[field], (field, last[field], first[field])'
+}

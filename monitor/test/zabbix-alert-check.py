@@ -200,6 +200,12 @@ def snapshot(auth):
     data["trigger"] = [{"hosts": [h["host"] for h in t["hosts"]], "description": t["description"],
                         "status": t["status"],
                         "dependencies": sorted(d["description"] for d in t["dependencies"])} for t in triggers]
+    data["triggerprototype"] = call("triggerprototype.get", {
+        "output": ["description", "status", "recovery_mode", "recovery_expression"], "selectTags": ["tag", "value"],
+        "expandExpression": True, "inherited": False,
+        "filter": {"description": "Linux: FS [{#FSNAME}]: Space is critically low"}}, auth)
+    for prototype in data["triggerprototype"]:
+        prototype.pop("triggerid", None)
     for dashboard in data["dashboard"]:
         for page in dashboard["pages"]:
             for widget in page["widgets"]:
