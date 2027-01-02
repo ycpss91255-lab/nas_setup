@@ -226,7 +226,8 @@ routine_as web \
     "$(access 'POST /api_jsonrpc.php' 200 880003)" \
     "$(access 'POST /zabbix.php?action=user.login' 200 880004)" \
     "$(access "$NOTIFY&x=1" 200 880005)" \
-    "$(health 127.0.0.1 200 880006)"
+    "$(health 127.0.0.1 200 880006)" \
+    "192.0.2.9 $AT \"POST /zabbix.php?action=widget.problems.view HTTP/1.1\" 200 880011 \"-\" \"curl/8.23.0\" \"-\""
 routine_as frontend \
     "$(health 127.0.0.1 200 990007)" \
     "$(access "$NOTIFY" 200 990008)" \
@@ -264,7 +265,7 @@ ALL=(MARK-DNS-INFO MARK-DNS-QUERY MARK-DNS-ERR MARK-PG-LOG MARK-PG-ERR MARK-PG-F
 check "接收端恢復後補送暫存的紀錄" yes "$(wait_for "${ALL[@]}" && echo yes || echo no)"
 sleep 3
 
-KEEPS=("KEEP-CKPT-WAL" "checkpoint starting: shutdown immediate" "KEEP-DB-ERR" "KEEP-HK-TAIL" "KEEP-FETCH" "KEEP-SUPPORTED" "KEEP-UNSUPPORTED" " 880001 " " 880002 " " 880003 " " 880004 " " 880005 " " 880006 " " 880007 " " 880008 " " 880009 " " 880010 ")
+KEEPS=("KEEP-CKPT-WAL" "checkpoint starting: shutdown immediate" "KEEP-DB-ERR" "KEEP-HK-TAIL" "KEEP-FETCH" "KEEP-SUPPORTED" "KEEP-UNSUPPORTED" " 880001 " " 880002 " " 880003 " " 880004 " " 880005 " " 880006 " " 880007 " " 880008 " " 880009 " " 880010 " " 880011 ")
 check "非例行的 Zabbix 紀錄都有送到" yes "$(wait_for "${KEEPS[@]}" && echo yes || echo no)"
 sleep 3
 for m in "${KEEPS[@]}"; do
