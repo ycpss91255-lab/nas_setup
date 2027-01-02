@@ -35,6 +35,23 @@ exec 9>>expiry-reminder.lock
 marker=expiry-reminder.empty
 now="${EXPIRY_TODAY:-$(date +%F)} $(date +%H:%M)"
 valid=0
+
+send_recovery() {
+    local since back
+    since=$(sed -n 1p "$marker")
+    back=$(sed -n 's/^back //p' "$marker")
+    if [[ -z $back ]]; then
+        back=$now
+        printf 'back %s\n' "$back" >> "$marker"
+    fi
+    if send_reminder "Expiry reminder: the item list is back (missing or empty since $since, recovered $back)."; then
+        rm -f "$marker"
+    fi
+}
+
+if [[ -e $marker && -n $(sed -n '/^back /p' "$marker") ]]; then
+    send_recovery
+fi
 if [[ ! -f expiry-items.conf ]] || ! exec 8< expiry-items.conf; then
     exec 8< /dev/null
 fi
@@ -46,10 +63,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     seconds=$(date_seconds "$expiry") || continue
     if (( ! valid )); then
         valid=1
-        if [[ -e $marker ]] &&
-            send_reminder "Expiry reminder: the item list is back (missing or empty since $(< "$marker"), recovered $now)."; then
-            rm -f "$marker"
-        fi
+        [[ ! -e $marker ]] || send_recovery
     fi
     days=$(( (seconds - today) / 86400 ))
 
@@ -83,8 +97,10 @@ PY
     done
 done <&8
 
-if [[ $valid == 0 && ! -e $marker ]]; then
-    if send_reminder 'Expiry reminder: the item list is missing or empty.'; then
-        printf '%s\n' "$now" > "$marker"
+if [[ $valid == 0 ]]; then
+    [[ -e $marker ]] || printf '%s\n' "$now" > "$marker"
+    if [[ -z $(sed -n '/^sent$/p;/^back /p' "$marker") ]] &&
+        send_reminder 'Expiry reminder: the item list is missing or empty.'; then
+        echo sent >> "$marker"
     fi
 fi
