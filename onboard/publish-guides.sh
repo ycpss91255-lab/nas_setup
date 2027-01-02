@@ -64,6 +64,7 @@ readable "$CONF_CA"
 [[ -d $CONF_GUIDE && -r $CONF_GUIDE ]] || die "讀不到 Wi-Fi 說明資料夾:$CONF_GUIDE"
 
 readable "$here/user-ssh-key.sh"
+readable "$here/user-ssh-key.ps1"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 collect=(--hosts "${cfg[SSH_HOSTS]}")

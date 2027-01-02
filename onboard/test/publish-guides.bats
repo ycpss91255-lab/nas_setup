@@ -78,6 +78,7 @@ snapshot() {
     guides
     cmp "$T/template" "$T/nas/a/README.pdf"
     cmp /repo/onboard/user-ssh-key.sh "$T/nas/a/user-ssh-key.sh"
+    cmp /repo/onboard/user-ssh-key.ps1 "$T/nas/a/user-ssh-key.ps1"
     (cd "$T/local" && sha256sum -c 管理員用/SHA256SUMS)
     (cd "$T/remote" && sha256sum -c "$T/local/管理員用/SHA256SUMS")
     [ ! -e "$T/remote/管理員用/SHA256SUMS" ]
@@ -286,9 +287,9 @@ add_signature() {
     ! getfacl -cn "$T/nas/a/README.md" | grep -q 5300 || false
 }
 
-@test "只有擁有者不同時預演列出更新，正式發佈修復資料夾和四份檔案" {
+@test "只有擁有者不同時預演列出更新，正式發佈修復資料夾和五份檔案" {
     guides
-    for path in "$T/nas/a" "$T/nas/a/"{README.md,README.pdf,known_hosts,user-ssh-key.sh}; do
+    for path in "$T/nas/a" "$T/nas/a/"{README.md,README.pdf,known_hosts,user-ssh-key.sh,user-ssh-key.ps1}; do
         chown nobody "$path"
         run guides --dry-run
         [ "$status" -eq 0 ]

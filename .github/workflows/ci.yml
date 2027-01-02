@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      onboard-windows: ${{ steps.diff.outputs.onboard-windows }}
       radius-macos: ${{ steps.diff.outputs.radius-macos }}
       radius-windows: ${{ steps.diff.outputs.radius-windows }}
     steps:
@@ -80,6 +81,34 @@ jobs:
         env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/fleet-run.sh
+
+  onboard-windows:
+    needs: changes
+    if: needs.changes.outputs.onboard-windows != 'false'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-PackageProvider NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
+          Install-Module Pester -RequiredVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.5.0
+          $c = New-PesterConfiguration
+          $c.Run.Path = 'onboard/test/user-ssh-key.Tests.ps1'
+          $c.Run.PassThru = $true
+          $c.Output.Verbosity = 'Detailed'
+          $r = Invoke-Pester -Configuration $c
+          if (!$r.TotalCount -or $r.PassedCount -ne $r.TotalCount -or $r.SkippedCount -or $r.Result -ne 'Passed') {
+              throw 'Windows tests did not all pass, or some were skipped'
+          }
+      - shell: powershell
+        env:
+          LAB_RUNNER: ${{ runner.environment }}
+        run: .\onboard\test\user-ssh-key.e2e.ps1
 
   monitor:
     runs-on: ubuntu-latest
@@ -212,7 +241,7 @@ jobs:
 
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, monitor, services, radius-macos, radius-windows]
+    needs: [changes, harness, onboard, onboard-windows, monitor, services, radius-macos, radius-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -221,7 +250,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, sys
-          may_skip = {"radius-macos", "radius-windows"}
+          may_skip = {"onboard-windows", "radius-macos", "radius-windows"}
           bad = False
           for name, job in json.loads(os.environ["RESULTS"]).items():
               result = job["result"]

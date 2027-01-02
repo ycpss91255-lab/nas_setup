@@ -377,18 +377,26 @@ sudo bash onboard/cleanup-orphans.sh here
 
 ## 使用者設定 SSH key
 
-從 NAS 下載整個 `lab-info/ssh/<代號>/` 資料夾，在自己的 Linux 或 macOS 電腦上進入該資料夾執行一行指令。
+從 NAS 下載整個 `lab-info/ssh/<代號>/` 資料夾，進入該資料夾。Linux 或 macOS 執行以下指令。
 
 ```bash
 bash user-ssh-key.sh
 ```
 
+個人 Windows 電腦請在 Windows PowerShell 5.1 執行下列指令。**公司管理的電腦請勿使用這行指令，也不要執行未簽章的腳本，請依下方手動步驟設定。**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\user-ssh-key.ps1
+```
+
+Windows 腳本的訊息依系統語言顯示中文或英文，其他語言用英文。要指定時在最後加上 `--lang en` 或 `--lang zh`。
+
 預設執行 `setup`，讀取腳本旁 `README.md` 的「完整名稱」欄。確認主機、帳號和公鑰路徑後，腳本會逐台試用金鑰登入，只為需要的主機安裝公鑰。完成後可用 `ssh <短名稱>` 連線。
 
 - `~/.ssh/config.d/lab-hosts.conf` 只有一個登入帳號時會沿用，否則會詢問。直接按 Enter 採用本機帳號。
 - 優先沿用這份說明中主機共用的唯一金鑰，須有對應的 `.pub`。沒有重疊主機時，`setup` 會查看整份設定。若無法沿用，會從 `~/.ssh` 選取成對的金鑰。只有一組就直接用，多組時列出選單，沒有時建立 `~/.ssh/id_ed25519`，不覆寫既有檔案。
-- 腳本會用說明旁的 `known_hosts` 驗證主機，設定成功後將缺少的行加入本機 `~/.ssh/known_hosts`。兩處都沒有紀錄時，請先向管理員核對指紋再接受。主機金鑰不符時請找管理員。
-- OpenSSH 8.4 起可輸入一次共用登入密碼。直接按 Enter、讀不到密碼或版本較舊時，由 SSH 逐台詢問。共用密碼在首次密碼登入成功前遭拒時，腳本會立即停止，不更新連線設定，結束碼為 1。其他主機失敗時會繼續，結束碼為 3，可排除問題後重跑。
+- 腳本會用說明旁的 `known_hosts` 驗證主機，設定成功後將缺少的行加入本機 `~/.ssh/known_hosts`。兩處和系統的 `ssh_known_hosts` 都沒有紀錄時，請先向管理員核對指紋再接受。主機金鑰不符時請找管理員。
+- Linux、macOS 的 OpenSSH 8.4 起及 Windows 的 OpenSSH 8.6 起可輸入一次共用登入密碼。Windows 無法確認電腦管理狀態時也會逐台詢問。直接按 Enter、讀不到密碼或版本較舊時，由 SSH 逐台詢問。共用密碼在首次密碼登入成功前遭拒時，腳本會立即停止，不更新連線設定，結束碼為 1。其他主機失敗時會繼續，結束碼為 3，可排除問題後重跑。
 
 從專案根目錄執行時可明確指定帳號、說明與私鑰路徑。只會傳送對應的 `.pub`。要另建金鑰，將 `--key` 換成 `--new`。加上 `--yes` 略過操作確認時，須指定帳號與金鑰。
 
@@ -401,6 +409,50 @@ bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/REA
 ```bash
 bash user-ssh-key.sh remove
 ```
+
+個人 Windows 電腦可用下列指令移除。需要指定金鑰時加上 `-Key "$env:USERPROFILE\.ssh\key-a"`。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\user-ssh-key.ps1 remove
+```
+
+### Windows 手動設定
+
+1. 在 PowerShell 建立金鑰並依提示輸入保護密碼。有現成金鑰可沿用，請勿覆寫。
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh"
+   ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\key-a"
+   Get-Content "$env:USERPROFILE\.ssh\key-a.pub"
+   ```
+
+2. 複製上面顯示的整行公鑰，只複製 `.pub` 的內容。將 `user-a` 和 `host-a.example.org` 換成自己的帳號與說明中的完整名稱。第一次連線請先向管理員核對指紋，確認相符才接受。
+
+   ```powershell
+   ssh -l user-a host-a.example.org
+   ```
+
+3. 在遠端執行下列指令。將公鑰貼到 `authorized_keys` 的獨立一行，已有相同行就略過。儲存後用 `exit` 登出，每台主機各做一次。
+
+   ```bash
+   mkdir -p ~/.ssh
+   chmod 700 ~/.ssh
+   touch ~/.ssh/authorized_keys
+   chmod 600 ~/.ssh/authorized_keys
+   vi ~/.ssh/authorized_keys
+   ```
+
+4. 在本機編輯 `$env:USERPROFILE\.ssh\config`，以 UTF-8 無 BOM 儲存，檔名不加 `.txt`。每台主機各寫一段，放在 `Host *` 之前，將 `local-user` 換成 Windows 使用者資料夾名稱。
+
+   ```sshconfig
+   Host host-a host-a.example.org
+       HostName host-a.example.org
+       User user-a
+       IdentityFile "C:/Users/local-user/.ssh/key-a"
+       IdentitiesOnly yes
+   ```
+
+5. 執行 `ssh host-a` 確認可登入。移除時先逐台登入，用 `vi ~/.ssh/authorized_keys` 只刪除與該 `.pub` 完全相同的行，再刪除本機 `config` 中對應的 `Host` 區塊，保留本機金鑰。
 
 ## 參考
 
@@ -1044,13 +1096,13 @@ bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > acces
 bash onboard/ssh-guide.sh hostkeys --hosts hosts --domain example.org > known_hosts
 ```
 
-`build` 必須指定 `--known-hosts`，不接受雜湊、標記或逗號分隔的主機清單。每組的 `known_hosts` 只保留該組「完整名稱」欄列出的主機，缺少公鑰時會警告。每個代號會重建 `out/<代號>/README.md`，並將 `ssh-guide.sh` 旁的 `user-ssh-key.sh` 複製到同一個輸出資料夾。將 `convert-guide` 換成自己的轉檔指令。標準輸入的 tar 只包含對照檔中各代號的 `<代號>/README.md`，標準輸出須回傳含對應 `<代號>/README.pdf` 的 tar。省略 `--pdf-cmd` 時只產生 Markdown、腳本和 `known_hosts`，並移除該代號舊的 `README.pdf`。其他檔案會保留。
+`build` 必須指定 `--known-hosts`，不接受雜湊、標記或逗號分隔的主機清單。每組的 `known_hosts` 只保留該組「完整名稱」欄列出的主機，缺少公鑰時會警告。每個代號會重建 `out/<代號>/README.md`，並將 `ssh-guide.sh` 旁的 `user-ssh-key.sh` 和 `user-ssh-key.ps1` 複製到同一個輸出資料夾。將 `convert-guide` 換成自己的轉檔指令。標準輸入的 tar 只包含對照檔中各代號的 `<代號>/README.md`，標準輸出須回傳含對應 `<代號>/README.pdf` 的 tar。省略 `--pdf-cmd` 時只產生 Markdown、腳本和 `known_hosts`，並移除該代號舊的 `README.pdf`。其他檔案會保留。
 
 ```bash
 bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --known-hosts known_hosts --out out --pdf-cmd convert-guide
 ```
 
-發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md`、`README.pdf`、`known_hosts` 和 `user-ssh-key.sh`。更新時先關閉該代號子資料夾的群組存取權，四份檔案的 ACL 都設定成功後才重新開放。
+發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md`、`README.pdf`、`known_hosts`、`user-ssh-key.sh` 和 `user-ssh-key.ps1`。更新時先關閉該代號子資料夾的群組存取權，五份檔案的 ACL 都設定成功後才重新開放。
 
 發布和預覽都須用 `--gid-host` 指定與 NAS 使用相同 GID 的 SSSD 主機。工作站會透過 SSH 一次查詢所有群組，缺少群組或 GID 非純數字時會在連線 NAS 前停止。先用 `--dry-run` 預覽查詢指令與使用 `<gid:代號>` 佔位的 NAS 指令，確認後移除 `--dry-run` 才會連線。
 
@@ -1075,11 +1127,11 @@ bash onboard/publish-guides.sh --config ~/publish-guides.conf --dry-run
 bash onboard/publish-guides.sh --config ~/publish-guides.conf
 ```
 
-範本與主機清單不一致時，會列出只出現在其中一方的主機名稱並停止。有主機略過（結束碼 `3`）、任一份建置失敗或 SSH 發佈前檢查失敗，兩邊都不發佈。檢查通過後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號資料夾與四份檔案的擁有者、權限及資料夾的預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
+範本與主機清單不一致時，會列出只出現在其中一方的主機名稱並停止。有主機略過（結束碼 `3`）、任一份建置失敗或 SSH 發佈前檢查失敗，兩邊都不發佈。檢查通過後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號資料夾與五份檔案的擁有者、權限及資料夾的預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
 
 #### 已簽章的 Windows 腳本
 
-目的地的 Windows 腳本內容沒變時會保留簽章。若已簽章的腳本有更新，正式執行會列出需重新簽章的檔案並停止，所有 Wi-Fi 目的地和 SSH 都不會變動。若只跑過預演，請先正式執行一次產生成品。將 Wi-Fi 設定檔 `OUT` 裡對應的腳本簽章後，複製到各目的地的相同位置，再正式執行一次。比對時會確認內容相同，保留簽章，其他檔案照常更新。
+Wi-Fi 目的地的 Windows 腳本內容沒變時會保留簽章，SSH 的 `user-ssh-key.ps1` 不會保留。若已簽章的腳本有更新，正式執行會列出需重新簽章的檔案並停止，所有 Wi-Fi 目的地和 SSH 都不會變動。若只跑過預演，請先正式執行一次產生成品。將 Wi-Fi 設定檔 `OUT` 裡對應的腳本簽章後，複製到各目的地的相同位置，再正式執行一次。比對時會確認內容相同，保留簽章，其他檔案照常更新。
 
 ### 測試
 

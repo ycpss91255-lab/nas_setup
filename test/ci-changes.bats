@@ -115,7 +115,7 @@ job() {
 @test "只有 macOS、Windows 的測試要等 changes,其他工作直接開始" {
     for name in $(awk '/^jobs:/ { jobs = 1; next } jobs && /^  [a-z-]+:$/ { gsub(/[ :]/, ""); print }' "$workflow"); do
         case "$name" in
-            radius-macos|radius-windows) job "$name" | grep -qx '    needs: changes' ;;
+            onboard-windows|radius-macos|radius-windows) job "$name" | grep -qx '    needs: changes' ;;
             ci-rollup) ;;
             *) [ "$(job "$name" | grep -c '^    needs:')" -eq 0 ] ;;
         esac
@@ -153,6 +153,13 @@ EOF
     diff expected actual
     job radius-macos | grep -qx "    if: needs.changes.outputs.radius-macos != 'false'"
     job radius-windows | grep -qx "    if: needs.changes.outputs.radius-windows != 'false'"
+    job onboard-windows | grep -qx "    if: needs.changes.outputs.onboard-windows != 'false'"
+}
+
+@test "onboard-windows 的步驟只用 ASCII，Windows PowerShell 5.1 才讀得懂" {
+    job onboard-windows > job
+    grep -q 'shell: powershell' job
+    ! LC_ALL=C grep -n '[^ -~]' job
 }
 
 @test "合併隊伍用整組的起點比較，PR 用目標分支比較" {
@@ -168,9 +175,9 @@ rollup() {
 
 @test "ci-rollup 只接受 macOS、Windows 略過，其他沒成功就失敗" {
     extract_run '  ci-rollup:' > rollup.sh
-    rollup '{"harness":{"result":"success"},"radius-macos":{"result":"skipped"},"radius-windows":{"result":"skipped"}}'
+    rollup '{"harness":{"result":"success"},"onboard-windows":{"result":"skipped"},"radius-macos":{"result":"skipped"},"radius-windows":{"result":"skipped"}}'
     [ "$status" -eq 0 ]
-    for bad in '"harness":{"result":"skipped"}' '"onboard":{"result":"failure"}' '"services":{"result":"cancelled"}' '"radius-windows":{"result":"failure"}'; do
+    for bad in '"harness":{"result":"skipped"}' '"onboard":{"result":"failure"}' '"services":{"result":"cancelled"}' '"radius-windows":{"result":"failure"}' '"onboard-windows":{"result":"failure"}'; do
         rollup "{\"monitor\":{\"result\":\"success\"},$bad}"
         [ "$status" -ne 0 ]
         [[ "$output" == *"::error::"* ]]

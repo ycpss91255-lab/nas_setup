@@ -24,6 +24,7 @@ flag() {
     echo "$name=$v"
 }
 flag onboard onboard/test/run.sh onboard ldap syslog monitor/client tools/images-common.sh
+flag onboard-windows onboard/test/user-ssh-key.Tests.ps1 onboard/user-ssh-key.ps1 onboard/test/user-ssh-key.Tests.ps1 onboard/test/user-ssh-key.e2e.ps1
 flag jump jump/test/run.sh jump gateway
 flag gateway gateway/test/run.sh gateway
 flag tools tools/test/run.sh tools
