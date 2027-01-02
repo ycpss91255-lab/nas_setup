@@ -20,8 +20,8 @@ leaked() { grep -rl SECRETPW "$T/tmp" "$T/remote" "$T/work" 2>/dev/null; }
 }
 
 @test "遠端連不到 NAS 而停止時,密碼檔也要刪掉" {
-    mkdir "$T/remote"; echo SECRETPW > "$T/remote/bindpw"
-    run bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { return 1; }
+    mkdir "$T/remote"; echo SECRETPW > "$T/remote/bindpw"; printf 'ca\n' > "$T/ca.pem"
+    run bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { return 1; }; NAS_LDAP_CA="$T/ca.pem"
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
             --sudo-groups "" --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
     [ "$status" -ne 0 ]
@@ -64,9 +64,9 @@ query_interrupted() {
 }
 
 @test "在目標機器上直接安裝時中斷,密碼暫存檔要刪掉" {
-    mkdir "$T/remote"; echo SECRETPW > "$T/remote/bindpw"
+    mkdir "$T/remote"; echo SECRETPW > "$T/remote/bindpw"; printf 'ca\n' > "$T/ca.pem"
     stub apt-get ""; stub ldapsearch 'ls -R "$TMPDIR" > "$T/seen"; sleep 30'
-    run timeout 3 bash -c 'source /repo/ldap/install-sssd-ldap.sh; APT_LOG="$T/apt.log"; nas_reachable() { :; }
+    run timeout 3 bash -c 'source /repo/ldap/install-sssd-ldap.sh; APT_LOG="$T/apt.log"; nas_reachable() { :; }; NAS_LDAP_CA="$T/ca.pem"; verify_tls_cacert() { :; }
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
             --sudo-groups "" --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
     [ -s "$T/seen" ]
