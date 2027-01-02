@@ -38,22 +38,34 @@ run_on() {
 
 sent() { grep -c 'expiry-reminder: ' "$S/syslog" || true; }
 
+recoveries() {
+    grep -Ec '^<27>.* expiry-reminder: Expiry reminder: the item list is back \(missing or empty since [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}, recovered [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\)\.$' "$S/syslog" || true
+}
+
+recovered() {
+    grep -q "the item list is back (missing or empty since $1 [0-9:]*, recovered $2 [0-9:]*)" "$S/syslog"
+}
+
 list_errors() {
     grep -c '^<27>.* expiry-reminder: Expiry reminder: the item list is missing or empty\.$' "$S/syslog" || true
 }
 
-@test "expiry-reminder:清單不存在只送一次 Err，恢復時不寄，再遺失才重送" {
+@test "expiry-reminder:清單不存在只送一次 Err，恢復時再送一次含兩個時間，再遺失才重送" {
     run_on 2030-01-01
     [ "$(list_errors)" -eq 1 ]
     run_on 2030-01-02
     [ "$(sent)" -eq 1 ]
     items 'later-item|2030-06-01'
     run_on 2030-01-03
-    [ "$(sent)" -eq 1 ]
+    [ "$(sent)" -eq 2 ]
+    [ "$(recoveries)" -eq 1 ]
+    recovered 2030-01-01 2030-01-03
+    run_on 2030-01-03
+    [ "$(sent)" -eq 2 ]
     rm "$D/expiry-items.conf"
     run_on 2030-01-04
     [ "$(list_errors)" -eq 2 ]
-    [ "$(sent)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
 }
 
 @test "expiry-reminder:連結斷掉只送一次 Err，還原檔案後可再次偵測" {
@@ -64,11 +76,12 @@ list_errors() {
     [ "$(sent)" -eq 1 ]
     items 'past-item|2029-12-31'
     run_on 2030-01-03
-    [ "$(sent)" -eq 1 ]
+    [ "$(sent)" -eq 2 ]
+    recovered 2030-01-01 2030-01-03
     rm "$S/expiry-items.conf"
     run_on 2030-01-04
     [ "$(list_errors)" -eq 2 ]
-    [ "$(sent)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
 }
 
 @test "expiry-reminder:只有註解、空行與無效項目時只送一次 Err" {
@@ -77,6 +90,20 @@ list_errors() {
     [ "$(list_errors)" -eq 1 ]
     run_on 2030-01-02
     [ "$(sent)" -eq 1 ]
+}
+
+@test "expiry-reminder:恢復通知送不出去時保留發生時間，下次補送一次" {
+    run_on 2030-01-01
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    [ "$(recoveries)" -eq 0 ]
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-03
+    [ "$(recoveries)" -eq 1 ]
+    recovered 2030-01-01 2030-01-03
+    run_on 2030-01-04
+    [ "$(sent)" -eq 2 ]
 }
 
 @test "expiry-reminder:剩 30 天寄一封 Err,同一天和隔天重跑不再寄" {
@@ -149,12 +176,13 @@ list_errors() {
     [ "$(list_errors)" -eq 1 ]
     items 'example-item|2030-01-31'
     run_on 2030-01-03
-    [ "$(sent)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
+    [ "$(recoveries)" -eq 1 ]
     items 'other-item|2030-06-01'
     run_on 2030-01-04
     items 'example-item|2030-01-31'
     run_on 2030-01-05
-    [ "$(sent)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
 }
 
 @test "expiry-reminder:多個項目各自計算" {
