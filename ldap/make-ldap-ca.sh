@@ -79,6 +79,7 @@ fi
 
 NAME_CONSTRAINTS=""
 if [ "$RENEW" != 1 ]; then
+    [[ "$PERMIT_DNS$PERMIT_IP$DNS$IPS" != *$'\n'* ]] || { echo "--dns、--ip、--permit-dns、--permit-ip 不能有換行" >&2; exit 1; }
     IFS=',' read -ra _p <<< "${PERMIT_DNS:-$DNS}"
     for n in "${_p[@]}"; do
         valid_name "$n" || { echo "--permit-dns 格式不對:$n" >&2; exit 1; }
