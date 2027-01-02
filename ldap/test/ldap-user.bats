@@ -919,3 +919,36 @@ group_mismatch() {
     done
     [ ! -s "$FAKE_LDAP_LOG" ]
 }
+
+@test "ldap-user:restore 主要群組的 gid 換成別的群組時不建立帳號" {
+    restore_backup
+    python3 - "$FAKE_LDAP" <<EOF
+import json, sys
+d = json.load(open(sys.argv[1]))
+g = d["cn=Domain Users,ou=group,$B"]
+d["cn=other,ou=group,$B"] = dict(g, cn=["other"], memberUid=[])
+g["gidNumber"] = ["123"]
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+    restore_rejected
+    [[ "$output" == *主要群組* ]]
+    not has_dn "uid=alice,ou=people,$B"
+}
+
+@test "ldap-user:restore 確認後群組換成同名新群組時不加入" {
+    restore_backup
+    cp "$T/bin/ldapadd" "$T/add"
+    stub ldapadd "python3 - \"$FAKE_LDAP\" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d['cn=lab-gpu,ou=group,$B']['gidNumber'] = ['123']
+json.dump(d, open(sys.argv[1], 'w'))
+PY
+exec \"$T/add\" \"\$@\""
+    run lu restore --backup "$F" --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*lab-gpu* ]]
+    not member "cn=lab-gpu,ou=group,$B" alice
+    member "cn=lab-users,ou=group,$B" alice
+    [[ "$output" != *'group-add --group "lab-gpu"'* ]]
+}
