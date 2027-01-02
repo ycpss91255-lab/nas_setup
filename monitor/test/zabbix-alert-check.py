@@ -256,6 +256,8 @@ def check_config(auth):
             errors.append(f"action still matches trigger names (uplink down is mailed by lab-uplink): {conds}")
         if ("26", "0", "host-down", "lab-mail") not in tagged:
             errors.append("action does not cover the host down event tag")
+        if ("26", "0", "disk-full", "lab-mail") not in tagged:
+            errors.append("action does not cover the disk full event tag")
         if ("16", "11", "") not in conds:
             errors.append("action does not skip suppressed problems")
         if not act[0]["recovery_operations"]:
@@ -265,6 +267,13 @@ def check_config(auth):
         ops = act[0]["operations"]
         if len(ops) != 1 or (ops[0]["esc_step_from"], ops[0]["esc_step_to"]) != ("1", "1"):
             errors.append(f"action must have exactly one escalation step: {ops}")
+    disk = call("triggerprototype.get", {"output": ["recovery_mode", "recovery_expression"],
+                                         "selectTags": ["tag", "value"], "expandExpression": True, "inherited": False,
+                                         "filter": {"description": "Linux: FS [{#FSNAME}]: Space is critically low"}},
+                auth)
+    if not any({"tag": "lab-mail", "value": "disk-full"} in d["tags"] and d["recovery_mode"] == "1"
+               and "15m)<" in d["recovery_expression"] for d in disk):
+        errors.append(f"disk full trigger has no mail tag or recovery expression: {disk}")
     admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     if not mt or not any(m["mediatypeid"] == mt[0]["mediatypeid"] and m["active"] == "0"

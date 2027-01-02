@@ -29,6 +29,7 @@ if sys.argv[2] == "tag":
     setup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup)
     assert alert.HOST_DOWN_TAG == setup.HOST_DOWN_TAG == {"tag": "lab-mail", "value": "host-down"}
+    assert alert.DISK_FULL_TAG == setup.DISK_FULL_TAG == {"tag": "lab-mail", "value": "disk-full"}
     sys.exit()
 
 legal_ops = {
@@ -71,7 +72,8 @@ for dns in (True, False):
     f = action["filter"]
     assert f["evaltype"] == "3" and all(c["conditiontype"] != "0" for c in f["conditions"]), f
     host_down = ("26", "0", "host-down", "lab-mail")
-    scope = [host_down, ("1", "0", "43", "")]
+    disk_full = ("26", "0", "disk-full", "lab-mail")
+    scope = [host_down, disk_full, ("1", "0", "43", "")]
     if dns:
         scope.append(("1", "0", "42", ""))
     keys = scope + [("4", "5", "3", ""), ("16", "11", "", "")]
@@ -103,6 +105,8 @@ for dns in (True, False):
         assert not hits("Host down: something else", [])
         assert not hits("Other Host down: check", [])
         assert hits("Host down: no response for 3 checks", [{"tag": "lab-mail", "value": "host-down"}]) == {"F"}
+        assert not hits("Linux: FS [/]: Space is critically low", [{"tag": "scope", "value": "capacity"}])
+        assert hits("Linux: FS [/]: Space is critically low", [{"tag": "lab-mail", "value": "disk-full"}]) == {ids[disk_full]}
 PY
 }
 
@@ -385,4 +389,13 @@ PY
             [[ ! "$output" =~ Monitoring|trigger=|host= ]]
         done
     done <<<"$names"
+}
+
+@test "磁碟快滿時寄英文一句話，含主機、掛載點、門檻與時間" {
+    node=node-01
+    trigger='Linux: FS [/home]: Space is critically low (used > 90%, total 223.5GB)'
+    send_event PROBLEM 1704067200 '{EVENT.RECOVERY.TIMESTAMP}'
+    [[ "$output" == *"zabbix-alert: Disk almost full: node-01 /home is over 90% used since 08:00." ]]
+    send_event RECOVERY 1704067200 1704070800
+    [[ "$output" == *"zabbix-alert: Disk space recovered: node-01 /home has enough free space since 09:00 (problem since 2024-01-01 08:00)." ]]
 }
