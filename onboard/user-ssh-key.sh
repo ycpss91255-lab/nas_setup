@@ -76,7 +76,7 @@ read_hosts() {
 lab_value() {
     [ -f "$LAB" ] || return 0
     awk -v field="$1" -v action="$ACTION" '
-        NR == FNR { hosts[tolower($2)] = 1; next }
+        NR == FNR { hosts[tolower($1)] = hosts[tolower($2)] = 1; next }
         $1 == "Host" {
             selected = 0
             for (i = 2; i <= NF; i++)
@@ -187,8 +187,8 @@ write_config() {
     tmp="$(mktemp "$LAB.XXXXXX")"
     if [ -f "$LAB" ]; then
         awk '
-            NR == FNR { replace[tolower($2)] = 1; next }
-            $1 == "Host" { keep = !(tolower($3) in replace) }
+            NR == FNR { short[tolower($1)] = 1; replace[tolower($2)] = 1; next }
+            $1 == "Host" { keep = !(tolower($2) in short || tolower($3) in replace) }
             keep
         ' - "$LAB" <<< "$HOSTS" > "$tmp"
     fi

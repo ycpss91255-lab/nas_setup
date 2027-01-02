@@ -167,7 +167,7 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
 }
 ruleset(name="$QUEUE_NAME" queue.type="LinkedList" queue.filename="$QUEUE_NAME"
         queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
-        queue.saveOnShutdown="on" queue.size="1000" queue.dequeueBatchSize="128" queue.timeoutShutdown="10") {
+        queue.saveOnShutdown="on" queue.size="1000" queue.dequeueBatchSize="1" queue.timeoutShutdown="10") {
     if (\$syslogseverity <= 3 and not ($allowed)) then {
         set \$.nas_pri = \$syslogfacility * 8 + 4;
     } else {
@@ -177,7 +177,7 @@ ruleset(name="$QUEUE_NAME" queue.type="LinkedList" queue.filename="$QUEUE_NAME"
            template="nas_fwd_gate"
            queue.type="LinkedList" queue.filename="$QUEUE_NAME.out"
            queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
-           queue.saveOnShutdown="on" queue.size="1000" queue.dequeueBatchSize="128" queue.timeoutShutdown="10"
+           queue.saveOnShutdown="on" queue.size="1000" queue.dequeueBatchSize="1" queue.timeoutShutdown="10"
            action.resumeRetryCount="-1" action.resumeInterval="60")
 }
 EOF
