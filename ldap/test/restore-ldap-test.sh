@@ -371,14 +371,16 @@ docker exec -i "$target" bash -c 'cat > /usr/local/bin/ldapadd; chmod 755 /usr/l
 file=${!#}
 if grep -qx 'dn: ou=wipe,dc=example,dc=com' "$file"; then rm -rf -- "$PWD"; exit 1; fi
 if grep -qx 'dn: ou=nodone,dc=example,dc=com' "$file"; then rm -f -- done; exit 1; fi
-if grep -qx 'dn: ou=noattempted,dc=example,dc=com' "$file"; then rm -f -- attempted; exit 130; fi
+if grep -qx 'dn: ou=noattempted,dc=example,dc=com' "$file"; then rm -f -- attempted; exit 1; fi
+if grep -qx 'dn: ou=okattempted,dc=example,dc=com' "$file"; then rm -f -- attempted; fi
+if grep -qx 'dn: ou=boom,dc=example,dc=com' "$file"; then exit 1; fi
 exec /usr/bin/ldapadd "$@"
 WRAP
-for name in wipe nodone noattempted; do
+for name in wipe nodone noattempted okattempted; do
     stage="匯入紀錄遺失($name)"
     rm -rf "$work/race-tmp"
     mkdir "$work/race-tmp"
-    { cat "$ldif"; units first "$name"; } > "$work/$name.ldif"
+    { cat "$ldif"; units first "$name" boom; } > "$work/$name.ldif"
     TMPDIR="$work/race-tmp" run_restore here --ldif "$work/$name.ldif" "${target_args[@]}"
     check "$name:紀錄遺失使 here 失敗" test "$status" = 1
     check "$name:紀錄遺失時說明未取回" grep -q '紀錄未取回' "$work/output"
