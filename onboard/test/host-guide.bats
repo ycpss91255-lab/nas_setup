@@ -193,6 +193,61 @@ SH
     [ ! -e "$T/facts/node-g" ]
 }
 
+@test "collect 一台都沒讀到時回傳 4" {
+    printf '#!/bin/sh\nexit 255\n' > "$T/bin/ssh"
+    chmod +x "$T/bin/ssh"
+    run bash "$script" collect --hosts "$T/hosts" --facts "$T/facts"
+    [ "$status" -eq 4 ]
+}
+
+runcfg() {
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$T/ssh.log"\nexit 0\n' > "$T/bin/ssh"
+    cat > "$T/bin/collect" <<'SH'
+#!/bin/bash
+[ -s "$2" ] || exit 9
+case "$1" in
+    dest-a) [ -z "${NONE:-}" ] || exit 1; printf 'date\t2027-01-03\nallow\tgrp-adm,grp-lab\n' ;;
+    *) exit 1 ;;
+esac
+SH
+    chmod +x "$T/bin/ssh" "$T/bin/collect"
+    { echo 'HOSTS=hosts'; echo 'MAP=map'; echo 'FACTS=facts'; echo 'DOMAIN=example.org'; echo 'NAS=host-nas'
+      echo 'DEST=/guides-preview'; echo 'GID_HOST=host-gid'; echo "COLLECT_CMD=$T/bin/collect"
+      echo 'PDF_CMD=d=$(mktemp -d); tar -C "$d" -xf -; for f in "$d"/*/README.md; do : > "${f%.md}.pdf"; done; tar -C "$d" -cf - .'
+      printf '%s\n' "$@"; } > "$T/config"
+    bash "$script" run --config "$T/config"
+}
+
+@test "run 用 COLLECT_CMD 和 PDF_CMD，不需要直接連主機或本機 docker" {
+    run runcfg
+    [[ $output == *"略過 node-g"* ]]
+    grep -q '2027-01-03' "$T/facts/node-a"
+    run grep -q 'dest-a' "$T/ssh.log"
+    [ "$status" -eq 1 ]
+}
+
+@test "run 一台都沒讀到就停止，不碰 NAS" {
+    export NONE=1
+    run runcfg
+    [ "$status" -ne 0 ]
+    [[ $output == *"一台都沒讀到"* ]]
+    [ ! -e "$T/ssh.log" ]
+}
+
+@test "run PREVIEW=yes 拿掉預覽資料夾上非管理員的群組權限" {
+    run runcfg PREVIEW=yes
+    grep -q 'guides-preview.*setfacl' "$T/ssh.log"
+    grep 'setfacl' "$T/ssh.log" | grep -q -- '-x'
+}
+
+@test "build --purpose 寫出用途，沒有紀錄的寫未確認" {
+    printf 'node-a\t跳板\n' > "$T/purpose"
+    build --purpose "$T/purpose"
+    grep -q '^| node-a | 跳板 |' "$T/out/lab/README.md"
+    grep -q '^| node-g | 未確認 |' "$T/out/gpu/README.md"
+    grep -q '^| node-a | 跳板 |' "$T/out/admin/README.md"
+}
+
 @test "publish 交給 ssh-guide，只放 README.md 和 README.pdf" {
     build --pdf-cmd 'd=$(mktemp -d); tar -C "$d" -xf -; for f in "$d"/*/README.md; do : > "${f%.md}.pdf"; done; tar -C "$d" -cf - .'
     run bash "$script" publish --out "$T/out" --map "$T/map" --nas host-nas --gid-host host-gid --dest /guides --dry-run
