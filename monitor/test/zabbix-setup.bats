@@ -298,7 +298,7 @@ assert not any(t["description"].startswith("Host down:") for t in find("trigger.
     check_host_down_trigger "find('trigger.update', triggerid='83')"
 }
 
-@test "磁碟超過 90% 的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
+@test "磁碟快滿的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
     write_team
     run_setup
     [ "$status" -eq 0 ]
@@ -310,6 +310,33 @@ assert t["recovery_mode"]=="1", t
 assert t["recovery_expression"]==("max(/Linux by Prom/vfs.fs.pused[node_exporter,\"{#FSNAME}\"],15m)"
     "<{$VFS.FS.PUSED.MAX.CRIT:\"{#FSNAME}\"}-5"), t
 assert set(t)=={"triggerid","tags","recovery_mode","recovery_expression"}, t'
+}
+
+@test "磁碟寄信門檻把範本 macro 從 90 改成 80，只改這個 macro" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("usermacro.update", hostmacroid="85")
+assert found==[{"hostmacroid":"85","value":"80"}], found
+assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
+}
+
+@test "範本沒有磁碟門檻 macro 時建立成 80" {
+    write_team
+    export FAKE_DISK_MACRO=
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")
+assert found==[{"hostid":"10","macro":"{$VFS.FS.PUSED.MAX.CRIT}","value":"80"}], found'
+}
+
+@test "磁碟門檻已經是 80 時重跑不再寫入" {
+    write_team
+    export FAKE_DISK_MACRO=80
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert not find("usermacro.update", hostmacroid="85")
+assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
 }
 
 @test "範本沒有磁碟 trigger 時警告，其他設定照做" {

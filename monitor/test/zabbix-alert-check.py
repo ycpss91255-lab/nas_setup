@@ -274,6 +274,10 @@ def check_config(auth):
     if not any({"tag": "lab-mail", "value": "disk-full"} in d["tags"] and d["recovery_mode"] == "1"
                and "15m)<" in d["recovery_expression"] for d in disk):
         errors.append(f"disk full trigger has no mail tag or recovery expression: {disk}")
+    tpl = call("template.get", {"output": ["templateid"], "selectMacros": ["macro", "value"],
+                                "filter": {"host": "Linux by Prom"}}, auth)
+    if {"macro": "{$VFS.FS.PUSED.MAX.CRIT}", "value": "80"} not in tpl[0]["macros"]:
+        errors.append(f"disk full threshold is not 80: {tpl[0]['macros']}")
     admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     if not mt or not any(m["mediatypeid"] == mt[0]["mediatypeid"] and m["active"] == "0"
