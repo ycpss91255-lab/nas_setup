@@ -11,7 +11,7 @@ IDS = {
     "trigger": "triggerids", "role": "roleids", "usergroup": "usrgrpids",
     "userdirectory": "userdirectoryids", "user": "userids", "token": "tokenids",
     "dashboard": "dashboardids", "action": "actionids", "mediatype": "mediatypeids",
-    "usermacro": "hostmacroids", "itemprototype": "itemids", "graph": "graphids", "graphprototype": "graphids",
+    "usermacro": "hostmacroids", "itemprototype": "itemids", "triggerprototype": "triggerids", "graph": "graphids", "graphprototype": "graphids",
 }
 counter = itertools.count(100)
 calls = []
@@ -287,6 +287,9 @@ def api(method, params):
             for field in ("hostids", "templateids"):
                 if field in params:
                     rows = [r for r in rows if r["hostid"] in params[field]]
+        for wanted in params.get("tags", []):
+            rows = [r for r in rows if any(t["tag"] == wanted["tag"] and t["value"] == wanted["value"]
+                                           for t in r.get("tags", []))]
         for key, value in params.get("filter", {}).items():
             rows = [r for r in rows if r.get(key) in values(value)]
         for key, value in params.get("search", {}).items():
@@ -306,6 +309,8 @@ def api(method, params):
                 row.setdefault("macros", []).extend(m for m in seed["usermacro"] if m["hostid"] == ident)
             if obj == "trigger":
                 read_trigger(row, params)
+                if "selectDependencies" in params:
+                    row.setdefault("dependencies", [])
             if obj == "action":
                 for condition in row.get("filter", {}).get("conditions", []):
                     condition.setdefault("value2", "")

@@ -21,3 +21,9 @@ secrets_of() { service "$1" | sed -nE 's#^ *- /share/Container/monitor/zabbix/(s
     service provision | grep -qx '    cap_drop: \[ALL\]'
     service provision | grep -q 'no-new-privileges:true'
 }
+
+@test "setup 和 alert 的狀態檔目錄掛在同一個保留的位置" {
+    for s in setup alert; do
+        service "$s" | grep -qx '      - /share/Container/monitor/zabbix/state:/run/zabbix/state'
+    done
+}

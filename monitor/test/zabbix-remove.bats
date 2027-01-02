@@ -342,3 +342,85 @@ assert d['state']==d['initial'], d['state']"
 assert d['first_exit']!=0 and len(rows)==1 and rows[0]['ip']=='192.0.2.8', rows"
     [ ! -e "$ALERT_STATE" ]
 }
+
+@test "alert remove 還原 Host down 觸發條件原有的依賴" {
+    export FAKE_ROUNDTRIP=1
+    printf 'LAB_DNS_SERVER=192.0.2.1\nLAB_DNS_NAME=nas.example.test\nLAB_DNS_EXPECT=192.0.2.2\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"host":[{"hostid":"7","host":"Lab DNS","description":"old","hostgroups":[],"parentTemplates":[],"interfaces":[],
+       "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[]}],
+      "template":[{"templateid":"11","host":"Node extras by Prom"}],
+      "trigger":[
+       {"triggerid":"8","hostid":"7","description":"Lab DNS: recent query failure","expression":"0","priority":"0","status":"0"},
+       {"triggerid":"20","hostid":"11","description":"Other","expression":"0","status":"0"},
+       {"triggerid":"21","hostid":"11","description":"Host down: no response for 3m","expression":"0","status":"0",
+        "tags":[{"tag":"lab-mail","value":"host-down"}],"dependencies":[{"triggerid":"20"}]},
+       {"triggerid":"22","hostid":"11","description":"Untagged","expression":"0","status":"0"}]}'
+    run_script alert dns
+    q "rows={t['triggerid']:t for t in d['applied']['trigger']}
+assert sorted(x['triggerid'] for x in rows['21']['dependencies'])==['20','8'], rows['21']
+assert not rows['22'].get('dependencies'), rows['22']
+assert d['initial']==d['state'], d['state']"
+}
+
+@test "setup 和 alert 不得繞過狀態紀錄直接呼叫寫入 API" {
+    python3 - /repo/monitor/zabbix/zabbix-setup.py /repo/monitor/zabbix/zabbix-alert.py <<'PY'
+import ast
+import sys
+
+bad = []
+for path in sys.argv[1:]:
+    for node in ast.walk(ast.parse(open(path).read())):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "call" and node.args):
+            continue
+        method = getattr(node.args[0], "value", "")
+        verb = str(method).partition(".")[2]
+        writes = verb in ("create", "update", "delete") or verb.startswith("mass")
+        if writes and "current_passwd" not in ast.dump(node):
+            bad.append(f"{path}:{node.lineno}: {method}")
+assert not bad, bad
+PY
+}
+
+@test "trigger prototype 修改前記錄展開後的原值" {
+    python3 - /repo/monitor/zabbix "$D/setup.json" <<'PY'
+import copy
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import zabbix_state
+
+row = {"triggerid": "5", "recovery_mode": "1", "recovery_expression": "{1}<90",
+       "tags": [{"tag": "scope", "value": "capacity"}],
+       "functions": [{"functionid": "1", "itemid": "3", "function": "max", "parameter": "$,15m"}],
+       "items": [{"itemid": "3", "hostid": "10", "key_": "fs[/]"}], "hosts": [{"hostid": "10", "host": "Tpl"}]}
+
+
+def call(method, params, auth=None):
+    if method == "user.get":
+        return []
+    if method == "triggerprototype.get":
+        assert params["triggerids"] == ["5"] and {"selectTags", "selectFunctions", "selectItems", "selectHosts"} <= params.keys()
+        return [copy.deepcopy(row)]
+    assert method == "triggerprototype.update", method
+    return {}
+
+
+state = zabbix_state.State(sys.argv[2], call, print, lambda: False)
+state.write("triggerprototype.update", {"triggerid": "5", "tags": [], "recovery_mode": "1",
+                                        "recovery_expression": "x"}, None)
+saved = state.data["before"]["triggerprototype"]["5"]
+assert saved == {"triggerid": "5", "tags": [{"tag": "scope", "value": "capacity"}], "recovery_mode": "1",
+                 "recovery_expression": "max(/Tpl/fs[/],15m)<90"}, saved
+PY
+}
+
+@test "setup remove 還原 trigger prototype 的標籤與恢復條件" {
+    export FAKE_OBJECTS='{"triggerprototype":[{"triggerid":"5","hostid":"10","recovery_mode":"1",
+      "recovery_expression":"x","tags":[{"tag":"lab-mail","value":"disk-full"}]}]}'
+    export SETUP_STATE="$D/setup.json"
+    echo '{"created":{},"links":{},"before":{"triggerprototype":{"5":{"triggerid":"5","recovery_mode":"0","recovery_expression":"","tags":[]}}}}' > "$SETUP_STATE"
+    run_remove setup
+    q "row=d['state']['triggerprototype'][0]
+assert (row['recovery_mode'],row['recovery_expression'],row['tags'])==('0','',[]), row"
+    [ ! -e "$SETUP_STATE" ]
+}

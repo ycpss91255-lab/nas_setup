@@ -2,7 +2,8 @@
 
 setup() {
     D="$(mktemp -d)"
-    mkdir -p "$D/secrets"
+    mkdir -p "$D/secrets" "$D/state"
+    export SETUP_STATE="$D/state/setup.json"
     printf 'Quite-Long-Pw-98765' > "$D/secrets/admin_password"
     printf 'bind' > "$D/secrets/ldap_bind_password"
     export ACCESS_FILE="$D/access" NODES_FILE="$D/nodes.yml" SECRETS_DIR="$D/secrets"
@@ -264,7 +265,7 @@ assert d['applied']['token_exists']
 assert ['88'] in find('user.delete')
 methods=[c['method'] for c in calls[d['remove_start']:]]
 assert methods.index('authentication.update') < methods.index('userdirectory.delete')"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 @test "setup remove 將儀表板改指向同主機重建的監控項與圖形" {
@@ -319,7 +320,7 @@ assert all('8' not in ids for ids in find('token.delete'))"
     run_setup unknown
     [ "$status" -eq 0 ]
     q "assert d['exit']==0 and find('dashboard.update')"
-    [ "$(stat -c %a "$SECRETS_DIR/state/setup.json")" = 600 ]
+    [ "$(stat -c %a "$SETUP_STATE")" = 600 ]
 }
 
 existing_directory() {
@@ -358,7 +359,7 @@ assert 'bind_password' not in d['saved']['before']['userdirectory']['16']"
     [[ "$output" == *bind_dn* ]]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 @test "setup 移除時依還原後的 LDAP 目錄重新同步既有帳號的角色與群組" {
@@ -474,7 +475,7 @@ assert d['exit']==0 and d['state']==expected, d['state']['host']"
     q "calls=calls[d['remove_start']:]
 assert ['17'] in find('user.provision')
 assert d['exit']==1, d['exit']"
-    [ -s "$SECRETS_DIR/state/setup.json" ]
+    [ -s "$SETUP_STATE" ]
 }
 
 @test "setup remove 還原後未開啟佈建的目錄不重新佈建，只刪套用後才登入的帳號" {
@@ -502,7 +503,7 @@ assert d['state']==d['initial'], d['state']"
     [[ "$output" == *provisioning* ]]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 @test "setup remove 在 LDAP 查不到資料時不同步帳號、回報失敗並保留狀態檔" {
@@ -514,7 +515,7 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     q "assert d['exit']==1, d['exit']
 assert not [c for c in calls[d['remove_start']:] if c['method']=='user.provision']
 assert d['state']['user'][1]==d['initial']['user'][1]"
-    [ -s "$SECRETS_DIR/state/setup.json" ]
+    [ -s "$SETUP_STATE" ]
 }
 
 @test "setup remove 同步途中 LDAP 斷線時回報失敗並保留狀態檔" {
@@ -524,7 +525,7 @@ assert d['state']['user'][1]==d['initial']['user'][1]"
     [ "$status" -eq 0 ]
     q "assert d['exit']==1, d['exit']
 assert not [c for c in calls[d['remove_start']:] if c['method']=='usergroup.delete']"
-    [ -s "$SECRETS_DIR/state/setup.json" ]
+    [ -s "$SETUP_STATE" ]
 }
 
 @test "setup remove 同步途中 LDAP 斷線，恢復後重跑會還原帳號" {
@@ -535,7 +536,7 @@ assert not [c for c in calls[d['remove_start']:] if c['method']=='usergroup.dele
     [[ "$output" == *"created objects were kept"*usergroup* ]]
     q "assert d['first_exit']!=0 and d['first']['user'][1]['roleid']=='0' and d['first']['token_exists']
 assert d['exit']==0 and d['state']==d['initial'], d['state']"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 removed_mapping() {
@@ -567,7 +568,7 @@ assert d['state']['role']==d['initial']['role'] and d['state']['host']==d['initi
 after=[c['method'] for c in calls[d['remove_start']:]]
 assert 'user.provision' not in after
 assert after.index('userdirectory.get') < after.index('template.get')"
-    [ -s "$SECRETS_DIR/state/setup.json" ]
+    [ -s "$SETUP_STATE" ]
 }
 
 @test "setup remove 的認證設定還原失敗時還原其餘並保留狀態檔" {
@@ -580,7 +581,7 @@ assert after.index('userdirectory.get') < after.index('template.get')"
     [[ "$output" == *"cannot restore authentication"* ]]
     q "assert d['exit']==1 and d['state']['dashboard'][0]==d['initial']['dashboard'][0]
 assert not [c for c in calls[d['remove_start']:] if c['method'].endswith('.delete')]"
-    [ -s "$SECRETS_DIR/state/setup.json" ]
+    [ -s "$SETUP_STATE" ]
 }
 
 @test "setup remove 能登入 LDAP 但查不到任何人的群組時不同步帳號，恢復後重跑會還原" {
@@ -593,7 +594,7 @@ assert not [c for c in calls[d['remove_start']:] if c['method'].endswith('.delet
 assert not [c for c in calls[d['remove_start']:d['retry_start']] if c['method']=='user.provision']
 assert d['first']['user']==d['initial']['user']
 assert d['exit']==0 and d['state']==d['initial'], d['state']"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 @test "setup 既有目錄不是用群組過濾條件且已有帳號時拒絕套用且零寫入" {
@@ -606,7 +607,7 @@ assert d['exit']==0 and d['state']==d['initial'], d['state']"
     [[ "$output" == *"group filter"* ]]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 @test "setup 既有目錄的群組過濾條件缺少 %{user} 時拒絕套用且不留狀態檔" {
@@ -618,7 +619,7 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ "$status" -eq 0 ]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 empty_directory() {
@@ -641,7 +642,7 @@ print(json.dumps(d))" "$1" "$2")"
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [[ "$output" == *"group filter"* ]]
     [[ "$output" != *"has users"* ]]
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 @test "setup 既有目錄已開啟佈建且無帳號時，過濾條件同時含 %{ref} 或使用群組成員屬性也拒絕套用" {
@@ -651,7 +652,7 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ "$status" -eq 0 ]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
     empty_directory 1 '(member=%{user})'
     valid='"provision_status": "1"'
     [[ "$FAKE_OBJECTS" == *"$valid"* ]]
@@ -660,13 +661,12 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
     [ "$status" -eq 0 ]
     q "assert d['exit']==1
 assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
-    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+    [ ! -e "$SETUP_STATE" ]
 }
 
 @test "setup 自己建立的目錄被改成群組過濾條件不合格時，重跑不拒絕並改回設定" {
     empty_directory 1 '(member=%{ref})'
-    mkdir -p "$SECRETS_DIR/state"
-    echo '{"created":{"userdirectory":["16"]},"before":{},"links":{},"users":{"1":"0"}}' > "$SECRETS_DIR/state/setup.json"
+    echo '{"created":{"userdirectory":["16"]},"before":{},"links":{},"users":{"1":"0"}}' > "$SETUP_STATE"
     run_setup
     [ "$status" -eq 0 ]
     q "assert d['exit']==0
@@ -678,7 +678,7 @@ assert '%{user}' in find('userdirectory.update')[-1]['group_filter']"
     run_setup
     [ "$status" -eq 0 ]
     q "assert d['exit']==0 and find('userdirectory.update')"
-    [ -s "$SECRETS_DIR/state/setup.json" ]
+    [ -s "$SETUP_STATE" ]
 }
 
 check_inconsistent_lookup() {
@@ -716,7 +716,7 @@ assert not find('user.provision')
 provisioned=lambda state: [u for u in state['user'] if u['userdirectoryid']=='16']
 assert provisioned(d['state'])==provisioned(d['applied']) and provisioned(d['state'])
 assert d['exit']==1"
-    [ -s "$SECRETS_DIR/state/setup.json" ]
+    [ -s "$SETUP_STATE" ]
 }
 
 @test "setup remove LDAP 預查先查無群組再查到時不同步也不停權" {
@@ -906,4 +906,14 @@ assert not any(t["description"].startswith("Host down:") for t in find("trigger.
     [ "$status" -eq 0 ]
     q 'assert d["exit"]==0 and d["initial"]==d["state"]
 assert d["applied"]["trigger"][0]["tags"]==[{"tag":"lab-mail","value":"host-down"}]'
+}
+
+@test "setup 預設的狀態檔放在 state 掛載，沒有掛載就停止且零寫入" {
+    write_team
+    unset SETUP_STATE
+    run_setup
+    q "assert d['exit']!=0
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls), calls"
+    [[ "$output" == *"/run/zabbix/state/setup.json"* ]]
+    [ ! -e "$SECRETS_DIR/state" ]
 }
