@@ -258,7 +258,7 @@ add_group() {
     f="$(echo "${1%%:*}" | xargs)"; g="${1#*:}"
     g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
     valid_name "$f" || { warn "NAS 資料夾名稱不正確:$f"; return 1; }
-    [ -n "$g" ] && [[ "$g" != *[,:[:cntrl:]]* && ! "$g" =~ ^[0-9]+$ ]] || { warn "群組名稱不正確:$g"; return 1; }
+    [ -n "$g" ] && [[ "$g" != *[,:[:cntrl:]]* && "$g" != -* && ! "$g" =~ ^[0-9]+$ ]] || { warn "群組名稱不正確:$g"; return 1; }
     G_FOLDER+=("$f"); G_GROUP+=("$g")
 }
 
@@ -395,15 +395,26 @@ warn_unknown_groups() {
 }
 
 group_allowed() {
+    local key="$1/$2" rc=0
+    declare -gA GROUP_SEEN
+    if [ -z "${GROUP_SEEN[$key]:-}" ]; then
+        group_lookup "$1" "$2" || rc=$?
+        GROUP_SEEN[$key]=$rc
+    fi
+    return "${GROUP_SEEN[$key]}"
+}
+
+group_lookup() {
     [ -e "$GROUPS_CONF" ] || return 0
     [ -r "$GROUPS_CONF" ] || return 2
     local f g line gid ids restricted=0 unknown=0
     while read -r f g; do
         [ "$f" = "$2" ] || continue
         restricted=1
-        ids="${ids:-$(id -G "$1")}" || return 2
-        line="$(getent -s sss group "$g")" || { unknown=1; continue; }
+        ids="${ids:-$(timeout 2 id -G "$1")}" || return 2
+        line="$(timeout 2 getent -s sss group "$g")" || { unknown=1; continue; }
         IFS=: read -r _ _ gid _ <<< "$line"
+        [[ "$gid" =~ ^[0-9]+$ ]] || { unknown=1; continue; }
         [[ " $ids " != *" $gid "* ]] || return 0
     done < <(grep -v '^#' "$GROUPS_CONF")
     [ "$restricted" = 1 ] || return 0
@@ -536,7 +547,7 @@ IFS=: read -r _ _ uid gid _ home _ <<< "$ent"
 say() { logger -t nas-folders -- "$u: $*"; }
 as_user() { setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"; }
 EOF
-    declare -f group_allowed >> "$HOOK"
+    declare -f group_allowed group_lookup >> "$HOOK"
     cat >> "$HOOK" <<'EOF'
 # make_link: (re)create $link -> $target as the user; $stale = replace our old link
 make_link() {
