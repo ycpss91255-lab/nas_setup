@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+import collections
 import json
 import os
 import re
@@ -6,10 +7,15 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 UID_MIN = int(os.environ.get("LAB_JOURNAL_UID_MIN") or 1000000)
+UID_END = 2000000000
 DEFAULT_SOCKET = "/run/lab-journal.sock"
+MAX_PER_UID = 4
+MAX_TOTAL = 32
+JOURNAL_TIMEOUT = 60
 MAX_REQUEST = 4096
 MAX_LINES = 10000
 UNIT_SUFFIXES = (".service", ".timer", ".socket", ".scope", ".slice", ".target", ".path", ".mount")
@@ -24,7 +30,10 @@ TEXT = {
         "顯示你自己在這台的程式寫進系統的紀錄。",
     ),
     "option": ("Error: bad option or value. See lab-journal --help", "錯誤:不認得的選項或值，看 lab-journal --help"),
-    "closed": ("Error: viewing your logs this way is not enabled on this host", "錯誤:這台沒有開放用這個指令看紀錄"),
+    "closed": (
+        "Error: no answer. Viewing logs is not enabled on this host, or you are running too many at once",
+        "錯誤:沒有回應。這台沒有開放用這個指令看紀錄，或你同時執行太多次",
+    ),
     "uid": (
         "Error: this command is for LDAP accounts. Use journalctl --user instead",
         "錯誤:這個指令只給 LDAP 帳號用，其他帳號用 journalctl --user",
@@ -85,25 +94,67 @@ def read_request(conn):
     return data.split(b"\n", 1)[0].decode()
 
 
-def serve():
-    conn = socket.socket(fileno=os.dup(0))
-    _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+def peer_uid(conn):
+    size = struct.calcsize("iII")
+    return struct.unpack("iII", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))[1]
+
+
+def answer(conn, uid):
     try:
         raw = read_request(conn)
         conn.settimeout(None)
-        if uid < UID_MIN:
-            conn.sendall(b"err uid\n")
-            return 0
         try:
             request = parse_request(raw)
         except (ValueError, RecursionError):
             conn.sendall(b"err request\n")
-            return 0
+            return
         conn.sendall(b"ok\n")
-        subprocess.run(journal_argv(uid, *request), stdin=subprocess.DEVNULL, stdout=conn.fileno(), stderr=conn.fileno())
-    except (OSError, ValueError):
+        subprocess.run(
+            journal_argv(uid, *request),
+            stdin=subprocess.DEVNULL,
+            stdout=conn.fileno(),
+            stderr=conn.fileno(),
+            timeout=JOURNAL_TIMEOUT,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
-    return 0
+
+
+def serve():
+    listener = socket.socket(fileno=os.dup(0))
+    lock = threading.Lock()
+    active = collections.Counter()
+
+    def work(conn, uid):
+        try:
+            with conn:
+                answer(conn, uid)
+        finally:
+            with lock:
+                active[uid] -= 1
+                if not active[uid]:
+                    del active[uid]
+
+    while True:
+        conn, _ = listener.accept()
+        uid = peer_uid(conn)
+        if not UID_MIN <= uid < UID_END:
+            with conn:
+                try:
+                    conn.setblocking(False)
+                    conn.send(b"err uid\n")
+                    conn.recv(MAX_REQUEST)
+                except OSError:
+                    pass
+            continue
+        with lock:
+            full = active[uid] >= MAX_PER_UID or sum(active.values()) >= MAX_TOTAL
+            if not full:
+                active[uid] += 1
+        if full:
+            conn.close()
+            continue
+        threading.Thread(target=work, args=(conn, uid), daemon=True).start()
 
 
 def parse_args(args):
@@ -138,7 +189,10 @@ def query(args):
     conn = socket.socket(socket.AF_UNIX)
     try:
         conn.connect(os.environ.get("LAB_JOURNAL_SOCKET") or DEFAULT_SOCKET)
-        conn.sendall(json.dumps(request).encode() + b"\n")
+        try:
+            conn.sendall(json.dumps(request).encode() + b"\n")
+        except BrokenPipeError:
+            pass
         reply = conn.makefile("rb")
         status = reply.readline().decode().split()
     except OSError:
@@ -153,6 +207,9 @@ def query(args):
         sys.stdout.flush()
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except ConnectionResetError:
+        print(text("closed", lang), file=sys.stderr)
+        return 1
     return 0
 
 

@@ -184,7 +184,7 @@ lab-journal
 lab-journal -u myapp
 ```
 
-指定行數與時間(沒給行數時最多 200 行):
+指定筆數與時間(沒給時顯示最近 200 筆):
 
 ```sh
 lab-journal -n 1000 --since "1 hour ago"

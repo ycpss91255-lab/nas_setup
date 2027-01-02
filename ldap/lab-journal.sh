@@ -7,7 +7,8 @@ BIN=/usr/local/bin/lab-journal
 UNIT_DIR=/etc/systemd/system
 SOCKET_NAME=lab-journal.socket
 SOCKET="$UNIT_DIR/$SOCKET_NAME"
-SERVICE="$UNIT_DIR/lab-journal@.service"
+SERVICE_NAME=lab-journal.service
+SERVICE="$UNIT_DIR/$SERVICE_NAME"
 MARK="# managed by lab-journal.sh"
 BIN_MARK='DEFAULT_SOCKET = "/run/lab-journal.sock"'
 
@@ -38,10 +39,8 @@ Description=Let users read their own journal entries
 [Socket]
 ListenStream=/run/lab-journal.sock
 SocketMode=0666
-Accept=yes
+Accept=no
 RemoveOnStop=yes
-MaxConnections=32
-MaxConnectionsPerSource=4
 
 [Install]
 WantedBy=sockets.target
@@ -52,20 +51,19 @@ service_text() {
     cat <<TXT
 $MARK
 [Unit]
-Description=Read the journal entries of one user
-CollectMode=inactive-or-failed
+Description=Answer each user with their own journal entries
 
 [Service]
 ExecStart=$BIN serve
 StandardInput=socket
-StandardOutput=socket
+StandardOutput=journal
 StandardError=journal
 DynamicUser=yes
 SupplementaryGroups=systemd-journal
 NoNewPrivileges=yes
 PrivateNetwork=yes
 ProtectHome=yes
-RuntimeMaxSec=120
+Restart=on-failure
 TXT
 }
 
@@ -89,9 +87,10 @@ here_main() {
     [ -f "$SOCKET" ] && [ "$(cat "$SOCKET")" = "$(socket_text)" ] || { socket_text > "$SOCKET"; changed=1; }
     [ -f "$SERVICE" ] && [ "$(cat "$SERVICE")" = "$(service_text)" ] || { service_text > "$SERVICE"; changed=1; }
     chmod 0644 "$SOCKET" "$SERVICE"
-    systemctl daemon-reload
-    systemctl enable --now "$SOCKET_NAME"
-    [ "$changed" -eq 0 ] || systemctl restart "$SOCKET_NAME"
+    [ "$changed" -eq 0 ] || systemctl daemon-reload
+    systemctl enable "$SOCKET_NAME"
+    systemctl stop "$SOCKET_NAME" "$SERVICE_NAME"
+    systemctl start "$SOCKET_NAME"
     log "已安裝：一般 LDAP 帳號執行 lab-journal 看自己的紀錄"
 }
 
@@ -111,6 +110,7 @@ check_main() {
 remove_main() {
     need_ours
     [ ! -e "$SOCKET" ] || systemctl disable --now "$SOCKET_NAME" || die "$SOCKET_NAME 停用失敗，沒有移除任何檔案"
+    [ ! -e "$SERVICE" ] || systemctl stop "$SERVICE_NAME" || die "$SERVICE_NAME 停不下來，沒有移除任何檔案"
     rm -f "$SOCKET" "$SERVICE" "$BIN"
     systemctl daemon-reload
     log "已移除 lab-journal"
@@ -127,7 +127,7 @@ remote_one() {
 }
 
 remote_main() {
-    local action=here hosts=() h pw="" out i fail=0 pids=()
+    local action=here hosts=() h pw="" i fail=0 pids=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --host)   IFS=',' read -ra _h <<< "${2:?}"; hosts+=("${_h[@]}"); shift 2 ;;
@@ -141,15 +141,15 @@ remote_main() {
         [[ "$h" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || die "--host 不合規則:$h"
     done
     if [ -t 0 ]; then read -rsp "sudo 密碼:" pw; echo; else IFS= read -r pw || true; fi
-    out="$(mktemp -d)"
-    trap 'rm -rf "$out"' EXIT
+    OUT="$(mktemp -d)"
+    trap 'rm -rf "$OUT"' EXIT
     for i in "${!hosts[@]}"; do
-        remote_one "${hosts[$i]}" "$action" "$pw" > "$out/$i" 2>&1 &
+        remote_one "${hosts[$i]}" "$action" "$pw" > "$OUT/$i" 2>&1 &
         pids[i]=$!
     done
     for i in "${!hosts[@]}"; do
         if wait "${pids[$i]}"; then echo "完成  ${hosts[$i]}"; else echo "失敗  ${hosts[$i]}"; fail=1; fi
-        sed 's/^/    /' "$out/$i"
+        sed 's/^/    /' "$OUT/$i"
     done
     return "$fail"
 }

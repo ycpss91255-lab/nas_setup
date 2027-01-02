@@ -617,7 +617,6 @@ here_main() {
     install -m0755 "$SELF" "$SELF_DST" || die "無法安裝 $SELF_DST"
     [ -L "$WRAP" ] || { ln -s "$SELF_DST" "$WRAP" || die "無法建立 $WRAP"; log "建立 $WRAP -> $SELF_DST"; }
     if [ -f "$CLEAN_SRC" ]; then bash "$CLEAN_SRC" --lang zh install || die "無法安裝 $CLEAN"; else warn "沒有 $CLEAN_SRC,不安裝也不更新 $CLEAN"; fi
-    if [ -f "$JOURNAL_SRC" ]; then bash "$JOURNAL_SRC" here || die "無法安裝 lab-journal"; else warn "沒有 $JOURNAL_SRC,不安裝也不更新 lab-journal"; fi
     write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && unit_changed=1
     write_if_changed "$DELEGATE" 644 "$(delegate_text)" || true
     write_if_changed "$PREPARE" 644 "$(prepare_text)" || true
@@ -628,6 +627,7 @@ here_main() {
     systemctl enable "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 沒有啟用"
     rm -f "$REMOVED"
     refresh_running "$unit_changed"
+    if [ -f "$JOURNAL_SRC" ]; then bash "$JOURNAL_SRC" here || die "無法安裝 lab-journal"; else warn "沒有 $JOURNAL_SRC,不安裝也不更新 lab-journal"; fi
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
     esac
