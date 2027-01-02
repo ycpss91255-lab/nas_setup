@@ -72,11 +72,12 @@ chrony_files() {
 }
 
 probe_service() {
-    local rc=0 state
+    local rc=0 state load
     SVC="$1"; SVC_ACTIVE=restart; SVC_ENABLED=enable
     [ ! -f "$STATE_DIR/values/$IMPL-service" ] || return 0
-    if [ "$SVC" = chrony ] && [ "$(systemctl show -p LoadState --value chrony 2>/dev/null)" = not-found ]; then
-        SVC=chronyd
+    if [ "$SVC" = chrony ]; then
+        load="$(systemctl show -p LoadState --value chrony 2>/dev/null)" || die "查不到 chrony 服務"
+        [ "$load" != not-found ] || SVC=chronyd
     fi
     systemctl is-active --quiet "$SVC" || rc=$?
     case "$rc" in
@@ -84,9 +85,14 @@ probe_service() {
         3) SVC_ACTIVE=stop ;;
         *) die "查不到 $SVC 是否在執行(systemctl 結束碼 $rc)" ;;
     esac
-    if [ "$IMPL" = timesyncd ] && ! state="$(systemctl is-enabled "$SVC" 2>/dev/null)"; then
-        [ -n "$state" ] || die "查不到 $SVC 是否啟用"
-        SVC_ENABLED=disable
+    if [ "$IMPL" = timesyncd ]; then
+        rc=0
+        state="$(systemctl is-enabled "$SVC" 2>/dev/null)" || rc=$?
+        case "$rc:$state" in
+            0:*) ;;
+            1:?*) SVC_ENABLED=disable ;;
+            *) die "查不到 $SVC 是否啟用(systemctl 結束碼 $rc)" ;;
+        esac
     fi
 }
 
