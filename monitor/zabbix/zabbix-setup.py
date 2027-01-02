@@ -372,7 +372,7 @@ def mail_disk_full(auth, tplid):
               file=sys.stderr, flush=True)
         return
     tags = [t for t in found[0]["tags"] if t["tag"] != DISK_FULL_TAG["tag"]]
-    call("triggerprototype.update", {
+    state.write("triggerprototype.update", {
         "triggerid": found[0]["triggerid"], "tags": tags + [DISK_FULL_TAG], "recovery_mode": "1",
         "recovery_expression": (f'max(/{TEMPLATE}/vfs.fs.pused[node_exporter,"{{#FSNAME}}"],15m)'
                                 '<{$VFS.FS.PUSED.MAX.CRIT:"{#FSNAME}"}-5'),
