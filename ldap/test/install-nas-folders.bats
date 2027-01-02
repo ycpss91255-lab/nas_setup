@@ -180,7 +180,7 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
 
 three() { mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share; }
 groups_conf() { grep -v '^#' /etc/nas-folders-groups.conf; }
-sss_groups() { stub getent '[ "$1 $2 $3" = "-s sss group" ] && exec /usr/bin/getent group "$4"; exec /usr/bin/getent "$@"'; }
+sss_groups() { stub getent 'case "$1 $2 $3" in "-s sss initgroups") echo "$4 $(/usr/bin/id -G "$4")"; exit ;; "-s sss "*) exec /usr/bin/getent "$3" "$4" ;; esac; exec /usr/bin/getent "$@"'; }
 both() { inst --shared lab-share:nas-lab-share --shared public-share:nas-public-share "$@"; }
 
 @test "install-nas-folders:--shared-group 寫入對照檔,群組名稱可含空白" {

@@ -37,8 +37,7 @@ group_env() {
     printf 'nas 127.0.0.1\nshared lab-share nas-lab-share\nshared public-share nas-public-share\nlink lab-share nas-share\n' > "$S/conf"
     useradd -M -u 1000001 -g 1000000 -d /home/a.lin a.lin
     sed -i '/^a\.lin:/d' /etc/passwd
-    printf '#!/bin/sh\ncase "$1 $2 $3" in "-s sss passwd") echo "$4:*:1000001:1000000:x:/home/$4:/bin/bash"; exit ;; "-s sss group") exec /usr/bin/getent group "$4" ;; esac\nexec /usr/bin/getent "$@"\n' > "$S/bin/getent"
-    printf '#!/bin/sh\necho 1000000\n' > "$S/bin/id"; chmod +x "$S/bin/id"
+    printf '#!/bin/sh\ncase "$1 $2 $3" in "-s sss passwd") echo "$4:*:1000001:1000000:x:/home/$4:/bin/bash"; exit ;; "-s sss group") exec /usr/bin/getent group "$4" ;; "-s sss initgroups") echo "$4 1000000"; exit ;; esac\nexec /usr/bin/getent "$@"\n' > "$S/bin/getent"
     printf '#!/bin/sh\necho "$*" >> "%s/syslog"\n' "$S" > "$S/bin/logger"; chmod +x "$S/bin/logger"
     bash -c 'source /repo/ldap/install-nas-folders.sh
         HOOK="$S/hook"; CONF="$S/conf"; GROUPS_CONF="$S/groups"; MNT_BASE="$S/nas"; write_hook' >/dev/null
@@ -134,11 +133,28 @@ links() { (cd /home/a.lin && for l in nas-lab-share nas-public-share nas-share; 
     [ "$(links)" = "nas-public-share " ]
 }
 
-@test "登入:多個受限資料夾時 id 只查一次" {
+@test "登入:多個受限資料夾時使用者的群組只查一次" {
     group_env
-    printf '#!/bin/sh\necho x >> %s/ids\nexit 1\n' "$S" > "$S/bin/id"
+    sed -i 's|echo "$4 1000000"; exit|echo x >> '"$S"'/lookups; exit 1|' "$S/bin/getent"
     groups_of "lab-share lgrp-other" "public-share lgrp-other"
     login a.lin
-    [ "$(wc -l < "$S/ids")" -eq 1 ]
+    [ "$(wc -l < "$S/lookups")" -eq 1 ]
     [ "$(links)" = "" ]
+}
+
+@test "登入:補充群組查不到時維持原狀,不能只憑主要群組就移除" {
+    group_env
+    ln -s "$S/nas/lab-share" /home/a.lin/nas-lab-share
+    sed -i 's|echo "$4 1000000"; exit|echo "$4"; exit|' "$S/bin/getent"
+    groups_of "lab-share lgrp-other"
+    login a.lin
+    [ "$(links)" = "nas-lab-share nas-public-share " ]
+}
+
+@test "登入:補充群組裡的成員也算,本機群組不算" {
+    group_env
+    sed -i 's|echo "$4 1000000"; exit|echo "$4 1000000 1000555"; exit|' "$S/bin/getent"
+    groups_of "lab-share lgrp-other"
+    login a.lin
+    [ "$(links)" = "nas-lab-share nas-public-share nas-share " ]
 }
