@@ -8,7 +8,7 @@ if [[ ! -d $dir ]]; then
     chmod 700 "$dir"
 fi
 mode=$(stat -L -c %a "$dir")
-[[ -O $dir ]] && (( ! (8#$mode & 022) )) || exit 1
+[[ -O $dir ]] && (( ! (8#$mode & 077) )) || exit 1
 for file in "$dir/perm-check.sh" "$dir/perm-check.conf" "$dir/perm-items.conf"; do
     if [[ -L $file || ( -e $file && ! -O $file ) ]]; then
         exit 1
