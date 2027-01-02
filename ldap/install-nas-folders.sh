@@ -74,7 +74,7 @@ CFG_NAS=""                    # --nas,例如 192.168.1.10
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
 CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,多個用逗號
 CFG_LINK="lab-share:nas-share" # --extra-link,多個用逗號;和 --personal/--shared 的預設一起套用
-CFG_SHARED_GROUPS=""          # --shared-group,多個用逗號
+CFG_SHARED_GROUPS=""
 CFG_HOSTS=""                  # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_YES=0                     # 1 = 所有確認自動回答 y
 # =========================================================================
@@ -408,10 +408,12 @@ group_lookup() {
     [ -e "$GROUPS_CONF" ] || return 0
     [ -r "$GROUPS_CONF" ] || return 2
     local f g line gid ids restricted=0 unknown=0
+    declare -gA GROUP_IDS
     while read -r f g; do
         [ "$f" = "$2" ] || continue
         restricted=1
-        ids="${ids:-$(timeout 2 id -G "$1")}" || return 2
+        [ -n "${GROUP_IDS[$1]+x}" ] || GROUP_IDS[$1]="$(timeout 2 id -G "$1")" || GROUP_IDS[$1]=""
+        ids="${GROUP_IDS[$1]}"; [ -n "$ids" ] || return 2
         [ "$SECONDS" -lt 8 ] || { unknown=1; continue; }
         line="$(timeout 2 getent -s sss group "$g")" || { unknown=1; continue; }
         IFS=: read -r _ _ gid _ <<< "$line"
