@@ -174,7 +174,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入。例如 `Jump restore failed: <uplink> could not be reverted to its original settings.`、`Jump restore done, but the egress firewall rules are not loaded.` | 每次發生一筆 |
 | LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、NAS 拒絕分享帳號登入（含要求兩步驟驗證）及恢復、狀態或設定檔讀寫失敗、服務異常停止 | 登入遭拒時先寫入 `fault-login`，恢復時先刪除，各通知一次。試登入遇到其他錯誤時，寄信前算寄信失敗，同步完成時只印出原因。寄信失敗與其他故障分開記錄，同一故障種類只通知一次。寄信成功後清除寄信故障，其餘故障在同步完成後清除。狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
 | 到期日提醒 | [`expiry-reminder.sh`](expiry-reminder.sh) | 到期項目剩 30 天(16 到 30 天)、剩 15 天(0 到 15 天)時各一筆 | 每個項目的每個時間點只寄一次;漏跑時下次執行補寄一筆 |
-| 檔案權限檢查 | [`perm-check.sh`](perm-check.sh) | 不寄信:以 Warning 直接送 NAS,只保存 | 權限過寬時每天記一筆 |
+| 檔案權限檢查 | [`perm-check.sh`](perm-check.sh) | 不寄信:以 Warning 直接送 NAS,只保存 | 權限過寬、無法檢查或清單格式錯誤時，每天各記一筆 |
 
 ## 寄信白名單
 
@@ -300,7 +300,7 @@ NAS 每天 09:00 檢查本機清單裡的檔案權限。只記錄，不修改受
 ### 安裝(重跑不會產生重複排程)
 
 1. 把 `syslog/perm-check.sh`、`syslog/install-perm-check.sh` 複製到 NAS 上只有管理員能寫的資料夾。排程以管理員身分執行安裝目錄裡的腳本。
-2. 在 NAS 上執行，第一個參數是安裝目錄(要在 `/share/` 底下的磁碟區),第二個是 NAS 的 Syslog 伺服器位址(NAS 的區網 IP,不能用 `127.0.0.1`):
+2. 在 NAS 上執行，第一個參數是安裝目錄(要在 `/share/` 底下的磁碟區，和步驟 1 的資料夾不同；已存在的目錄如果群組或其他人可寫，安裝會直接失敗),第二個是 NAS 的 Syslog 伺服器位址(NAS 的區網 IP,不能用 `127.0.0.1`):
 
 ```bash
 sudo bash install-perm-check.sh /share/<磁碟區>/perm-check <NAS 區網 IP>
