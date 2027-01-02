@@ -182,6 +182,17 @@ CRON
     [ ! -e "$S/crontab.calls" ]
 }
 
+@test "install-perm-check:既有目錄不是執行者擁有時不安裝" {
+    install_setup
+    T="$S/inst"
+    mkdir -m 755 "$T"
+    chown 65534 "$T"
+    run bash "$I" "$T" 192.0.2.10
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T")" ]
+    [ ! -e "$S/crontab.calls" ]
+}
+
 @test "install-perm-check:缺少參數時失敗" {
     install_setup
     run bash "$I" "$S/inst"
