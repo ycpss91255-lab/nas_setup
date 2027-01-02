@@ -1588,3 +1588,24 @@ PY
     [ "$(local_snapshot)" = "$before" ]
     ! grep -q 'switch-01' "$T/nas/lab.hosts" || false
 }
+
+@test "add-host:有 SSH_CONF 時 add --no-ssh 也不寫 ssh 設定和主機清單" {
+    withlist
+    before="$(local_snapshot)"
+    run ah add switch-01 02:00:00:00:00:01 --no-ssh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(local_snapshot)" = "$before" ]
+}
+
+@test "add-host:remove --no-ssh 保留原本就有的 ssh 設定和主機清單" {
+    withlist
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    before="$(local_snapshot)"
+    run ah remove box-02 --no-ssh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(local_snapshot)" = "$before" ]
+    ! grep -q 'box-02' "$T/nas/lab.hosts" || false
+}
