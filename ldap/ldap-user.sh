@@ -534,7 +534,9 @@ try:
     require("sambasid" not in a or re.fullmatch(r"S-[0-9]+(-[0-9]+)+", sid))
     require(one(a, "dn").lower() == f"uid={user},{people}".lower())
     require(b"posixaccount" in [v.lower() for v in a["objectclass"]])
-    print(user, number, sid, sep="\n")
+    primary = one(a, "gidnumber") if "gidnumber" in a else ""
+    require("gidnumber" not in a or re.fullmatch(r"[0-9]+", primary))
+    print(user, number, sid, primary, sep="\n")
     for block in rest:
         g = entry(block)
         cn = one(g, "cn")
@@ -562,8 +564,8 @@ same_group() {
 }
 
 do_restore() {
-    local u="${RESTORE[0]}" uidn="${RESTORE[1]}" sid="${RESTORE[2]}" o g i
-    local -a groups=() todo=() dns=()
+    local u="${RESTORE[0]}" uidn="${RESTORE[1]}" sid="${RESTORE[2]}" gid="${RESTORE[3]}" o g primary="" pname=""
+    local -a groups=() todo=()
     o="$(q -b "$PEOPLE" "(uid=$u)" dn)"
     [ -z "$o" ] || die "帳號 $u 已經存在"
     o="$(q -b "$PEOPLE" "(uidNumber=$uidn)" dn)"
@@ -572,22 +574,37 @@ do_restore() {
         o="$(q -b "$BASE" "(sambaSID=$sid)" dn)"
         [ -z "$o" ] || die "sambaSID $sid 已經存在"
     fi
-    for g in "${RESTORE[@]:3}"; do
+    for g in "${RESTORE[@]:4}"; do
+        [ "${g%% *}" != "$gid" ] || primary="${g#* }"
         if ! same_group "${g%% *}" "${g#* }"; then warn "群組 ${g#* }(gid ${g%% *})已不存在或已換成別的群組，跳過"; continue; fi
         groups+=("$g")
         if in_list "$G_MEMBERS" "$u"; then log "$u 已經在 ${g#* },跳過"; continue; fi
-        todo+=("${g#* }"); dns+=("$G_DN")
+        todo+=("$g")
     done
+    if [ -n "$gid" ]; then
+        if [ -n "$primary" ]; then
+            same_group "$gid" "$primary" || die "主要群組 $primary(gid $gid)已不存在或已換成別的群組，沒有修改"
+            pname="$primary"
+        else
+            o="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(gidNumber=$gid))" cn)"
+            pname="$(vals cn <<< "$o")"
+            [ -n "$pname" ] || die "找不到主要群組(gid $gid),沒有修改"
+        fi
+    fi
     local names; names="無、"; [ ${#groups[@]} -eq 0 ] || names="$(printf '%s、' "${groups[@]#* }")"
-    confirm "將還原 $u(uid $uidn),群組:${names%、}"
+    confirm "將還原 $u(uid $uidn),主要群組:${pname:-無}(gid ${gid:-無}),群組:${names%、}"
+    [ -z "$primary" ] || same_group "$gid" "$primary" || die "主要群組 $primary(gid $gid)在確認期間有變動，沒有修改"
     ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組。若之後查得到這個帳號，請先核對 uid 是不是 $uidn,再決定要不要補群組"
     local QUERY_STATUS="帳號 $u 可能已還原，群組尚未加入" bad=""
     lookup_user "$u"
     [ -n "$U_DN" ] && [ "$U_UID" = "$u" ] && [ "$U_NUM" = "$uidn" ] || die "無法確認帳號 $u 已還原，沒有修改群組"
     QUERY_STATUS="帳號 $u 已還原，請確認群組"
-    for i in "${!todo[@]}"; do ( member_change add "${dns[$i]}" "${todo[$i]}" "$u" ) || true; done
+    for g in "${todo[@]}"; do
+        if same_group "${g%% *}" "${g#* }"; then ( member_change add "$G_DN" "${g#* }" "$u" ) || true; fi
+    done
     for g in "${groups[@]}"; do
-        if same_group "${g%% *}" "${g#* }" && in_list "$G_MEMBERS" "$u"; then continue; fi
+        if ! same_group "${g%% *}" "${g#* }"; then warn "群組 ${g#* }(gid ${g%% *})已不存在或已換成別的群組，沒有加入"; continue; fi
+        if in_list "$G_MEMBERS" "$u"; then continue; fi
         g="${g#* }"
         if valid_group "$g"; then bad+=$'\n'"  group-add --group \"$g\" --user $u"
         else bad+=$'\n'"  $g:到 NAS 網頁把 $u 加進群組"; fi
