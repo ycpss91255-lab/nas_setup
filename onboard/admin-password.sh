@@ -18,12 +18,18 @@ usage() {
            遠端用 sudo -S -v 驗證後執行 sudo -n chpasswd -e
   check    確認 passwd -S 是 P(有可用的密碼)
 
+  --host HOST          目標機器;多台用逗號分隔,或重複給
+  --hosts-file FILE    主機清單,每行「名稱 [SSH 目標]」,可和 --host 一起用
+  --jobs N             多台時同時處理的上限,1 到 50,預設 5
   --hash-file FILE     用檔案裡現成的 hash(openssl passwd -6 或 mkpasswd 產生),權限要是 600 或 400,
                        擁有者是執行者(用 sudo 時可以是執行 sudo 的人)
   --no-sudo-password   遠端 sudo 不需要密碼(NOPASSWD)時用,不會詢問目前的 sudo 密碼
   --port N             SSH 埠
   --ssh-option OPT     傳給 ssh 的 -o OPT(可以給多次)
   --dry-run            只顯示會做什麼,不修改
+
+多台 remote 的新密碼和目前的 sudo 密碼各問一次,所有主機共用。先改一台,確認新密碼能 sudo 後才同時改其他台
+(最多一半);有一台失敗就不再開始下一台。多台不能用 --hash-file,因為沒有明碼可以確認新密碼能 sudo。
 
 密碼的來源:在終端機上會詢問兩次(remote 再問一次目前的 sudo 密碼);stdin 不是終端機時依序一行一個:
   here:新密碼(有 --hash-file 時不讀)
@@ -36,15 +42,30 @@ TXT
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 
-USER_NAME=""; HOST=""; KEY=""; PORT=""; HASH_FILE=""; NOPW=0; DRY=0
-SSH_OPTS=()
-PW=""; HASH=""; SUDO_PW=""
+USER_NAME=""; HOST=""; KEY=""; PORT=""; HASH_FILE=""; NOPW=0; DRY=0; JOBS=5; MULTI=0
+SSH_OPTS=(); HOST_ARGS=(); ARGS=("$@")
+declare +x PW="" HASH="" SUDO_PW=""
+
+pick_hosts() {
+    [ ${#HOST_ARGS[@]} -gt 0 ] || return 0
+    if [ ${#HOST_ARGS[@]} -eq 1 ] && [[ "${HOST_ARGS[0]}" != *,* && "${HOST_ARGS[0]}" != file:* ]]; then
+        HOST="${HOST_ARGS[0]}"
+        return 0
+    fi
+    export MH_NAME=admin-password
+    . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
+    add_hosts "${HOST_ARGS[@]}" || exit 1
+    HOST="${MH_TARGET[${MH_HOSTS[0]}]#*@}"
+    [ ${#MH_HOSTS[@]} -eq 1 ] || MULTI=1
+}
 
 parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --user)             USER_NAME="${2:?}"; shift 2 ;;
-            --host)             HOST="${2:?}"; shift 2 ;;
+            --host)             HOST_ARGS+=("${2:?}"); shift 2 ;;
+            --hosts-file)       HOST_ARGS+=("file:${2:?}"); shift 2 ;;
+            --jobs)             JOBS="${2:?}"; shift 2 ;;
             --key)              KEY="${2:?}"; shift 2 ;;
             --port)             PORT="${2:?}"; shift 2 ;;
             --ssh-option)       SSH_OPTS+=(-o "${2:?}"); shift 2 ;;
@@ -57,6 +78,8 @@ parse() {
     done
     [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user 不合規則:${USER_NAME:-<空白>}"
     [ -z "$PORT" ] || [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port 要是數字"
+    [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
+    [ "$cmd" = here ] || pick_hosts
 }
 
 valid_hash() {
@@ -109,6 +132,12 @@ if sudo -n true 2>/dev/null; then printf "%s\n" "$h" | sudo -n chpasswd -e; r=$?
 else printf "%s\n" "$p" | sudo -S -p "" -v 2>/dev/null || exit 3; printf "%s\n" "$h" | sudo -n chpasswd -e; r=$?; fi
 sudo -k; exit $r'
 
+R_TRY='IFS= read -r p; IFS= read -r h; sudo -k
+e=$(printf "%s\n" "$p" | sudo -S -p MH-ASKED true 2>&1); r=$?; sudo -k
+case $e in *MH-ASKED*) [ "$r" -eq 0 ] && echo sudo; exit ;; esac
+s=$(printf "%s\n" "$p" | sudo -S -p "" getent shadow "${h%%:*}" | cut -d: -f2); sudo -k
+[ "$s" = "${h#*:}" ] && echo hash'
+
 status_of() { passwd -S "$1" 2>/dev/null | awk '{print $2}'; }
 
 ssh_cmd() {
@@ -133,12 +162,22 @@ here() {
 }
 
 remote() {
+    local where="${USER_NAME}@${HOST}"
     ssh_cmd
+    if [ "$MULTI" -eq 1 ]; then
+        [ -z "$HASH_FILE" ] || die "多台不能用 --hash-file:沒有明碼,無法確認新密碼能 sudo"
+        where="${USER_NAME} 在 ${#MH_HOSTS[@]} 台主機"
+    fi
     get_hash
     if [ "$NOPW" -eq 0 ]; then
-        SUDO_PW="$(read_line "${USER_NAME}@${HOST} 目前的 sudo 密碼:")"
+        SUDO_PW="$(read_line "${where} 目前的 sudo 密碼:")"
         [ -n "$SUDO_PW" ] || die "目前的 sudo 密碼是空的"
     fi
+    if [ "$MULTI" -eq 1 ]; then run_all set_remote; else set_remote; fi
+}
+
+set_remote() {
+    local rc=0
     if [ "$DRY" -eq 1 ]; then
         "${SSH[@]}" -n true || die "用 $KEY 登入不了 ${USER_NAME}@${HOST}"
         echo "  (dry-run) 經 ssh stdin 送出 hash,遠端用 sudo -S chpasswd -e 設定 ${USER_NAME} 的密碼"
@@ -150,11 +189,18 @@ remote() {
             || die "遠端 chpasswd 失敗,密碼沒有改"
     else
         { printf '%s\n' "$SUDO_PW"; printf '%s:%s\n' "$USER_NAME" "$HASH"; } \
-            | "${SSH[@]}" "$R_SET" \
-            || die "遠端 sudo 或 chpasswd 失敗(目前的 sudo 密碼可能錯誤),密碼沒有改"
+            | "${SSH[@]}" "$R_SET" || rc=$?
+        if [ "$MULTI" -eq 1 ] && [ "$rc" -eq 3 ]; then echo "錯誤:目前的 sudo 密碼錯誤或沒有 sudo 權限,密碼沒有改" >&2; exit 77; fi
+        [ "$rc" -eq 0 ] || die "遠端 sudo 或 chpasswd 失敗(目前的 sudo 密碼可能錯誤),密碼沒有改"
     fi
     [ "$("${SSH[@]}" -n 'passwd -S' | awk '{print $2}')" = P ] || die "設定後 passwd -S 不是 P"
-    if [ -n "$PW" ]; then
+    if [ "$MULTI" -eq 1 ]; then
+        case "$({ printf '%s\n' "$PW"; printf '%s:%s\n' "$USER_NAME" "$HASH"; } | "${SSH[@]}" "$R_TRY")" in
+            sudo) log "新密碼可以 sudo" ;;
+            hash) log "sudo 不需要密碼,主機上的 hash 和新密碼一致" ;;
+            *)    die "設定後無法確認新密碼" ;;
+        esac
+    elif [ -n "$PW" ]; then
         printf '%s\n' "$PW" | "${SSH[@]}" 'sudo -k; sudo -S -p "" true; r=$?; sudo -k; exit $r' 2>/dev/null \
             || die "設定後用新密碼 sudo 失敗"
         log "新密碼可以 sudo"
@@ -176,11 +222,40 @@ check() {
     return 1
 }
 
+run_one() {
+    HOST="${MH_TARGET[$1]#*@}"
+    ssh_cmd
+    "${SSH[@]}" -n true || return 69
+    "$ACTION" 2>&1 | tee -- "$MH_OUT"
+}
+
+run_all() {
+    local rc=0 h o opts=(--jobs "$JOBS")
+    ACTION="$1"
+    if [ "$ACTION" = set_remote ] && [ "$DRY" -eq 0 ]; then
+        opts+=(--disruptive)
+        if [ "$NOPW" -eq 0 ]; then
+            o=("${SSH[@]:0:${#SSH[@]}-1}" -l "$USER_NAME")
+            check_sudo_password "$SUDO_PW" "${o[@]}" -- "${MH_HOSTS[@]}" || rc=$?
+        fi
+    fi
+    if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${MH_HOSTS[@]}" || rc=$?; fi
+    PW=""; HASH=""; SUDO_PW=""
+    [ "$rc" -ne 2 ] || exit 1
+    show_hosts
+    mh_summary
+    for h in "${MH_ORDER[@]}"; do
+        if [ "$ACTION:${MH_STATE[$h]}" = set_remote:stopped ]; then echo "${h} 在途中被中斷,可能已經是新密碼,請先確認再重跑"; fi
+    done
+    retry_hosts --hosts-file "${ARGS[@]}"
+    exit "$rc"
+}
+
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
     here)   parse "$@"; here ;;
     remote) parse "$@"; remote ;;
-    check)  parse "$@"; check ;;
+    check)  parse "$@"; if [ "$MULTI" -eq 1 ]; then ssh_cmd; run_all check; else check; fi ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
 esac

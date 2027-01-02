@@ -2,7 +2,7 @@
 
 load helper
 
-HOSTS=(h1 h2 h3)
+HOSTS=(h1 h2 h3 h4)
 
 setup() {
     common_setup
@@ -28,8 +28,23 @@ done
 echo "\$host" >> "$T/log/ssh-hosts"
 printf '%s\n' "\$cmd" >> "$T/log/ssh-cmds"
 [ -e "$T/down-\$host" ] && { echo "ssh: connect to host \$host: No route to host" >&2; exit 255; }
+if [ -e "$T/hang-\$host" ] && [[ "\$cmd" == *SUDO_RC* ]]; then : > "$T/started"; exec sleep 50; fi
+if [[ "\$cmd" == *"LAP ASK"* ]]; then
+    echo "\$(date +%s%N) \$host start" >> "$T/log/order"
+    if [ -d "$T/meet" ] && [ "\$host" != h1 ]; then
+        : > "$T/meet/\$host"
+        for _ in \$(seq 100); do [ "\$(find "$T/meet" -type f | wc -l)" -ge 2 ] && { : > "$T/overlap"; break; }; sleep 0.1; done
+    fi
+fi
 if [ -e "$T/break-verify-\$host" ] && [[ "\$cmd" == *SUDO_RC* ]]; then cat > /dev/null; echo "SUDO_RC=1 BADPW=0"; exit 0; fi
 id "\$host" >/dev/null 2>&1 || { echo "ssh: Could not resolve hostname \$host" >&2; exit 255; }
+if [ -e "$T/slow-\$host" ] && [[ "\$cmd" == *"LAP ASK"* ]]; then
+    runuser -u "\$host" -- bash -c "\$cmd" | while IFS= read -r l; do
+        printf '%s\n' "\$l"
+        if [ "\$l" = "LAP COMMITTED" ]; then : > "$T/started"; sleep 5; fi
+    done
+    exit 0
+fi
 if [ -e "$T/drop-\$host" ] && [[ "\$cmd" == *"LAP ASK"* ]]; then
     d="\$(mktemp -d)"; mkfifo "\$d/i" "\$d/o"
     exec 3<&0
@@ -37,7 +52,7 @@ if [ -e "$T/drop-\$host" ] && [[ "\$cmd" == *"LAP ASK"* ]]; then
     runuser -u "\$host" -- bash -c "\$cmd" < "\$d/i" > "\$d/o" 2>&1 &
     while IFS= read -r l; do
         printf '%s\n' "\$l"
-        if [ "\$l" = "LAP CHANGED" ]; then kill "\$cp"; exit 255; fi
+        if [ "\$l" = "LAP CHANGED" ]; then kill -KILL "\$cp"; exit 255; fi
     done < "\$d/o"
     exit 255
 fi
@@ -153,14 +168,15 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [[ "$output" == *未處理*h3* ]]
 }
 
-@test "lab-admin-passwd:連不上時停下,後面的主機不碰" {
+@test "lab-admin-passwd:一開始就連不上的略過,其他主機照做" {
     touch "$T/down-h2"
     run_s "$(three)" h1 h2 h3
     echo "$output"
     [ "$status" -ne 0 ]
     sudo_ok h1 "$NEW"
-    sudo_ok h3 "$OLD"
-    not grep -qx h3 "$T/log/ssh-hosts"
+    sudo_ok h2 "$OLD"
+    sudo_ok h3 "$NEW"
+    [[ "$output" == *失敗*h2* ]]
 }
 
 @test "lab-admin-passwd:新密碼驗證失敗時用保留的 session 還原,不再試舊密碼" {
@@ -285,4 +301,74 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
 
 @test "lab-admin-passwd:shellcheck 沒有警告" {
     LC_ALL=C.UTF-8 shellcheck -S warning /repo/onboard/lab-admin-passwd.sh
+}
+
+@test "lab-admin-passwd 多台:先一台,通過後其他台同時換" {
+    mkdir "$T/meet"
+    run_s "$(three)" h1 h2 h3 h4
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e "$T/overlap" ]
+    for h in h1 h2 h3 h4; do sudo_ok "$h" "$NEW"; done
+    [ "$(sed -n 1p "$T/log/order" | awk '{print $2}')" = h1 ]
+}
+
+@test "lab-admin-passwd 多台:紀錄檔沒有明碼,列出只重跑失敗與未處理主機的指令" {
+    printf 'h2:%s\n' "Other$RANDOM-x9X" | chpasswd
+    run_s "$(three)" h1 h2 h3
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(tr '\n' ' ' < "$(retry_list "$output")")" = 'h2 h3 ' ]
+    [ -s "$(find "$T/state" -name h2.log)" ]
+    not grep -rqF -e "$OLD" -e "$NEW" "$T/state"
+}
+
+@test "lab-admin-passwd 多台:送出密碼後遠端直接結束也不拿去試下一台" {
+    echo 'Defaults:h1 passwd_tries=1' > /etc/sudoers.d/90-h1
+    chmod 440 /etc/sudoers.d/90-h1
+    printf 'h1:%s\n' "Other$RANDOM-x9X" | chpasswd
+    run_s "$(three)" h1 h2 h3
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(sort -u "$T/log/ssh-hosts")" = h1 ]
+}
+
+@test "lab-admin-passwd 多台:換到一半被中斷時還原那一台,其他台不動,不留 ssh" {
+    touch "$T/hang-h1"
+    printf '%s\n' "$(three)" > "$T/in"
+    bash -c 'feed() { sleep 1; while IFS= read -r l; do printf "%s\n" "$l"; sleep 0.4; done < "$T/in"; sleep 30; }; feed | script -qec "bash /repo/onboard/lab-admin-passwd.sh h1 h2; echo rc=\$? > $T/rc" /dev/null' > "$T/out" 2>&1 3>&- &
+    await "$T/started"
+    sudo_ok h1 "$NEW"
+    pkill -TERM -o -f '^bash /repo/onboard/lab-admin-passwd.sh h1 h2$'
+    await "$T/rc"
+    cat "$T/out"
+    [ "$(cat "$T/rc")" = rc=143 ]
+    sudo_ok h1 "$OLD"
+    not sudo_ok h1 "$NEW"
+    sudo_ok h2 "$OLD"
+    grep -q '還原舊密碼' "$T/out"
+    not pgrep -f '^sleep 50$'
+    not pgrep -u h1
+}
+
+@test "lab-admin-passwd 多台:已經換好才被中斷時算完成,不列入重跑" {
+    touch "$T/slow-h1"
+    printf '%s\n' "$(three)" > "$T/in"
+    bash -c 'feed() { sleep 1; while IFS= read -r l; do printf "%s\n" "$l"; sleep 0.4; done < "$T/in"; sleep 20; }; feed | script -qec "bash /repo/onboard/lab-admin-passwd.sh h1 h2; echo rc=\$? > $T/rc" /dev/null' > "$T/out" 2>&1 3>&- &
+    await "$T/started"
+    sleep 1
+    pkill -TERM -o -f '^bash /repo/onboard/lab-admin-passwd.sh h1 h2$'
+    await "$T/rc"
+    cat "$T/out"
+    [ "$(cat "$T/rc")" = rc=143 ]
+    sudo_ok h1 "$NEW"
+    sudo_ok h2 "$OLD"
+    grep -q '已完成:h1' "$T/out"
+    [ "$(cat "$(retry_list "$(cat "$T/out")")")" = h2 ]
+}
+
+@test "lab-admin-passwd:主機重複時不連" {
+    run_s "$(three)" h1 h1
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/ssh-hosts" ]
 }

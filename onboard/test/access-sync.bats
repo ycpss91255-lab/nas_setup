@@ -931,3 +931,172 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -eq 0 ]
     cmp "$T/new.csv" "$T/none.csv"
 }
+
+many() {
+    local h
+    : > "$T/a.csv"
+    { printf '主機,允許登入,sudo,保留本機帳號\n'; for h in "$@"; do mkhost "$h" "group-admins,group-users" group-admins; echo "$h,管理者,管理者,"; done; } > "$T/a.csv"
+    { printf '#!/bin/bash\nall="$*"\n'
+      printf 'for a in "$@"; do a="${a#*@}"; [ -d "%s/hosts/$a" ] && meet="$a"; done\n' "$T"
+      cat <<'STUB'
+kind=other; [[ "$all" != *"access-sync-host apply "* ]] || kind=apply
+echo "$(date +%s%N) $meet $kind" >> "$T/log/order"
+if [[ "$all" == *MH-ASKED* ]]; then
+    IFS= read -r p
+    echo "$meet" >> "$T/log/tried"
+    [ ! -e "$T/badpw" ] || { echo "MH-ASKEDSorry" >&2; exit 1; }
+    echo MH-ASKED >&2; exit 0
+fi
+case "$all" in *"access-sync-host ${WAITFOR:-none} "*) skip='' ;; *) skip=1 ;; esac
+STUB
+      echo 'if [ -z "$skip" ]; then'; meet_code; echo fi
+      printf 'if [ -e "%s/hang-$meet" ] && [[ "$all" == *"access-sync-host apply "* ]]; then : > "%s/started"; exec sleep 60; fi\n' "$T" "$T"
+      cat <<'STUB'
+if [ -e "$T/offline" ] && [ ! -e "$T/seen-$meet" ] && [[ "$all" == *"access-sync-host collect"* ]]; then : > "$T/seen-$meet"; exit 255; fi
+if [ -e "$T/back-$meet" ] && [[ "$all" == *"access-sync-host collect"* ]]; then
+    if [ -e "$T/back-seen-$meet" ]; then sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-users/' "$T/hosts/$meet/etc/sssd/sssd.conf"; fi
+    : > "$T/back-seen-$meet"
+fi
+if [ -e "$T/race-$meet" ] && [[ "$all" == *"access-sync-host collect"* ]]; then
+    if [ -e "$T/race-seen" ]; then sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins/' "$T/hosts/$meet/etc/sssd/sssd.conf"; fi
+    : > "$T/race-seen"
+fi
+STUB
+      printf 'exec "%s/bin/ssh-real" "$@"\n' "$T"
+    } > "$T/bin/ssh-new"
+    chmod +x "$T/bin/ssh-new"
+    mv "$T/bin/ssh" "$T/bin/ssh-real"; mv "$T/bin/ssh-new" "$T/bin/ssh"
+}
+
+@test "check 多台:同時收集，輸出照表格順序，連不上的不影響其他台" {
+    many host-a host-b host-c
+    rm -rf "$T/hosts/host-b"
+    mkdir "$T/meet"
+    WAITFOR=collect run_sync check --csv "$T/a.csv" --jobs 3
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [ -e "$T/overlap" ]
+    [ "$(grep -o '^== host-.' <<< "$output" | tr -d '\n')" = '== host-a== host-b== host-c' ]
+    [[ "$output" == *"host-c"*"登入群組多出"* ]]
+    [ "$(cat "$(retry_list "$output")")" = host-b ]
+}
+
+@test "apply 多台:先一台，通過後其他台同時改" {
+    many host-1 host-2 host-3 host-4 host-5
+    mkdir "$T/meet"
+    : > "$T/meet/solo"
+    run_sync apply --csv "$T/a.csv" --hosts host-1,host-2,host-3,host-4,host-5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for h in 1 2 3 4 5; do grep -qx 'simple_allow_groups = group-admins' "$T/hosts/host-$h/etc/sssd/sssd.conf"; done
+    last1="$(awk '$2=="host-1"{t=$1} END{print t}' "$T/log/order")"
+    first2="$(awk '$2!="host-1" && $3=="apply"{print $1; exit}' "$T/log/order")"
+    [ "$last1" -lt "$first2" ]
+}
+
+@test "apply 多台:第一台之後真的有兩台同時" {
+    many host-1 host-2 host-3 host-4
+    bash "$S" apply --csv "$T/a.csv" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw" --hosts host-1
+    mkdir "$T/meet"
+    WAITFOR=apply run_sync apply --csv "$T/a.csv" --hosts host-1,host-2,host-3,host-4
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e "$T/overlap" ]
+}
+
+@test "apply 多台:第一台不用改時不算先試過，下一台驗證失敗其他台都不動" {
+    many host-1 host-2 host-3 host-4 host-5
+    bash "$S" apply --csv "$T/a.csv" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw" --hosts host-1
+    touch "$T/hosts/host-2.verify-fail"
+    before="$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)"
+    run bash "$S" apply --csv "$T/a.csv" --roles "$FX/roles.conf" --login root --hosts host-1,host-2,host-3,host-4,host-5
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$before" = "$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)" ]
+    [ "$(grep -c ' apply$' "$T/log/order")" -eq 2 ]
+    [ "$(grep -o '^== host-.' <<< "$output" | tr -d '\n')" = '== host-1== host-2== host-3== host-4== host-5' ]
+}
+
+@test "apply 多台:檢查後第一台被別人改好時停下，其他台不動" {
+    many host-1 host-2 host-3 host-4
+    touch "$T/race-host-1"
+    run_sync apply --csv "$T/a.csv" --hosts host-1,host-2,host-3,host-4
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"可能有人同時在改"* ]]
+    not_applied="$(grep -c ' apply$' "$T/log/order" || true)"
+    [ "$not_applied" -eq 0 ]
+}
+
+@test "apply 多台:檢查時連不上的主機恢復後不用改，不算先試過" {
+    many host-1 host-2 host-3 host-4
+    sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins/' "$T/hosts/host-1/etc/sssd/sssd.conf"
+    touch "$T/offline"
+    run_sync apply --csv "$T/a.csv" --hosts host-1,host-2,host-3,host-4
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ -e "$T/seen-host-4" ]
+    [ "$(grep -c ' apply$' "$T/log/order" || true)" -eq 0 ]
+}
+
+@test "apply 多台:檢查時不用改，之後變成要改的主機不動" {
+    many host-1 host-2 host-3 host-4
+    sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins/' "$T"/hosts/host-*/etc/sssd/sssd.conf
+    touch "$T/back-host-2" "$T/back-host-3"
+    run_sync apply --csv "$T/a.csv" --hosts host-1,host-2,host-3,host-4
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"可能有人同時在改"* ]]
+    [ "$(grep -c ' apply$' "$T/log/order" || true)" -eq 0 ]
+}
+
+@test "apply 多台:第一台驗證失敗時還原，其他台不動，結束碼 1" {
+    many host-a host-b host-c
+    touch "$T/hosts/host-a.verify-fail"
+    before="$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)"
+    run bash "$S" apply --csv "$T/a.csv" --roles "$FX/roles.conf" --login root --hosts host-a,host-b,host-c
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"已還原"* ]]
+    [ "$before" = "$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)" ]
+    [ "$(cat "$(retry_list "$output")" | tr '\n' ' ')" = 'host-a host-b host-c ' ]
+}
+
+@test "apply 多台:sudo 密碼錯誤只試一台，都不修改" {
+    many host-a host-b
+    touch "$T/badpw"
+    before="$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)"
+    run_sync apply --csv "$T/a.csv" --hosts host-a,host-b
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [ "$(cat "$T/log/tried")" = host-a ]
+    [ "$before" = "$(sha256sum "$T"/hosts/host-*/etc/sssd/sssd.conf)" ]
+}
+
+@test "apply 多台:中斷時停下，說明逾時會自動還原，清掉暫存" {
+    many host-a host-b
+    touch "$T/hang-host-a"
+    mkdir "$T/tmp"
+    TMPDIR="$T/tmp" setsid bash "$S" apply --csv "$T/a.csv" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw" --hosts host-a,host-b > "$T/out" 2>&1 3>&- &
+    p=$!
+    await "$T/started"
+    kill -TERM "$p"
+    rc=0; wait "$p" || rc=$?
+    cat "$T/out"
+    [ "$rc" -eq 143 ]
+    grep -q '被中斷.*300 秒內自動還原' "$T/out"
+    [ -z "$(ls -A "$T/tmp")" ]
+    grep -qx 'simple_allow_groups = group-admins,group-users' "$T/hosts/host-b/etc/sssd/sssd.conf"
+}
+
+@test "--hosts-file:可以指定 SSH 目標，主機要在 CSV" {
+    mkhost real-a "group-admins" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    echo 'host-a real-a' > "$T/list"
+    run_sync check --csv "$T/a.csv" --hosts-file "$T/list"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    echo host-q > "$T/list"
+    run_sync apply --csv "$T/a.csv" --hosts-file "$T/list"
+    [ "$status" -eq 1 ]
+}

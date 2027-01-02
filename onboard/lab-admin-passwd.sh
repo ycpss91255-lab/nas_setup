@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     cat <<'TXT'
-輪換多台主機上管理帳號的 sudo 密碼(一次一台,失敗就停)。
+輪換多台主機上管理帳號的 sudo 密碼(先換一台,通過後再同時換其他台)。
 
 用法:
   bash onboard/lab-admin-passwd.sh [--user NAME] [--dry-run] HOST...
@@ -12,6 +12,7 @@ usage() {
 
   HOST              ssh 設定裡的主機名稱(~/.ssh/config 的 HostName、ProxyJump 等照用,用 ssh-agent 或設定檔的 key 登入)
   --hosts-file FILE 一行一台;空行與 # 開頭的行略過
+  --jobs N          同時處理的主機數上限,1 到 50,預設 5;換密碼時最多同時做一半的主機
   --user NAME       要改密碼的本機帳號,也是 ssh 登入的帳號(預設 lab-admin)
   --dry-run         只檢查每台能用 key 登入、目前的密碼能 sudo、是本機帳號、不是 NOPASSWD;不改密碼,不問新密碼
   -h, --help        顯示這個說明
@@ -25,7 +26,8 @@ usage() {
   3. 另外開新的 ssh 連線,確認新密碼可以 sudo;通過後再確認目前的密碼被拒絕(各試一次)
   4. 兩項都通過才關掉保留的連線;任何一項沒過就把舊的 hash 寫回去。
      保留的連線中斷或 180 秒內沒有收到確認時,遠端也會自己寫回舊的 hash
-  第一台失敗就停下,列出已完成、失敗、未處理的主機;修好後只對失敗與未處理的主機重跑。
+  先做一台,通過後再同時做其他台。有一台失敗就不再開始下一台,已經開始的會做完;一開始就連不上的略過,繼續做其他台。
+  最後列出已完成、失敗、未處理的主機,以及只重跑失敗與未處理主機的指令。
 
 注意:
   - 不會用 sudo -n 探測(會觸發告警信)。
@@ -41,7 +43,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
-USER_NAME="lab-admin"; DRY=0; HOSTS_FILE=""; TIMEOUT=30; VERIFY_TIMEOUT=60
+USER_NAME="lab-admin"; DRY=0; HOSTS_FILE=""; JOBS=5; WORKER=0; TIMEOUT=30; VERIFY_TIMEOUT=60
 HOSTS=(); DONE=(); FAILED=""; CUR=-1; STAGE=""
 declare +x OLD_PW="" NEW_PW=""
 SIN=""; SOUT=""; SPID=""
@@ -82,12 +84,14 @@ parse() {
         case "$1" in
             --user)       USER_NAME="${2:?缺少 --user 的值}"; shift 2 ;;
             --hosts-file) HOSTS_FILE="${2:?缺少 --hosts-file 的值}"; shift 2 ;;
+            --jobs)       JOBS="${2:?缺少 --jobs 的值}"; shift 2 ;;
             --dry-run)    DRY=1; shift ;;
             -h|--help)    usage 0 ;;
             -*)           die "不認得的參數:$1(請看 --help)" ;;
             *)            HOSTS+=("$1"); shift ;;
         esac
     done
+    [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
     [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user 不合規則:${USER_NAME:-<空白>}"
     if [ -n "$HOSTS_FILE" ]; then
         [ -r "$HOSTS_FILE" ] || die "讀不到 $HOSTS_FILE"
@@ -103,8 +107,11 @@ parse() {
     fi
     [ "${#HOSTS[@]}" -gt 0 ] || die "沒有指定主機(給 HOST... 或 --hosts-file)"
     local h
+    local -A seen=()
     for h in "${HOSTS[@]}"; do
         [[ "$h" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "主機名稱不合規則:$h"
+        [ -z "${seen[$h]:-}" ] || die "主機重複:$h"
+        seen["$h"]=1
     done
 }
 
@@ -117,7 +124,8 @@ ask() {
 }
 
 read_passwords() {
-    local fd again=""
+    local fd
+    local +x again=""
     [ -r /dev/tty ] && [ -w /dev/tty ] || die "需要在終端機上執行(讀不到 /dev/tty)"
     exec {fd}</dev/tty
     [ -t "$fd" ] || die "/dev/tty 不是終端機"
@@ -164,7 +172,7 @@ send() {
 
 open_session() {
     local mode="$1"
-    coproc SESS { trap '' INT; exec "${SSH_BASE[@]}" -l "$USER_NAME" "$2" "$(remote_session "$mode")" 2>&1; }
+    coproc SESS { trap '' INT TERM; exec "${SSH_BASE[@]}" -l "$USER_NAME" "$2" "$(remote_session "$mode")" 2>&1; }
     SPID="$SESS_PID"
     exec {SOUT}<&"${SESS[0]}" {SIN}>&"${SESS[1]}"
 }
@@ -174,7 +182,7 @@ close_session() {
     if [ -n "$SIN" ]; then exec {SIN}>&-; SIN=""; fi
     if [ -n "$SPID" ]; then
         for i in $(seq 1 50); do kill -0 "$SPID" 2>/dev/null || break; sleep 0.2; done
-        kill "$SPID" 2>/dev/null || true
+        kill -KILL "$SPID" 2>/dev/null || true
         wait "$SPID" 2>/dev/null || true
         SPID=""
     fi
@@ -183,7 +191,7 @@ close_session() {
 
 sudo_try() {
     local out
-    out="$(printf '%s\n' "$2" | timeout "$VERIFY_TIMEOUT" "${SSH_BASE[@]}" -l "$USER_NAME" "$1" "$REMOTE_VERIFY" 2>/dev/null)" || true
+    out="$(printf '%s\n' "$2" | timeout --foreground "$VERIFY_TIMEOUT" "${SSH_BASE[@]}" -l "$USER_NAME" "$1" "$REMOTE_VERIFY" 2>/dev/null)" || true
     case "$out" in
         *"SUDO_RC=0 BADPW=0"*) echo ok ;;
         *"SUDO_RC=1 BADPW=1"*) echo rejected ;;
@@ -227,6 +235,7 @@ one_host() {
     expect_lap
     if [ "$LAP" = READY ]; then LAP=NOAUTH; fi
     if [ "$LAP" != ASK ]; then close_session; FAILED="${h}($(reason_of "$LAP"))"; return 1; fi
+    STAGE="auth"
     send "$OLD_PW" || { close_session; FAILED="${h}($(reason_of EOF))"; return 1; }
     expect_lap
     if [ "$LAP" = ASK ]; then LAP=BADPW; fi
@@ -282,11 +291,15 @@ summary() {
 on_int() {
     trap '' INT TERM
     echo >&2
-    if [ "$STAGE" = change ] && [ -n "$SIN" ]; then
+    if [ "$LAP" = COMMITTED ]; then
+        FAILED="${HOSTS[$CUR]}(被中斷;新密碼已經確認,這台已經換好)"
+    elif [ "$STAGE" = change ] && [ -n "$SIN" ]; then
         send abort || true
         expect_lap 10
         if [ "$LAP" = RESTORED ]; then
             FAILED="${HOSTS[$CUR]}(被中斷;已用保留的 session 還原舊密碼)"
+        elif [ "$LAP" = COMMITTED ]; then
+            FAILED="${HOSTS[$CUR]}(被中斷;新密碼已經確認,這台已經換好)"
         else
             FAILED="${HOSTS[$CUR]}(被中斷;保留的 session 沒有回應還原:${LAP},遠端最晚 180 秒內會自己寫回舊的 hash,請之後確認)"
         fi
@@ -295,9 +308,58 @@ on_int() {
     fi
     close_session
     OLD_PW=""; NEW_PW=""
+    if [ "$WORKER" -eq 1 ]; then
+        printf '%s\n' "$FAILED" > "$MH_OUT"
+        [ "$LAP" != COMMITTED ] || exit 0
+        exit 143
+    fi
     echo "錯誤:被中斷" >&2
     summary "$CUR"
     exit 130
+}
+
+worker() {
+    local rc=0
+    WORKER=1; HOSTS=("$1"); CUR=0
+    trap on_int TERM
+    one_host "$1" || rc=1
+    trap '' TERM
+    [ "$rc" -ne 0 ] || return 0
+    printf '%s\n' "$FAILED" > "$MH_OUT"
+    echo "錯誤:${FAILED}" >&2
+    if [ "$STAGE" = open ]; then
+        case "$LAP" in EOF) return 69 ;; esac
+    elif [ "$STAGE" = auth ]; then
+        case "$LAP" in EOF|TIMEOUT|BADPW) return 77 ;; esac
+    fi
+    return 1
+}
+
+many_hosts() {
+    local h rc=0 reason opts=(--jobs "$JOBS" --first-alone) rest=() again=(--user "$USER_NAME" --jobs "$JOBS")
+    export MH_NAME=lab-admin-passwd
+    . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
+    if [ "$DRY" -eq 1 ]; then again+=(--dry-run); else opts+=(--disruptive); fi
+    mh_run "${opts[@]}" -- worker "${HOSTS[@]}" || rc=$?
+    OLD_PW=""; NEW_PW=""
+    for h in "${HOSTS[@]}"; do
+        if [ "${MH_STATE[$h]:-}:${MH_RC[$h]:-}" = stopped:0 ]; then MH_STATE["$h"]=ok; fi
+        case "${MH_STATE[$h]:-skipped}" in
+            ok) DONE+=("$h") ;;
+            skipped) rest+=("$h") ;;
+            *)  reason="$(cat -- "$(mh_out "$h")")"
+                FAILED+="${FAILED:+ }${reason:-${h}(狀態不明,遠端最晚 180 秒內會自己寫回舊的 hash,請之後確認)}" ;;
+        esac
+    done
+    [ "$rc" -lt 128 ] || echo "錯誤:被中斷" >&2
+    if [ "$rc" -eq 0 ]; then return 0; fi
+    echo "已完成:${DONE[*]:-(無)}"
+    echo "失敗:${FAILED:-(無)}"
+    echo "未處理:${rest[*]:-(無)}"
+    mh_summary
+    retry_hosts --hosts-file "${again[@]}"
+    [ "$rc" -lt 128 ] || exit "$rc"
+    exit 1
 }
 
 main() {
@@ -306,6 +368,7 @@ main() {
     trap on_int INT TERM
     read_passwords
     local i
+    if [ "${#HOSTS[@]}" -gt 1 ]; then many_hosts; HOSTS=(); fi
     for i in "${!HOSTS[@]}"; do
         CUR="$i"
         if one_host "${HOSTS[$i]}"; then

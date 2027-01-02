@@ -110,7 +110,7 @@ fx() {
     echo "$output"
     [ "$status" -eq 2 ]
     [[ "$output" == *"偏差清單"* ]]
-    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output" | grep '^- ')"
     grep -q 'host-b.*bob' <<< "$dev"
     grep -q 'host-b.*NOPASSWD' <<< "$dev"
     grep -q 'host-b.*ghost' <<< "$dev"
@@ -157,7 +157,7 @@ fx() {
     run std host-a,host-b --allow-groups grp-b,grp-a
     echo "$output"
     [ "$status" -eq 2 ]
-    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output" | grep '^- ')"
     grep -q 'host-b.*可登入群組' <<< "$dev"
     ! grep -q 'host-a' <<< "$dev" || false
 }
@@ -268,8 +268,8 @@ fx() {
 }
 
 @test "fleet:不是 root 而且有終端機時用 ssh -t,sudo 的提示看得到,回來的 \\r 會去掉" {
-    fx host-a; fx host-b
-    echo 1000 > "$T/hosts/host-a.uid"; echo 1000 > "$T/hosts/host-b.uid"
+    fx host-a
+    echo 1000 > "$T/hosts/host-a.uid"
     cat > "$T/bin/ssh" <<STUB
 #!/bin/bash
 echo "ssh \$*" >> "$T/log/calls"
@@ -282,7 +282,7 @@ case "\$*" in
 esac
 STUB
     chmod +x "$T/bin/ssh"
-    run script -qec "bash /repo/onboard/fleet.sh --hosts host-a,host-b --admin admin-user --subnet 192.0.2.0/24 --login alice" /dev/null </dev/null
+    run script -qec "bash /repo/onboard/fleet.sh --hosts host-a --admin admin-user --subnet 192.0.2.0/24 --login alice" /dev/null </dev/null
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"[sudo] password for alice:"* ]]
@@ -479,4 +479,121 @@ sudo_here() {
         echo "$s $status"
         [ "$status" -eq 1 ]
     done
+}
+
+multi_ssh() {
+    { printf '#!/bin/bash\n'
+      cat <<'STUB'
+h=""
+for a in "$@"; do n="${a#*@}"; [ -f "$T/hosts/$n" ] && { h="$n"; break; }; done
+echo "ssh $*" >> "$T/log/calls"
+[ -n "$h" ] || { echo "ssh: Could not resolve hostname" >&2; exit 255; }
+meet="$h"
+STUB
+      meet_code
+      cat <<'STUB'
+case "$*" in
+    *"id -u"*) cat "$T/hosts/$h.uid" 2>/dev/null || echo 0 ;;
+    *"sudo -S"*)
+        IFS= read -r p
+        echo "$h" >> "$T/log/sudo"
+        [ "$p" = good ] || { echo "MH-ASKEDSorry" >&2; exit 1; }
+        if [[ "$*" == *MH-ASKED* ]]; then echo MH-ASKED >&2; else cat "$T/hosts/$h"; fi ;;
+    *) [ ! -e "$T/hang" ] || { : > "$T/started"; exec sleep 60; }; cat > /dev/null; cat "$T/hosts/$h" ;;
+esac
+STUB
+    } > "$T/bin/ssh"
+    chmod +x "$T/bin/ssh"
+}
+pty_fleet() {
+    local q; q="$(printf '%q ' bash /repo/onboard/fleet.sh --admin admin-user --subnet 192.0.2.0/24 --login alice "${@:2}")"
+    run bash -c '{ sleep 2; printf "%s\n" "$1"; sleep 4; } | script -qec "$2" /dev/null' _ "$1" "$q"
+}
+
+@test "fleet 多台:同時收集,表格照輸入順序" {
+    fx host-a; fx host-b; multi_ssh; mkdir "$T/meet"
+    run std host-b,host-a --jobs 2
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e "$T/overlap" ]
+    [ "$(grep -oE '^\| host-[ab]' <<< "$output" | tr -d '\n')" = '| host-b| host-a' ]
+}
+
+@test "fleet 多台:一台連不上其他照做,標準輸出只有報告,標準錯誤有重跑指令" {
+    fx host-a; fx host-b; multi_ssh
+    run bash -c 'bash /repo/onboard/fleet.sh --hosts host-a,host-x,host-b --admin admin-user --subnet 192.0.2.0/24 2> "$T/err"'
+    echo "$output"; cat "$T/err"
+    [ "$status" -eq 3 ]
+    [[ "${lines[0]}" == '# 多台主機一致性稽核'* ]]
+    ! grep -q 重跑 <<< "$output" || false
+    grep -q '^| host-x | 連不上' <<< "$output"
+    grep -q '^| host-b | Ubuntu' <<< "$output"
+    [ "$(cat "$(retry_list "$(cat "$T/err")")")" = 'host-x host-x' ]
+    grep -A1 只重跑 "$T/err" | grep -q -- '--admin admin-user'
+    grep -q '^成功 2 台，失敗 1 台，未執行 0 台' "$T/err"
+    grep -q '^host-x .*連不上' "$T/err"
+}
+
+@test "fleet --hosts-file:支援類別與 SSH 目標,單台不載入共用模組" {
+    fx host-a; fx real-b
+    printf 'ADMIN_USER=admin-user\nSUBNET=192.0.2.0/24\nCLASS_gpu_ALLOW=grp-a,grp-b\n' > "$T/conf"
+    printf '# x\nhost-a:gpu\nhost-b real-b\n' > "$T/list"
+    run f --config "$T/conf" --hosts-file "$T/list"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q -- '-- real-b'
+    run std host-a
+    [ "$status" -eq 0 ]
+    [[ "$output" != *開始* ]]
+}
+
+@test "fleet 多台:密碼只問一次,每台都用同一個密碼" {
+    fx host-a; fx host-b; echo 1000 > "$T/hosts/host-a.uid"; echo 1000 > "$T/hosts/host-b.uid"; multi_ssh
+    printf '#!/bin/bash\nenv >> "%s/log/stty-env"\nexec %s "$@"\n' "$T" "$(command -v stty)" > "$T/bin/stty"
+    chmod +x "$T/bin/stty"
+    export mh_value=x mh_part=x SUDO_PW=x
+    pty_fleet good --hosts host-a,host-b
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -s "$T/log/stty-env" ]
+    ! grep -Eq '=good$' "$T/log/stty-env" || false
+    [ "$(grep -o 'sudo 密碼' <<< "$output" | wc -l)" -eq 1 ]
+    grep -q '^| host-b | Ubuntu' <<< "$(tr -d '\r' <<< "$output")"
+    ! calls | grep -q good || false
+}
+
+@test "fleet 多台:密碼錯誤只試一台,其他不試" {
+    fx host-a; fx host-b; fx host-c
+    for h in a b c; do echo 1000 > "$T/hosts/host-$h.uid"; done
+    multi_ssh
+    pty_fleet bad --hosts host-a,host-b,host-c
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [ "$(cat "$T/log/sudo")" = host-a ]
+    [[ "$output" == *"host-b:沒有收集"* ]]
+    [[ "$output" == *"成功 0 台，失敗 1 台，未執行 2 台"* ]]
+}
+
+@test "fleet 多台:全部成功也在標準錯誤列總數,單台不列" {
+    fx host-a; fx host-b; multi_ssh
+    run bash -c 'bash /repo/onboard/fleet.sh --hosts host-a,host-b --admin admin-user --subnet 192.0.2.0/24 2> "$T/err"'
+    echo "$output"; cat "$T/err"
+    [ "$status" -eq 0 ]
+    grep -q '^成功 2 台，失敗 0 台，未執行 0 台' "$T/err"
+    ! grep -q '台，失敗' <<< "$output" || false
+    run std host-a
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '台，失敗' <<< "$output" || false
+}
+
+@test "fleet 多台:中斷時停下自己的連線,結束碼 130" {
+    fx host-a; fx host-b; multi_ssh; : > "$T/hang"
+    setsid --fork bash -c 'bash -c "trap - INT; exec bash /repo/onboard/fleet.sh --hosts host-a,host-b --admin admin-user --subnet 192.0.2.0/24" & echo $! > "$T/pid"; wait $!; echo $? > "$T/rc"' > "$T/out" 2>&1 3>&-
+    await "$T/started"
+    kill -TERM "$(cat "$T/pid")"
+    await "$T/rc"; sleep 0.3
+    cat "$T/out"
+    [ "$(cat "$T/rc")" = 143 ]
+    ! pgrep -f '^sleep 60$' || false
 }

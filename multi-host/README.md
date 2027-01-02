@@ -9,6 +9,7 @@
 - [結果與結束碼](#結果與結束碼)
 - [中斷行為](#中斷行為)
 - [從其他腳本呼叫](#從其他腳本呼叫)
+- [送到目標機器執行的腳本](#送到目標機器執行的腳本)
 
 ## 用法
 
@@ -119,3 +120,34 @@ remote_mode() {
 - 子 shell 的變數不會帶回主行程。工作可寫入 `"$MH_OUT"`，主行程用 `mh_out host-a` 取得路徑。下次執行同一台會清空這個資料檔。
 - 用 `${MH_RC[host-a]}`、`${MH_SEC[host-a]}`、`${MH_STATE[host-a]}` 讀取最近一輪的結束碼、秒數與狀態。先判斷狀態，未執行的主機沒有實際結束碼。`mh_summary` 印出摘要，`mh_failed` 按原順序每行印出一台非 `ok` 的主機。
 - `mh_run` 返回時會恢復原本的工作控制設定和訊號處理。開啟 `set -e` 時，像範例一樣用 `|| rc=$?` 接住回傳值，由呼叫者決定是否退出。
+
+## 送到目標機器執行的腳本
+
+下表的腳本只能在目標機器上執行，用 `run` 送過去，不必先複製整個儲存庫。在儲存庫根目錄執行，每行前面加上 `bash multi-host/multi-host.sh`。`hosts` 是主機清單，其他名稱換成實際值。先加 `--dry-run` 預演。腳本有 `check` 時，把 `here` 或 `install` 換成 `check` 可檢查，此時拿掉 `--disruptive` 和 `check` 不接受的參數。
+
+除了表中列出的 `--with`，不需要附帶其他檔案。
+
+| 腳本 | 指令 | 注意 |
+|---|---|---|
+| `onboard/verify.sh` | `run --hosts-file hosts --sudo --with onboard/hostname.sh --with onboard/admin-account.sh --with onboard/remove-tailscale.sh --with onboard/time-sync.sh --with onboard/apt-hold.sh --with onboard/docker-gc.sh --with onboard/host-audit.sh --with onboard/language.sh --with ldap/install-ldap-ca.sh --with ldap/install-rootless-docker.sh onboard/verify.sh here --name '{host}' --nas NAS --admin admin-user --subnet 192.0.2.0/24` | 唯讀，會送一筆 syslog 測試訊息。有問題的主機列為失敗，內容看紀錄檔。各類機器的選項不同時分批執行 |
+| `onboard/host-audit.sh` | `run --hosts-file hosts --sudo --disruptive onboard/host-audit.sh here` | 會重啟 auditd 和 rsyslog |
+| `onboard/docker-engine.sh` | `run --hosts-file hosts --sudo --disruptive onboard/docker-engine.sh here` | 換套件時會重啟 Docker，容器會中斷。升級時把 `here` 換成 `upgrade` |
+| `onboard/hostname.sh` | `run --hosts-file hosts --sudo onboard/hostname.sh here --name '{host}'` | 清單第一欄寫新名稱，第二欄寫目前能連的 SSH 目標 |
+| `onboard/admin-account.sh` | `run --hosts-file hosts --sudo --disruptive --with admin.pub onboard/admin-account.sh here --user admin-user --pubkey admin.pub --subnet 192.0.2.0/24` | 公鑰檔要先放在儲存庫根目錄，用完移走。會重新載入 sshd。沒有終端機，不會設定密碼，做完再用 `onboard/admin-password.sh` 或 `sudo passwd` 設定 |
+| `onboard/admin-rename.sh` | `run --hosts-file hosts --sudo --disruptive --user other-admin onboard/admin-rename.sh here --from old-admin --to admin-user --subnet 192.0.2.0/24` | 要用另一個管理帳號登入。會停掉舊帳號的程序並重新載入 sshd |
+| `onboard/apt-hold.sh` | `run --hosts-file hosts --sudo onboard/apt-hold.sh here` |  |
+| `onboard/host-noise.sh` | `run --hosts-file hosts --sudo --disruptive onboard/host-noise.sh here` | 會停用沒在使用的 networkd |
+| `onboard/mdns.sh` | `run --hosts-file hosts --sudo --disruptive onboard/mdns.sh here` | 會重啟 avahi-daemon |
+| `onboard/remove-tailscale.sh` | `run --hosts-file hosts --sudo --disruptive onboard/remove-tailscale.sh here` | 不可還原。SSH 不能走 tailscale 連線，否則會斷線 |
+| `onboard/time-sync.sh` | `run --hosts-file hosts --sudo --disruptive onboard/time-sync.sh here --server NAS` | 會重啟校時服務 |
+| `onboard/docker-gc.sh` | `run --hosts-file hosts --sudo onboard/docker-gc.sh here` | 不重啟 Docker，會安裝定期清理並開始排程 |
+| `onboard/sshd-log.sh` | `run --hosts-file hosts --sudo --disruptive onboard/sshd-log.sh here` | 會重新載入 sshd，重啟 rsyslog |
+| `onboard/cleanup-orphans.sh` | `run --hosts-file hosts --sudo --first-alone onboard/cleanup-orphans.sh here` | 會改 sudoers，先用 `here --dry-run` 看每台的紀錄檔 |
+| `ldap/install-ldap-ca.sh` | `run --hosts-file hosts --sudo --disruptive --with ca.pem ldap/install-ldap-ca.sh install --ca ca.pem` | CA 憑證要先放在儲存庫根目錄，用完移走。會重啟 sssd |
+| `ldap/install-home-perms.sh` | `run --hosts-file hosts --sudo --disruptive ldap/install-home-perms.sh install --admin-group grp-admin` | 會改登入用的 PAM 設定 |
+| `gpu/install-rootless-gpu.sh` | `run --hosts-file hosts --sudo gpu/install-rootless-gpu.sh here` | 不重啟 Docker |
+
+不能這樣用的腳本
+
+- `onboard/migrate-local-account.sh` 的帳號對應每台不同，`--delete` 還要在終端機輸入帳號名稱確認。請逐台登入執行。
+- `onboard/release-upgrade.sh` 要依序備份、升級、自行重開機再收尾，`start` 也只是啟動背景升級，成功不代表升級完成。請逐台處理。只有唯讀的步驟可以一次多台，例如 `run --hosts-file hosts --sudo onboard/release-upgrade.sh check`。

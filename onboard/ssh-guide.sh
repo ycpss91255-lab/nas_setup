@@ -6,10 +6,12 @@ usage() {
 依 SSSD 可登入群組製作 SSH 連線說明。
 
 用法:
-  bash ssh-guide.sh collect --hosts FILE [--password-file FILE]
-  bash ssh-guide.sh hostkeys --hosts FILE --domain DOMAIN
+  bash ssh-guide.sh collect --hosts FILE [--password-file FILE] [--jobs N]
+  bash ssh-guide.sh hostkeys --hosts FILE --domain DOMAIN [--jobs N]
   bash ssh-guide.sh build --template FILE --map FILE --access FILE --known-hosts FILE --out DIR [--pdf-cmd CMD] [--strict]
   bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR --gid-host ADDR [--admin-group NAME] [--dry-run|--diff]
+
+  --jobs N 同時連線的主機數上限，1 到 50，預設 10。
 
   collect  主機清單每行「主機名稱 ssh目的地」。輸出以 Tab 分隔的主機名稱與群組清單，有略過時回傳 3。
   hostkeys 使用相同主機清單，透過已驗證的 SSH 連線輸出 known_hosts，略過主機時回傳 3。
@@ -23,7 +25,8 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD="" STRICT=0
-NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0 DOMAIN="" KNOWN=""
+NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0 DOMAIN="" KNOWN="" JOBS=10
+ARGS=("$@")
 CODES=()
 declare -A GROUP_MAP=() GIDS=()
 
@@ -40,6 +43,7 @@ parse() {
             hostkeys:--domain) DOMAIN=$2 ;;
             build:--known-hosts) KNOWN=$2 ;;
             collect:--hosts|hostkeys:--hosts) HOSTS=$2 ;;
+            collect:--jobs|hostkeys:--jobs) JOBS=$2 ;;
             collect:--password-file) PASSWORD_FILE=$2 ;;
             build:--template) TEMPLATE=$2 ;;
             build:--access) ACCESS=$2 ;;
@@ -57,7 +61,7 @@ parse() {
 }
 
 read_config() {
-    local cmd="sh -c 'set -e; cat /etc/sssd/sssd.conf; echo; dir=/etc/sssd/conf.d; if [ -d \"\$dir\" ]; then [ -r \"\$dir\" ] && [ -x \"\$dir\" ] || exit 1; fi; for file in \"\$dir\"/*.conf; do [ -e \"\$file\" ] || [ -L \"\$file\" ] || continue; cat \"\$file\"; echo; done'"
+    local cmd="sh -c 'echo \"# ssh-guide\"; set -e; cat /etc/sssd/sssd.conf; echo; dir=/etc/sssd/conf.d; if [ -d \"\$dir\" ]; then [ -r \"\$dir\" ] && [ -x \"\$dir\" ] || exit 1; fi; for file in \"\$dir\"/*.conf; do [ -e \"\$file\" ] || [ -L \"\$file\" ] || continue; cat \"\$file\"; echo; done'"
     local ssh=(ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$1")
     if [[ -n $PASSWORD_FILE ]]; then
         { cat -- "$PASSWORD_FILE" && echo; } | "${ssh[@]}" "sudo -S -p '' $cmd"
@@ -79,36 +83,97 @@ read_hostkeys() {
         '
 }
 
+read_groups() {
+    local codes=(0 0)
+    read_config "$1" | awk '
+        /^# ssh-guide$/ { started = 1 }
+        /^[[:space:]]*simple_allow_groups[[:space:]]*=/ {
+            sub(/^[^=]*=[[:space:]]*/, "")
+            sub(/[[:space:]]+$/, "")
+            gsub(/[[:space:]]*,[[:space:]]*/, ",")
+            groups = $0
+        }
+        END { if (!length(groups)) exit started ? 1 : 3; print groups }
+    ' || codes=("${PIPESTATUS[@]}")
+    if ((codes[0] == 255)); then return 69; fi
+    if ((codes[0] == 1 && codes[1] == 3)) && [[ -n $PASSWORD_FILE ]]; then return 77; fi
+    return "$((codes[0] ? codes[0] : codes[1]))"
+}
+
+collect_host() {
+    if [[ $ACTION == hostkeys ]]; then
+        read_hostkeys "$1" "${MH_TARGET[$1]}" > "$MH_OUT"
+    else
+        read_groups "${MH_TARGET[$1]}" > "$MH_OUT"
+    fi
+}
+
+collect_many() {
+    local host rc=0
+    local +x password
+    export MH_NAME=ssh-guide
+    . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
+    for host in "${names[@]}"; do mh_add "$host" "${targets[$host]}" || exit 1; SPEC[$host]="$host ${targets[$host]}"; done
+    : "${#SPEC[@]}"
+    if [[ -n $PASSWORD_FILE ]]; then
+        IFS= read -r password < "$PASSWORD_FILE" || :
+        check_sudo_password "$password" ssh -o BatchMode=yes -o ConnectTimeout=5 -- "${names[@]}" || rc=$?
+        unset password
+    fi
+    if ((!rc)); then mh_run --jobs "$JOBS" -- collect_host "${names[@]}" || rc=$?; fi
+    ((rc <= 1)) || exit "$rc"
+}
+
 collect() {
-    local host target extra groups keys status=0
+    local host target extra groups keys status=0 names=()
+    local -A targets=()
     [[ $ACTION != hostkeys || -n $DOMAIN ]] || die "要給 --domain"
+    [[ $JOBS =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
     [[ -f $HOSTS && -r $HOSTS ]] || die "讀不到主機清單:$HOSTS"
     [[ -z $PASSWORD_FILE || ( -f $PASSWORD_FILE && -r $PASSWORD_FILE ) ]] || die "讀不到密碼檔:$PASSWORD_FILE"
     while read -r host target extra || [[ -n $host ]]; do
         [[ -z $host || $host == '#'* ]] && continue
         [[ -n $target && -z $extra ]] || die "主機清單格式不對:$host"
+        [[ ! -v targets[$host] ]] || die "主機重複:$host"
+        names+=("$host")
+        targets[$host]=$target
+    done < "$HOSTS"
+    if ((${#names[@]} > 1)); then collect_many; fi
+    for host in "${names[@]}"; do
+        target=${targets[$host]}
+        if ((${#names[@]} > 1)); then
+            if [[ ${MH_STATE[$host]} == ok ]]; then
+                if [[ $ACTION == hostkeys ]]; then
+                    cat -- "$(mh_out "$host")"
+                else
+                    printf '%s\t%s\n' "$host" "$(< "$(mh_out "$host")")"
+                fi
+                continue
+            fi
+            status=3
+            case ${MH_STATE[$host]} in
+                auth) echo "略過 $host:密碼錯誤或沒有 sudo 權限，已停止連線其他主機" >&2; continue ;;
+                skipped) echo "略過 $host:前面有主機密碼錯誤，沒有連線" >&2; continue ;;
+            esac
+        fi
         if [[ $ACTION == hostkeys ]]; then
-            if keys=$(read_hostkeys "$host" "$target"); then
+            if ((${#names[@]} == 1)) && keys=$(read_hostkeys "$host" "$target"); then
                 printf '%s\n' "$keys"
             else
                 echo "略過 $host:連線失敗或沒有有效的主機公鑰" >&2
                 status=3
             fi
-        elif groups=$(read_config "$target" | awk '
-            /^[[:space:]]*simple_allow_groups[[:space:]]*=/ {
-                sub(/^[^=]*=[[:space:]]*/, "")
-                sub(/[[:space:]]+$/, "")
-                gsub(/[[:space:]]*,[[:space:]]*/, ",")
-                groups = $0
-            }
-            END { if (!length(groups)) exit 1; print groups }
-        '); then
+        elif ((${#names[@]} == 1)) && groups=$(read_groups "$target"); then
             printf '%s\t%s\n' "$host" "$groups"
         else
             echo "略過 $host:連線失敗或讀不到可登入群組" >&2
             status=3
         fi
-    done < "$HOSTS"
+    done
+    if ((${#names[@]} > 1)); then
+        mh_summary >&2
+        ((!status)) || retry_hosts --hosts "${ARGS[@]}" >&2
+    fi
     return "$status"
 }
 

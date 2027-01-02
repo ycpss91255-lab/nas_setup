@@ -201,3 +201,180 @@ leaked() {
     userdel -r bob-x
     [ "$status" -ne 0 ]
 }
+
+many() {
+    local h
+    mkdir "$T/pw"
+    for h in "$@"; do printf '%s' "$OLD" > "$T/pw/$h"; done
+    { printf '#!/bin/bash\n'
+      cat <<'STUB'
+printf '%s\n' "$*" >> "$T/log/ssh-args"
+env >> "$T/log/ssh-env"
+host=""
+while [ $# -gt 0 ]; do
+    case "$1" in -o|-l|-i|-p) shift 2 ;; -*) shift ;; *) if [ -z "$host" ]; then host="${1#*@}"; shift; else break; fi ;; esac
+done
+cmd="$*"
+echo "$(date +%s%N) $host" >> "$T/log/order"
+[ "$host" != down ] || exit 255
+f="$T/pw/$host"; meet="$host"
+case "$cmd" in
+    *"getent shadow"*)
+        IFS= read -r p; IFS= read -r h
+        [ ! -e "$T/reject-$host" ] || exit 1
+        if [ -e "$T/nopw-$host" ]; then [ "${h#*:}" = "$(cat "$f.hash")" ] && echo hash
+        else [ "$p" = "$(cat "$f")" ] && echo sudo; fi ;;
+    *MH-ASKED*)
+        IFS= read -r p; echo "$host" >> "$T/log/tried"
+        [ -e "$T/nopw-$host" ] && exit 0
+        printf MH-ASKED >&2
+        [ "$p" = "$(cat "$f")" ] ;;
+    *chpasswd*)
+STUB
+      echo 'if [ "$host" != h1 ]; then'; meet_code; echo fi
+      cat <<'STUB'
+        IFS= read -r p; IFS= read -r h; h="${h:-$p}"
+        [ -e "$T/nopw-$host" ] || [ "$p" = "$(cat "$f")" ] || { echo "$host" >> "$T/log/tried"; exit 3; }
+        printf '%s' "${h#*:}" > "$f.hash"
+        cat "$T/new" > "$f"
+        [ ! -e "$T/hang-$host" ] || { : > "$T/started"; exec sleep 60; } ;;
+    "passwd -S") echo "alice P" ;;
+    *"sudo -S"*) IFS= read -r p; [ ! -e "$T/reject-$host" ] && [ "$p" = "$(cat "$f")" ] ;;
+esac
+STUB
+    } > "$T/bin/ssh"
+    chmod +x "$T/bin/ssh"
+    printf '%s' "$NEW" > "$T/new"
+}
+m() { s remote --user alice --key "$T/key" "$@"; }
+both() { printf '%s\n%s\n' "$NEW" "${1:-$OLD}"; }
+
+@test "admin-password 多台:先一台,通過後其他台同時改,明碼不在參數與環境變數" {
+    many h1 h2 h3 h4 h5
+    mkdir "$T/meet"
+    export PW=x HASH=x SUDO_PW=x mh_password=x password=x
+    run m --host h1,h2,h3 --host h4,h5 <<< "$(both)"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e "$T/overlap" ]
+    for h in h1 h2 h3 h4 h5; do [ "$(cat "$T/pw/$h")" = "$NEW" ]; done
+    [[ "$output" == *"成功 5 台"* ]]
+    not grep -qF -e "$NEW" -e "$OLD" "$T/log/ssh-args" "$T/log/ssh-env"
+    not grep -rqF -e "$NEW" -e "$OLD" "$T/state"
+}
+
+@test "admin-password 多台:連不上的略過,其他照做,列出重跑指令" {
+    many h1 h2
+    run m --host down,h1,h2 <<< "$(both)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/pw/h1")$(cat "$T/pw/h2")" = "$NEW$NEW" ]
+    [ "$(cat "$(retry_list "$output")")" = down ]
+}
+
+@test "admin-password 多台:sudo 密碼錯誤只試一台,都不改;免密碼的第一台不算確認過" {
+    many h1 h2 h3
+    touch "$T/nopw-h1"
+    run m --host h1,h2,h3 <<< "$(both wrong)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(tr '\n' ' ' < "$T/log/tried")" = 'h1 h2 ' ]
+    for h in h1 h2 h3; do [ "$(cat "$T/pw/$h")" = "$OLD" ]; done
+}
+
+@test "admin-password 多台:確認密碼時連不上的主機在總表列為連不上" {
+    many h1 h2
+    run m --host down,h1,h2 <<< "$(both wrong)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"down "*連不上* ]]
+    [[ "$output" == *"失敗 2 台，未執行 1 台"* ]]
+}
+
+@test "admin-password 多台:主機 sudo 免密碼時用 hash 確認新密碼,對不上就停" {
+    many h1 h2
+    touch "$T/nopw-h1" "$T/nopw-h2"
+    run m --host h1,h2 --no-sudo-password <<< "$NEW"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *hash* ]]
+    not grep -q '新密碼可以 sudo' <<< "$output"
+    touch "$T/reject-h1"
+    printf '%s' "$OLD" > "$T/pw/h2"
+    run m --host h1,h2 --no-sudo-password <<< "$NEW"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/pw/h2")" = "$OLD" ]
+}
+
+@test "admin-password 多台:真的 sshd 與 sudo,要密碼和免密碼都能確認新密碼" {
+    start_sshd
+    run s remote "${O[@]}" --host down.invalid <<< "$(both)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"新密碼可以 sudo"* ]]
+    pw_ok alice "$NEW"
+    echo 'alice ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-alice
+    chmod 440 /etc/sudoers.d/90-alice
+    run s remote "${O[@]}" --host localhost --no-sudo-password <<< "$OLD"
+    echo "$output"
+    [[ "$output" == *"hash 和新密碼一致"* ]]
+    pw_ok alice "$OLD"
+}
+
+@test "admin-password:--jobs 不合法時不連線" {
+    run s remote "${O[@]}" --jobs 0 <<< "$(both)"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *--jobs* ]]
+}
+
+@test "admin-password 多台:某台密碼不同時停止派工,其他沒試過的不再試" {
+    many h1 h2 h3
+    printf other > "$T/pw/h2"
+    run m --host h1,h2,h3 <<< "$(both)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/pw/h1")" = "$NEW" ]
+    [ "$(cat "$T/pw/h3")" = "$OLD" ]
+    [[ "$output" == *"h2 "*密碼錯誤* ]]
+}
+
+@test "admin-password 多台:第一台新密碼不能 sudo 時其他台不改" {
+    many h1 h2
+    touch "$T/reject-h1"
+    run m --host h1,h2 <<< "$(both)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/pw/h2")" = "$OLD" ]
+}
+
+@test "admin-password 多台:--hash-file 拒絕,不連線" {
+    many h1 h2
+    printf '%s\n' "$NEW" | openssl passwd -6 -stdin > "$T/hash"; chmod 600 "$T/hash"
+    run m --host h1,h2 --hash-file "$T/hash" <<< "$OLD"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--hash-file"* ]]
+    [ ! -e "$T/log/order" ]
+}
+
+@test "admin-password 多台:中斷時停下,提醒先確認密碼" {
+    many h1 h2
+    touch "$T/hang-h1"
+    both > "$T/in"
+    setsid bash /repo/onboard/admin-password.sh remote --user alice --key "$T/key" --host h1,h2 < "$T/in" > "$T/out" 2>&1 3>&- &
+    p=$!
+    await "$T/started"
+    kill -TERM "$p"
+    rc=0; wait "$p" || rc=$?
+    cat "$T/out"
+    [ "$rc" -eq 143 ]
+    grep -q 'h1 在途中被中斷' "$T/out"
+    [ "$(cat "$T/pw/h2")" = "$OLD" ]
+}
+
+@test "admin-password 多台:check 每台各自列出" {
+    many h1 h2
+    run s check --user alice --key "$T/key" --host h1,h2
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '有密碼' <<< "$output")" -eq 2 ]
+}

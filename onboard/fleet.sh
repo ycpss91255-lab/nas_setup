@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'TXT'
-多台主機一致性稽核(只讀,不修改目標)。從管理用電腦逐台用 ssh 執行唯讀的收集腳本,
+多台主機一致性稽核(只讀,不修改目標)。從管理用電腦同時用 ssh 在各台執行唯讀的收集腳本,
 回到本機比對後印出 Markdown:總表(每台一列)、每台都相同的項目、偏差清單。
 
 用法:
@@ -11,12 +11,15 @@ usage() {
   sudo bash fleet.sh here --admin NAME --subnet CIDR      在本機收集,印出原始結果
 
   --hosts LIST         主機,逗號分隔;主機:類別 會用設定檔的 CLASS_<類別>_ALLOW 比對可登入群組
+  --hosts-file FILE    主機清單,每行「主機[:類別] [SSH 目標]」,可和 --hosts 一起用
+  --jobs N             同時收集的主機數上限,1 到 50,預設 10
   --admin NAME         本機管理帳號(可由設定檔 ADMIN_USER 提供)
   --subnet CIDR        實驗室網段(可由設定檔 SUBNET 提供)
   --config FILE        站點設定檔(onboard.conf),讀 ADMIN_USER、SUBNET、NAS、SSH_IDENTITY、CLASS_<類別>_ALLOW
   --allow-groups LIST  沒有指定類別的主機,可登入群組要等於這個清單
   --nas ADDR           校時來源要只有它,syslog 要轉送到它
-  --login USER         ssh 登入的帳號(不是 root 時,由目標的 sudo 詢問密碼)
+  --login USER         ssh 登入的帳號(不是 root 時,單台由目標的 sudo 詢問密碼;
+                       多台在開頭問一次,所有主機共用)
   --identity FILE      ssh 私鑰
   --ssh-opt OPT        傳給 ssh 的 -o 選項,可以重複
   --ignore-users LIST  不算多出來的本機帳號(例如廠商帳號)
@@ -29,14 +32,16 @@ TXT
 
 die() { echo "錯誤:$*" >&2; exit 1; }
 
-HOSTS=""; ADMIN=""; SUBNET=""; CONFIG=""; ALLOW=""; NAS=""; LOGIN=""; IDENT=""; IGNORE=""; DRY=0
-SSH_OPTS=()
+HOSTS=""; HOSTS_FILE=""; JOBS=10; ADMIN=""; SUBNET=""; CONFIG=""; ALLOW=""; NAS=""; LOGIN=""; IDENT=""; IGNORE=""; DRY=0
+SSH_OPTS=(); ARGS=("$@")
 declare -A C=()
 
 parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --hosts)        HOSTS="${2:?}"; shift 2 ;;
+            --hosts-file)   HOSTS_FILE="${2:?}"; shift 2 ;;
+            --jobs)         JOBS="${2:?}"; shift 2 ;;
             --admin)        ADMIN="${2:?}"; shift 2 ;;
             --subnet)       SUBNET="${2:?}"; shift 2 ;;
             --config)       CONFIG="${2:?}"; shift 2 ;;
@@ -51,6 +56,7 @@ parse() {
             *)              die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
 }
 
 load_config() {
@@ -290,6 +296,12 @@ pass_prompt() {
     printf '%s' "$cur" >&2
 }
 
+load_multi() {
+    ! declare -F mh_run >/dev/null || return 0
+    export MH_NAME=fleet
+    . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
+}
+
 SSH=()
 fetch() {
     local t="$1" uid b64 remote
@@ -308,7 +320,63 @@ fetch() {
     fi
 }
 
-declare -A V=() BAD=() HOSTCLASS=() SEENH=()
+fetch_uid() {
+    ssh -o BatchMode=yes "${SSH[@]}" -- "${TARGET[$1]}" 'id -u' </dev/null > "$MH_OUT" || return 69
+}
+
+fetch_many() {
+    local t="${TARGET[$1]}" remote rc=0
+    if [ "${FUID[$1]}" = 0 ]; then
+        payload | ssh -o BatchMode=yes "${SSH[@]}" -- "$t" bash -s > "$MH_OUT" || rc=$?
+    else
+        remote="bash -c \"\$(printf %s $({ echo 'exec </dev/null'; payload; } | base64 -w0) | base64 -d)\""
+        if [ -n "$SUDO_PW" ]; then
+            printf '%s\n' "$SUDO_PW" | ssh -o BatchMode=yes "${SSH[@]}" -- "$t" "sudo -S -k -p '' $remote" > "$MH_OUT" || rc=$?
+        else
+            ssh -o BatchMode=yes "${SSH[@]}" -- "$t" "sudo $remote" </dev/null > "$MH_OUT" || rc=$?
+        fi
+    fi
+    [ "$rc" -ne 255 ] || return 69
+    if [ "$rc" -eq 1 ] && [ -n "$SUDO_PW" ] && [ "${FUID[$1]}" != 0 ] && ! grep -q '^FLEET:' "$MH_OUT"; then return 77; fi
+    return "$rc"
+}
+
+note_states() {
+    local h
+    for h in "$@"; do STATE["$h"]="${MH_STATE[$h]}" RCS["$h"]="${MH_RC[$h]}" SECS["$h"]="${MH_SEC[$h]}"; done
+}
+
+collect_many() {
+    local h rc=0 ready=() need=()
+    declare -gA MH_TARGET=()
+    for h in "${LIST[@]}"; do MH_TARGET["$h"]="${TARGET[$h]}"; done
+    mh_run --jobs "$JOBS" -- fetch_uid "${LIST[@]}" || rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    note_states "${LIST[@]}"
+    for h in "${LIST[@]}"; do
+        [ "${STATE[$h]}" = ok ] || continue
+        FUID["$h"]="$(tail -1 "$(mh_out "$h")")"
+        if [ "${FUID[$h]}" = 0 ]; then ready+=("$h"); else need+=("$h"); fi
+    done
+    if [ ${#need[@]} -gt 0 ] && [ -t 0 ] && [ -t 2 ]; then
+        unset mh_value mh_part
+        mh_ask_password SUDO_PW 'sudo 密碼(所有主機共用):' || exit $?
+        rc=0
+        check_sudo_password "$SUDO_PW" ssh -o BatchMode=yes "${SSH[@]}" -- "${need[@]}" || rc=$?
+        [ "$rc" -le 1 ] || exit "$rc"
+        if [ "$rc" -eq 1 ]; then note_states "${need[@]}"; need=(); fi
+    fi
+    ready+=("${need[@]}")
+    [ ${#ready[@]} -gt 0 ] || return 0
+    rc=0
+    mh_run --jobs "$JOBS" -- fetch_many "${ready[@]}" || rc=$?
+    SUDO_PW=""
+    [ "$rc" -le 1 ] || exit "$rc"
+    note_states "${ready[@]}"
+}
+
+declare -A V=() BAD=() HOSTCLASS=() SEENH=() TARGET=() FUID=() STATE=() RCS=() SECS=() SPEC=() MH_TARGET=()
+declare +x SUDO_PW=""
 LIST=()
 DEVS=()
 UNREACH=0
@@ -432,8 +500,13 @@ row() {
 }
 
 fleet() {
-    local spec h c t raw rc
+    local spec h c t raw rc target
     IFS=',' read -ra _hs <<< "$HOSTS"
+    if [ -n "$HOSTS_FILE" ]; then
+        load_multi
+        mh_hosts_file "$HOSTS_FILE" || exit 1
+        _hs+=("${MH_HOSTS[@]}")
+    fi
     for spec in "${_hs[@]}"; do
         [ -n "$spec" ] || continue
         h="${spec%%:*}"; c=""; [[ "$spec" == *:* ]] && c="${spec#*:}"
@@ -445,7 +518,13 @@ fleet() {
             [[ "$c" =~ ^[a-z0-9]+$ ]] && [ -n "${C[CLASS_${c}_ALLOW]:-}" ] || die "設定檔沒有類別 ${c}(CLASS_${c}_ALLOW)"
             HOSTCLASS["$h"]="$c"
         fi
+        target="${MH_TARGET[$spec]:-$spec}"
+        [ "$target" != "$spec" ] || target="$h"
+        [ -z "$LOGIN" ] || target="${target#*@}"
+        TARGET["$h"]="${LOGIN:+$LOGIN@}$target"
         LIST+=("$h")
+        SPEC["$h"]="$spec $target"
+        : "${#SPEC[@]}"
     done
     [ ${#LIST[@]} -gt 0 ] || die "要給 --hosts"
     [ -z "$NAS" ] || NAS_SET=",$NAS,$(getent ahostsv4 "$NAS" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, -),"
@@ -454,23 +533,36 @@ fleet() {
     SSH+=(-o ConnectTimeout=10)
     if [ "$DRY" -eq 1 ]; then
         for h in "${LIST[@]}"; do
-            t="${LOGIN:+$LOGIN@}$h"
+            t="${TARGET[$h]}"
             echo "(dry-run) ssh ${SSH[*]} -- $t id -u"
             echo "(dry-run) root:收集腳本由 stdin 送給 ssh ${SSH[*]} -- $t bash -s;其他帳號:ssh ${SSH[*]} -- $t sudo bash -c <收集腳本>"
         done
         return 0
     fi
+    if [ ${#LIST[@]} -gt 1 ]; then
+        load_multi
+        collect_many
+    fi
     for h in "${LIST[@]}"; do
-        t="${LOGIN:+$LOGIN@}$h"; rc=0
-        echo "==> 收集 $t" >&2
-        raw="$(fetch "$t")" || rc=$?
+        t="${TARGET[$h]}"; rc=0
+        if [ ${#LIST[@]} -gt 1 ]; then
+            raw="$(cat -- "$(mh_out "$h")")"
+        else
+            echo "==> 收集 $t" >&2
+            raw="$(fetch "$t")" || rc=$?
+        fi
         while IFS= read -r line; do
             [[ "$line" =~ ^FLEET:([a-z_]+)=(.*)$ ]] && V["$h|${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
         done <<< "$raw"
-        [ -n "$(val "$h" end)" ] && continue
+        [ -n "$(val "$h" end)" ] && { STATE["$h"]=ok; continue; }
         UNREACH=1
         for c in "${!V[@]}"; do [[ "$c" != "$h|"* ]] || unset "V[$c]"; done
-        if [ "$rc" -eq 255 ]; then V["$h|state"]="連不上"; else V["$h|state"]="收集失敗"; fi
+        case "${STATE[$h]:-}" in
+            unreachable) V["$h|state"]="連不上" ;;
+            auth)        V["$h|state"]="密碼錯誤或沒有 sudo 權限" ;;
+            skipped)     V["$h|state"]="沒有收集,前面有主機密碼錯誤" ;;
+            *)           if [ "$rc" -eq 255 ]; then V["$h|state"]="連不上"; else V["$h|state"]="收集失敗"; fi; STATE["$h"]=fail ;;
+        esac
         DEVS+=("- $h:${V[$h|state]}")
     done
     for h in "${LIST[@]}"; do [ -z "$(val "$h" end)" ] || check_host "$h"; done
@@ -494,6 +586,16 @@ fleet() {
     echo "## 偏差清單"
     echo
     if [ ${#DEVS[@]} -eq 0 ]; then echo "沒有偏差"; else printf '%s\n' "${DEVS[@]}"; fi
+    if [ ${#LIST[@]} -gt 1 ]; then
+        MH_ORDER=("${LIST[@]}")
+        : "${#MH_ORDER[@]}"
+        for h in "${LIST[@]}"; do
+            MH_STATE["$h"]="${STATE[$h]}" MH_RC["$h"]="${RCS[$h]}" MH_SEC["$h"]="${SECS[$h]}"
+            [ "${STATE[$h]}" != fail ] || [ "${RCS[$h]}" -ne 0 ] || MH_RC["$h"]=1
+        done
+        mh_summary >&2
+        [ "$UNREACH" -eq 0 ] || retry_hosts --hosts-file "${ARGS[@]}" >&2
+    fi
     [ "$UNREACH" -eq 0 ] || return 3
     [ ${#DEVS[@]} -eq 0 ] || return 2
     return 0
@@ -508,7 +610,7 @@ case "${1:-}" in
     "") usage ;;
     *)
         parse "$@"; load_config
-        [ -n "$HOSTS" ] || die "要給 --hosts"
+        [ -n "$HOSTS$HOSTS_FILE" ] || die "要給 --hosts 或 --hosts-file"
         check_args
         rc=0; fleet || rc=$?
         exit "$rc" ;;
