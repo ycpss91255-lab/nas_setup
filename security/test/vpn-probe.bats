@@ -219,3 +219,33 @@ sys.exit(probe.main(sys.argv[5:]))
     [ "$status" = 2 ]
     [[ $output != *'##'* ]]
 }
+
+judge() {
+    run timeout 60 python3 -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("probe", "/repo/security/vpn-probe.py")
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+found, suspicious, unknown = sys.argv[1].split(), sys.argv[2].split(), bool(sys.argv[3])
+probe.probe = lambda *_: {"found": found, "suspicious": suspicious, "unknown": unknown,
+                          "desktops": [], "desktop_unknown": False, "answered": True}
+sys.exit(probe.main(sys.argv[4:]))
+' "$@"
+    printf '%s\n' "$output"
+}
+
+@test "已允許的項目不能蓋掉其他沒回應的 port" {
+    echo 'ALLOW=*,*,tailscale' > "$T/check.conf"
+    judge tailscale "" yes --config "$T/check.conf" --targets 10.0.0.1
+    [ "$status" = 1 ]
+    has '10.0.0.1  有  tailscale  -  部分探測沒有回應'
+}
+
+@test "已允許的有不能蓋掉未允許的可疑" {
+    echo 'ALLOW=*,*,tailscale' > "$T/check.conf"
+    judge tailscale zerotier "" --config "$T/check.conf" --targets 10.0.0.1
+    [ "$status" = 1 ]
+    has '10.0.0.1  可疑  zerotier  -'
+    [[ ${output#*## 已允許} == *'10.0.0.1  tailscale'* ]]
+    has '有 0 台，可疑 1 台'
+}
