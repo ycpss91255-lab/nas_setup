@@ -249,6 +249,7 @@ EOF
     grep -Fxq '      TZ: CST-8' "$compose"
     grep -Fxq '      SHARE_USER: ${SHARE_USER}' "$compose"
     grep -Fxq '      SHARE_PATH: ${SHARE_PATH}' "$compose"
+    grep -Fxq '      SUBJECT_PREFIX: ${SUBJECT_PREFIX:-}' "$compose"
     grep -Fxq '      - ${SHARE_PASSWORD_FILE}:/run/share-password:ro' "$compose"
     run grep -Eq '/secrets/?:|\$\{SHARE_PASSWORD_FILE\}[^:]+:' "$compose"
     [ "$status" -eq 1 ]

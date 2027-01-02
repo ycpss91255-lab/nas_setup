@@ -284,3 +284,25 @@ install_cli() {
 @test "等待檢查時 SSH 仍可讀取終端機" {
     grep -Fq 'timeout --foreground 120' "$script"
 }
+
+@test "設定檔的 SUBJECT_PREFIX 寫進 .env，沒設定就不寫" {
+    prepare
+    : > "$conf"
+    install_cli
+    [ "$status" -eq 0 ]
+    ! grep -q SUBJECT_PREFIX "$dir/.env" || false
+    echo 'SUBJECT_PREFIX=[Example Lab]' > "$conf"
+    install_cli
+    [ "$status" -eq 0 ]
+    grep -Fxq "SUBJECT_PREFIX='[Example Lab]'" "$dir/.env"
+}
+
+@test "SUBJECT_PREFIX 含單引號或反斜線時拒絕安裝" {
+    prepare
+    for bad in "a'b" 'a\b'; do
+        printf 'SUBJECT_PREFIX=%s\n' "$bad" > "$conf"
+        install_cli
+        [ "$status" -eq 1 ]
+        [ ! -e "$dir/.env" ]
+    done
+}
