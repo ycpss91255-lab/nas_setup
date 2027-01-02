@@ -1311,6 +1311,17 @@ fa=(--field-admin fieldop)
     [ ! -e "$T/log/steps" ]
 }
 
+@test "onboard:部署帳號名稱是 admin 或 wheel 時,改主機前就停下" {
+    field_conf
+    for u in admin wheel; do
+        sed -i "s/^FIELD_DEPLOY_USER=.*/FIELD_DEPLOY_USER=$u/" "$T/onboard.conf"
+        run h --class field "${fa[@]}" --field-pubkey "$T/key.pub"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"FIELD_DEPLOY_USER"* ]]
+        [ ! -e "$T/log/steps" ]
+    done
+}
+
 @test "onboard:場域主機可以用 --skip 略過兩個場域帳號" {
     field_conf
     run h --class field --skip field-admin,field-deploy --until rootless
