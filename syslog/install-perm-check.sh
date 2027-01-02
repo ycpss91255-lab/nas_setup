@@ -18,6 +18,7 @@ rm -f "$dir/perm-check.sh" "$dir/perm-check.conf"
 cp "$(dirname "$0")/perm-check.sh" "$dir/"
 printf 'SYSLOG_HOST=%s\nSYSLOG_PORT=514\n' "$2" > "$dir/perm-check.conf"
 if [[ -e $dir/perm-items.conf ]]; then
+    rm -f "$dir/perm-items.conf.new"
     cat "$dir/perm-items.conf" > "$dir/perm-items.conf.new"
     mv -f "$dir/perm-items.conf.new" "$dir/perm-items.conf"
 else
