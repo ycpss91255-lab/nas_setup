@@ -204,11 +204,62 @@ def links(names, facts, group=None):
             for (kind, share, link, who), hosts in sorted(rows.items())]
 
 
-def user_doc(label, group, names, facts, nodes, domain, port_note, uses):
+def start_here(label):
+    return table(["要做什麼", "NAS 上的說明"], [
+        ["第一次拿到帳號：改密碼、兩步驟驗證", "`lab-info/新人資料/README.md`"],
+        ["裝置連 Wi-Fi", "`lab-info/新人資料/wifi/README.md`"],
+        ["設定 SSH key（免打密碼）", f"`lab-info/ssh/{label}/`"],
+        ["看機器狀態（Zabbix）、安裝網頁憑證", "`lab-info/zabbix/`"],
+        ["資料夾、docker、GPU 的完整用法和限制", "GitHub `nas_setup` 的 `USAGE.md`"],
+    ]) + "\n\n- 在 NAS 網頁的 File Station 開啟。只能在實驗室網路裡連。"
+
+
+def account(group, names, facts):
+    sudo = [n for n in names if group in groups_of(facts[n], "sudo")]
+    login = ("- NAS、主機、Wi-Fi 用同一組帳號密碼。\n"
+             "- 改密碼在 NAS 網頁：右上角帳號 → 登入與安全性 → 密碼。主機上的 `passwd` 不能改。改完要更新裝置上存的 Wi-Fi 密碼。\n"
+             "- 密碼多次打錯會被鎖。忘記密碼不要一直試，找管理員重設。")
+    rights = (f"- 能用 sudo 的主機：{'、'.join(sudo) or '沒有'}。\n"
+              "- 能登入哪些主機、能不能 sudo，由所屬群組決定，在主機上用 `id` 看自己的群組。\n"
+              "- 群組有變動，下次登入生效。需要裝系統套件或加權限找管理員。")
+    offline = ("主機連不到 NAS 時，30 天內在**那台**用密碼登入成功過的人仍可登入。"
+               "沒在那台登入過的人，要等 NAS 恢復。")
+    return [("帳號與密碼", login), ("權限與 sudo", rights), ("NAS 斷線時登入", offline)]
+
+
+GPU_NAMING = ("多張 GPU 的命名規範是 `x86-gpu-<每張最低記憶體 GB>-<張數>`，例如 `x86-gpu-16-2`。"
+              "張數兩張以上才寫，多卡一定要寫記憶體；單卡是 `x86-gpu-16`，不挑記憶體是 `x86-gpu`。\n\n"
+              "- 多卡**未啟用**：目前沒有兩張卡的機器，沒有實測。\n"
+              "- 不挑記憶體的 `x86-gpu` 目前沒有開，用上表列出的名稱。")
+
+
+def labels(runners, every=False):
+    rows = [r for r in runners if every or (len(r) > 2 and r[2].isdigit() and int(r[2]))]
+    if not rows:
+        return MISSING
+    return table(["runner 名稱", "同時最多幾個工作"], [[r[0], r[2]] for r in rows])
+
+
+def ci_labels(runners):
+    return ("GitHub workflow 的 `runs-on` 寫下表的一個名稱。`cpu-N` 的 N 是核數（每核 4 GB 記憶體），"
+            "`gpu-N` 的 N 是 GPU 記憶體最低 GB。數字是收集當天的設定。\n\n"
+            + code("runs-on: x86-cpu-2") + "\n\n" + labels(runners) + "\n\n" + GPU_NAMING)
+
+
+def own_logs():
+    return ("一般帳號讀不到系統紀錄，`journalctl` 和 `dmesg` 看不到內容，要查請找管理員。\n\n"
+            "自己的容器：\n\n" + code("docker ps -a", "docker logs --tail 100 <容器>", "docker compose logs --tail 100")
+            + "\n\n自己的程式，啟動時把輸出寫到檔案：\n\n"
+            + code("nohup python3 train.py > train.log 2>&1 &", "tail -f train.log"))
+
+
+def user_doc(label, group, names, facts, nodes, runners, domain, port_note, uses):
     limits = (resource_table(names, facts, nodes) + "\n\n"
               "- 記憶體上限是**那台主機上所有登入者加起來**的用量，不是每人一份。超過時自己的程式可能被結束。\n"
               "- CPU 沒有硬上限時，和 CI 依權重分配，CI 忙碌時可能變慢。\n"
+              "- 上限是替 CI 保留資源。CI 下線時自動解除、上線時套回**尚未生效**，目前由管理員手動解除。\n"
               "- CI 欄位是收集當天的狀態，會隨管理員調整。")
+    jetson = [n for n in names if "Jetson" in one(facts[n], "model")]
     ranges = sorted({one(facts[n], "ports") for n in names
                      if re.fullmatch(r"[\d,-]+", one(facts[n], "ports"))})
     port_text = port_note + "\n\n" if port_note else ""
@@ -219,6 +270,8 @@ def user_doc(label, group, names, facts, nodes, domain, port_note, uses):
     port_text += (table(["主機", "對外 port"], [[n, ports(facts[n])] for n in names])
                   + "\n\n- 自己開的服務，實驗室網路裡的其他人可能連得到，請自己加上驗證。\n"
                     "- 自己的 docker 在主機這邊不能用 1024 以下的 port。")
+    if ranges and jetson:
+        port_text += f"\n- {'、'.join(jetson)} 的 UDP 32768–60999 擋不住。"
     folder = (table(["路徑", "NAS 資料夾", "誰能用", "哪幾台"], links(names, facts, group))
               + "\n\n- 這些是 NAS 上的資料夾，每台看到同一份。\n"
                 "- 家目錄其他位置只存在那一台，主機重灌會消失。")
@@ -246,11 +299,16 @@ def user_doc(label, group, names, facts, nodes, domain, port_note, uses):
             text += (f"\n\n- {'、'.join(arm)} 是 ARM 架構，x86 的映像檔不能直接用。"
                      "GPU 在容器裡的用法先問管理員。")
         usage.append(("GPU", text))
-    usage.append(("其他", "- 監控網頁（Zabbix）的說明在 NAS 的 `lab-info/zabbix/`。\n"
-                          "- 改密碼在 NAS 網頁改，主機上的 `passwd` 不能改。\n"
-                          "- 能不能用 sudo 由管理員決定；需要裝系統套件找管理員。\n"
-                          "- 用 USB、相機、序列埠等外接設備，要請管理員登錄設備並加入設備群組。"))
+    usage.append(("CI runner", ci_labels(runners)))
+    usage.append(("查紀錄", own_logs()))
+    usage.append(("外接設備", "在容器裡使用 USB、相機、序列埠**尚未開放**。有需要先找管理員。"))
+    usage.append(("找管理員", "- 開帳號、改權限、忘記密碼、裝系統套件。\n"
+                              "- 新裝置要連 Wi-Fi 或有線網路。\n"
+                              "- 要從公司連入（平常不開放）。\n"
+                              "- NAS 上的個人與共用資料沒有另外備份，重要資料自己留一份。"))
     sections = [
+        ("從這裡開始", [("其他說明在哪裡", start_here(label))]),
+        ("帳號", account(group, names, facts)),
         ("主機", [("你可以登入的主機", purpose_table(names, facts, uses, [("作業系統", lambda f: one(f, "os") or MISSING)])
                  + "\n\n" + machine_table(names, facts)),
                 ("資源和 CI", limits), ("連接埠限制", port_text), ("資料夾", folder)]),
@@ -282,7 +340,7 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_no
                       nodes[n]["taints"] if n in nodes else "—"] for n in names])
     ci = resource_table(names, facts, nodes) + "\n\n" + weights
     ci += "\n\n- 使用者上限是 `user.slice` 整體的上限，系統 docker 的容器不在裡面。"
-    classes = table(["runner 類別", "最少", "最多"], runners) if runners else MISSING
+    classes = (table(["runner 類別", "最少", "最多"], runners) if runners else MISSING) + "\n\n" + GPU_NAMING
     services = table(["主機", "對外 port", "系統 docker", "個人 docker", "自動升級", "docker 定期清理", "開機目標"],
                      [[n, ports(facts[n]), one(facts[n], "docker_system"), one(facts[n], "rootless"),
                        {"0": "停用", "1": "啟用"}.get(one(facts[n], "auto_upgrade"), MISSING),
@@ -304,10 +362,42 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_no
     onboard = ("看 `onboard/README.md`「一個指令上線」。\n\n"
                + code("bash onboard/new-host.sh --class <類別> --login <安裝帳號> <名稱> <MAC> --dry-run",
                       "bash onboard/new-host.sh --class <類別> --login <安裝帳號> <名稱> <MAC>"))
-    drain = ("在 CI 控制節點執行。暫停只擋新的工作，已經在跑的會繼續。\n\n"
-             + code("sudo k3s kubectl get nodes",
-                    "sudo k3s kubectl cordon <主機>",
-                    "sudo k3s kubectl uncordon <主機>"))
+    drain = ("下線只擋新的工作，執行中的跑完。手冊是 `ci_cluster` 的 `doc/host-state.md`。"
+             "**腳本目前在管理工作站的 `ci_cluster` 分支，尚未合併**。沒加 `--run` 只預覽。\n\n"
+             + code("script/deploy-cluster.sh status",
+                    "script/deploy-cluster.sh offline <主機> --reason \"維修\" --run",
+                    "script/deploy-cluster.sh online <主機> --run")
+             + "\n\n使用者上限目前不會跟著下線解除（自動解除與套回**尚未生效**），要手動執行：\n\n"
+             + code("script/deploy-cluster.sh reserve <主機> --default --run"))
+    welcome = ("1. 建帳號時 LDAP 有填信箱，歡迎信會自動寄出（NAS 上的 `welcome-mail` 服務）。"
+               "補寄見 `welcome-mail/README.md`「手動寄信」，先加 `--dry-run`。\n"
+               "2. 取得裝置的 Wi-Fi MAC 後加進白名單（第一次使用先照 `radius/README.md` 設定）：\n\n"
+               + code("bash radius/wifi-allow.sh add <MAC> \"<裝置名稱>\" <帳號>"))
+    network = ("主機的固定 IP 與名稱由 NAS 管理，主機本身不設固定 IP。在接實驗室網段的管理電腦執行，"
+               "說明見 `network/add-host.md`。\n\n"
+               + code("bash network/add-host.sh add <名稱> <MAC> --dry-run",
+                      "bash network/add-host.sh add <名稱> <MAC>"))
+    logs = ("- 主機紀錄集中在 NAS：NAS 網頁的 Syslog 伺服器 → Syslog 檢視器；或 SSH 到 NAS 看下面的檔案。說明見 `syslog/README.md`。\n"
+            "- 舊檔名是 `messages_日期`，不會自動刪除。\n\n"
+            + code("grep <主機名稱> /share/syslog/messages", "grep <帳號> /share/syslog/messages")
+            + "\n\n- 告警信：SSH 或 sudo 在 10 分鐘內連續失敗 3 次（`login-watch/README.md`）；"
+              "主機連得到但 120 分鐘沒有紀錄（`syslog-watch/README.md`）。\n"
+              "- 主機下線與狀態看 Zabbix。")
+    field = ("帶到場域、長時間連不到 NAS 的主機。**整節尚未生效**：腳本未合併（#371），目前沒有任何主機標為場域。\n\n"
+             + table(["用途", "帳號", "權限", "SSH"], [
+                 ["正式部署", "本機帳號，場域主機共用", "沒有 sudo，rootless docker，開機自動啟動", "只收 key"],
+                 ["臨時測試", "個人 LDAP 帳號", "和主機原本規定相同", "和原本相同"],
+                 ["管理", "本機帳號，上線時指定名稱", "sudo", "只收專用 key"]])
+             + "\n\n- 兩個本機帳號的 SSH 不限來源網段。\n"
+               "- 上線時加 `--field`，之後重跑也要帶，否則離線期限改回 30 天。\n"
+               "- 帶出去前：要用個人帳號的人在連得到 NAS 時先登入一次；兩個本機帳號跑 `check`；有連接埠限制的主機另外解除。\n"
+               "- 沒測到：Jetson 實機、部署帳號在 rootless docker 裡用 GPU、整套遠端上線。")
+    revoke = ("要立刻停掉某人的使用，**先移出群組，不要先刪帳號**。移出群組只擋之後的登入，已開著的 SSH、程式和容器要逐台結束；"
+              "離線主機在期限內仍可用舊密碼或 key 登入。完整步驟照 `lab_resource` 的 `admin/ldap/emergency-revoke.md`。\n\n"
+              + code("bash ldap/ldap-user.sh --nas <NAS> --domain <LDAP 網域> group-del --group <群組> --user <帳號>"))
+    backup = ("- NAS 的系統設定、LDAP、憑證、密碼檔和各服務設定每天加密備份到 USB。\n"
+              "- **不備份**使用者家目錄、共用資料夾、Syslog 內容、監控歷史資料。\n"
+              "- 檢查與還原見 `backup/README.md`。")
     publish = ("主機或權限有變動後重跑。先預覽再發佈。\n\n"
                + code("bash onboard/host-guide.sh run --config <設定檔> --dry-run",
                       "bash onboard/host-guide.sh run --config <設定檔>"))
@@ -318,10 +408,13 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_no
         ("主機", [("清單與配置", inventory), ("資源和 CI", ci), ("CI runner 類別", classes),
                 ("服務與限制", services), ("NAS 資料夾", folder)]),
         ("權限", [("登入與 sudo", login), ("群組與說明資料夾", mapping_rows)]),
-        ("管理者操作", [("帳號與群組", accounts), ("登入權限", access), ("新主機上線", onboard),
-                   ("暫停或恢復接 CI", drain), ("連接埠限制", port_help), ("更新這份說明", publish), ("緊急備援帳號", emergency)]),
+        ("管理者操作", [("帳號與群組", accounts), ("新人開通", welcome), ("登入權限", access), ("新主機上線", onboard),
+                   ("網路", network), ("連接埠限制", port_help), ("暫停或恢復接 CI", drain), ("紀錄與告警", logs),
+                   ("場域主機", field), ("緊急處理", revoke + "\n\n" + emergency), ("備份", backup),
+                   ("更新這份說明", publish)]),
     ]
-    intro = f"只給管理群組。內容依 {dates(names, facts)} 各主機的實際設定產生。"
+    intro = (f"只給管理群組。主機資料依 {dates(names, facts)} 各主機的實際設定產生。文中的檔案路徑在 `nas_setup` repo。"
+             "一般使用者看到的內容在各群組的說明資料夾。")
     return document("實驗室主機管理說明", intro, sections)
 
 
@@ -362,7 +455,7 @@ def main():
         if not names:
             docs[label] = f"# 實驗室主機使用說明\n\n`{label}` 群組目前沒有可以登入的主機。\n"
             continue
-        docs[label] = user_doc(label, group, names, facts, nodes, args.domain, args.port_note, uses)
+        docs[label] = user_doc(label, group, names, facts, nodes, runners, args.domain, args.port_note, uses)
     for label, text in docs.items():
         target = pathlib.Path(args.out) / label
         target.mkdir(parents=True, exist_ok=True)

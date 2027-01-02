@@ -1124,6 +1124,8 @@ bash onboard/publish-guides.sh --config ~/publish-guides.conf
 
 [`host-guide.sh`](host-guide.sh) 唯讀讀取各主機的實際設定(硬體、可登入群組、sudo、使用者資源上限、對外 port、NAS 連結),以及 k3s 節點與 runner 狀態,按群組產生 `<代號>/README.md` 和 PDF,放到 NAS。一般代號只列該群組能登入的主機;`admin` 代號的資料夾是管理者文件,只有對照的管理群組讀得到。發佈和權限沿用 `ssh-guide.sh publish`。
 
+每份開頭是總目錄。一般文件含其他說明的位置、帳號、主機、資源上限、連接埠、CI runner 名稱和查紀錄;管理者文件另含帳號開通、網路、CI 上下線、紀錄與告警、場域主機、緊急處理和備份。這些章節的固定文字寫在 `host-guide.py`,功能有變動要一起改。
+
 將 [host-guide.conf.example](host-guide.conf.example) 複製到 repo 外並填值。`HOSTS` 和 `ssh-guide.sh` 的主機清單格式相同,`MAP` 每行「代號=群組」。第一次直接發佈;之後可以先預覽再發佈:
 
 ```bash
