@@ -57,9 +57,11 @@ task() {
 }
 parent=$BASHPID
 ( until [[ -s ready ]]; do sleep .02; done; kill -TERM "$parent" ) &
+start=$SECONDS
 rc=0
 mh_run --grace 2 -- task a || rc=$?
 [[ $rc == 143 && ${MH_STATE[a]} == stopped && $(cat cleaned) == done ]]
+(( SECONDS - start >= 2 ))
 SH
 }
 
