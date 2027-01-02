@@ -637,7 +637,7 @@ SH
 
 @test "權限改不了時照常發佈，列出改不了的檔案" {
     chmod_fails_for_linux
-    PATH="$T/bin:$PATH" run bash "$P" "$KIT" "$T/b"
+    PATH="$T/bin:$PATH" LC_ALL=C run bash "$P" "$KIT" "$T/b"
     echo "$output"
     [ "$status" -eq 0 ]
     cmp "$KIT/Linux/wifi-setup-linux.sh" "$T/b/Linux/wifi-setup-linux.sh"
