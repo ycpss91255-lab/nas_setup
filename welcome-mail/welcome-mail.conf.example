@@ -1,0 +1,13 @@
+NAS=ops@example.com
+SYSLOG_HOST=192.0.2.1
+LDAP_BASE=dc=example,dc=com
+LDAP_URI=ldaps://ldap.example.com
+LDAP_CA_FILE=/vault/ca.pem
+LDAP_PASSWORD_FILE=/vault/reader
+LDAP_BIND_USER=reader
+SHARE_USER=share-user
+SHARE_PASSWORD_FILE=/vault/share
+SHARE_PATH=/shared/新人資料
+ADMIN_USER=operator
+DENY_SHARE=Home
+DENY_SHARE=Other

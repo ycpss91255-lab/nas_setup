@@ -5,10 +5,14 @@ setup() {
     mkdir -p "$TMP/bin" "$TMP/r/nas-backup/ldap" "$TMP/r/nas-backup/nas-config"
     printf 'ldapbackup' > "$TMP/r/nas-backup/ldap/LDAP_Backup.exp"
     printf 'cfg' > "$TMP/r/nas-backup/nas-config/x_settings_2026-12-26.bin"
+    mkdir -p "$TMP/r/nas-backup/vault/secrets"
+    printf 'x' > "$TMP/r/nas-backup/vault/secrets/mail-app-pw"
+    printf 'x' > "$TMP/r/nas-backup/vault/secrets/mail-sender"
     local f
     for f in dns/Corefile dns/lab.hosts log-forwarder/.env monitor/zabbix/ldap.conf \
         monitor/zabbix/nodes.yml monitor/zabbix/secrets/a wifi-radius/clients.conf \
-        wifi-radius/secrets/a wifi-radius/certs/server.key tailscale/tailscaled.state welcome-mail/.env; do
+        wifi-radius/secrets/a wifi-radius/certs/server.key welcome-mail/.env \
+        monitor/zabbix-https/.env syslog-watch/.env login-watch/.env; do
         mkdir -p "$TMP/r/Container/$(dirname "$f")"
         printf 'x' > "$TMP/r/Container/$f"
     done
@@ -109,14 +113,32 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     [[ "$output" == *"nas-config"* ]]
 }
 
+@test "restore-drill:歡迎信密碼檔缺少或寄件者檔案為空時不通過" {
+    rm "$TMP/r/nas-backup/vault/secrets/mail-app-pw"
+    : > "$TMP/r/nas-backup/vault/secrets/mail-sender"
+    drill --restored "$TMP/r"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"缺少 nas-backup/vault/secrets/mail-app-pw"* ]]
+    [[ "$output" == *"缺少 nas-backup/vault/secrets/mail-sender"* ]]
+}
+
 @test "restore-drill:缺隱藏檔或空資料夾時列出每一個缺的項目" {
     rm "$TMP/r/Container/log-forwarder/.env" "$TMP/r/Container/wifi-radius/secrets/a"
-    : > "$TMP/r/Container/tailscale/tailscaled.state"
+    : > "$TMP/r/Container/welcome-mail/.env"
     drill --restored "$TMP/r"
     [ "$status" -eq 1 ]
     [[ "$output" == *"缺少 log-forwarder/.env"* ]]
     [[ "$output" == *"缺少 wifi-radius/secrets"* ]]
-    [[ "$output" == *"缺少 tailscale/tailscaled.state"* ]]
+    [[ "$output" == *"缺少 welcome-mail/.env"* ]]
+}
+
+@test "restore-drill:缺少新加入備份的服務時不通過" {
+    rm "$TMP/r/Container/monitor/zabbix-https/.env" "$TMP/r/Container/syslog-watch/.env" "$TMP/r/Container/login-watch/.env"
+    drill --restored "$TMP/r"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"缺少 monitor/zabbix-https/.env"* ]]
+    [[ "$output" == *"缺少 syslog-watch/.env"* ]]
+    [[ "$output" == *"缺少 login-watch/.env"* ]]
 }
 
 @test "restore-drill:密碼資料夾只有空檔時不通過" {

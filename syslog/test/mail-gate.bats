@@ -42,7 +42,11 @@ teardown() {
 receiver_start() {
     local host="${1:-127.0.0.1}" port="${2:-$PORT}"
     python3 - "$host" "$port" "$S/received" >/dev/null 2>&1 3>&- <<'PY' &
-import socket, sys
+import socket, sys, threading
+def receive(c):
+    with c, c.makefile("rb") as lines:
+        for line in lines:
+            out.write(line)
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind((sys.argv[1], int(sys.argv[2])))
@@ -50,12 +54,7 @@ s.listen(5)
 out = open(sys.argv[3], "ab", 0)
 while True:
     c, _ = s.accept()
-    while True:
-        d = c.recv(65536)
-        if not d:
-            break
-        out.write(d)
-    c.close()
+    threading.Thread(target=receive, args=(c,), daemon=True).start()
 PY
     echo $! > "$S/receiver.pid"
     for _ in $(seq 50); do (exec 3<>/dev/tcp/$host/$port) 2>/dev/null && return 0; sleep 0.1; done
@@ -121,7 +120,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
 }
 
 @test "白名單包含已知的告警來源" {
-    for t in lab-uplink zabbix-alert wifi-radius nas-crit-change welcome-mail corp-routes lab-split sim-watchdog; do
+    for t in lab-uplink zabbix-alert wifi-radius nas-crit-change welcome-mail corp-routes lab-split sim-watchdog login-watch syslog-watch expiry-reminder; do
         grep -qx -- "$t" /repo/syslog/alert-tags.conf
     done
 }
@@ -144,6 +143,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     ls -la /var/spool/rsyslog
     ls /var/spool/rsyslog/nas_fwd* >/dev/null
     receiver_start
+    exec 4<>"/dev/tcp/127.0.0.1/$PORT"
     systemctl start rsyslog
     wait_mark MARK-Q-WL
     wait_mark MARK-Q-NOISE
@@ -152,6 +152,54 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     [ "$(pri_of MARK-Q-NOISE)" = 12 ]
     [ "$(pri_of MARK-Q-INFO)" = 38 ]
     ! grep -aq '^<>' "$S/received" || false
+}
+
+@test "斷線時停止 rsyslog，重新啟動後一筆都不漏" {
+    install_syslog
+    systemctl stop rsyslog
+    rm -f /var/spool/rsyslog/nas_fwd*
+    systemctl start rsyslog
+    for i in $(seq -w 20); do logger -t lab-uplink -p user.err "MARK-ALL-$i"; done
+    sleep 1
+    systemctl restart rsyslog
+    sleep 1
+    systemctl stop rsyslog
+    receiver_start
+    systemctl start rsyslog
+    for i in $(seq -w 20); do wait_mark "MARK-ALL-$i"; done
+    sleep 1
+    [ "$(grep -ac MARK-ALL- "$S/received")" = 20 ]
+    [ "$(pri_of MARK-ALL-01)" = 11 ]
+}
+
+@test "執行中才斷線後停止 rsyslog，重新啟動後每次最多漏一筆" {
+    local round got
+    install_syslog
+    for round in $(seq 6); do
+        systemctl stop rsyslog
+        rm -f /var/spool/rsyslog/nas_fwd*
+        receiver_stop
+        receiver_start
+        systemctl start rsyslog
+        logger -t lab-uplink -p user.err "MARK-READY-$round"
+        wait_mark "MARK-READY-$round"
+        receiver_stop
+        sleep 0.3
+        seq -f "MARK-DROP-$round-%03g" 300 > "$S/drop"
+        logger -t lab-uplink -p user.err -f "$S/drop"
+        sleep 2
+        systemctl stop rsyslog
+        receiver_start
+        systemctl start rsyslog
+        logger -t lab-uplink -p user.err "MARK-END-$round"
+        wait_mark "MARK-END-$round"
+        sleep 2
+        got="$(grep -ao "MARK-DROP-$round-[0-9]*" "$S/received" | sort -u | wc -l)"
+        echo "第 $round 輪收到 $got 筆"
+        [ "$got" -ge 299 ] || bad=1
+        [ "$(grep -ac "MARK-DROP-$round-" "$S/received")" = "$got" ]
+    done
+    [ -z "${bad:-}" ]
 }
 
 write_legacy_conf() {
@@ -301,6 +349,26 @@ prepare_upgrade() {
     wait_mark MARK-ROLLBACK-OLD-DEST
 }
 
+@test "斷線時升級被中斷而還原，提醒重跑，重跑後送出中斷前的暫存" {
+    write_legacy_conf
+    systemctl restart rsyslog
+    for i in $(seq -w 5); do logger -t some-noise -p user.err "MARK-RB-$i"; done
+    sleep 1
+    wrap_first_service_op '"$S/systemctl.real" "$@"; sleep 1; kill -TERM "$PPID"; exit 0' restart
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ls /var/spool/rsyslog/nas_fwd.out.*
+    [[ $output == *"重跑"*"補送"* ]]
+    receiver_start
+    install_syslog
+    [[ $output != *"重跑"* ]]
+    for i in $(seq 5); do wait_mark "MARK-RB-$i"; done
+    sleep 1
+    [ "$(grep -ac MARK-RB- "$S/received")" = 5 ]
+    [ "$(pri_of MARK-RB-5)" = 12 ]
+}
+
 @test "在 enable rsyslog 時被 SIGTERM 中斷，還原舊設定、不重啟原本的 rsyslog" {
     prepare_upgrade
     p="$(cat /run/rsyslogd.pid)"
@@ -408,4 +476,91 @@ R
     cat "$S/scp-args"
     grep -qx /repo/syslog/install-syslog.sh "$S/scp-args"
     grep -qx /repo/syslog/alert-tags.conf "$S/scp-args"
+}
+
+send_line() { logger -t "$1" -p "$2" -- "$3"; }
+
+@test "同一次 SSH 登入只送 Accepted 與 session closed" {
+    receiver_start
+    install_syslog
+    local tag
+    for tag in sshd sshd-session; do
+        send_line $tag auth.info "Accepted publickey for alice from 192.0.2.9 port 50000 ssh2: ED25519 SHA256:KEEP-$tag"
+        send_line $tag authpriv.info "pam_unix(sshd:session): session opened for user alice(uid=5001) by alice(uid=0)"
+        send_line $tag auth.info "Received disconnect from 192.0.2.9 port 50000:11: disconnected by user"
+        send_line $tag auth.info "Disconnected from user alice 192.0.2.9 port 50000"
+        send_line $tag authpriv.info "pam_unix(sshd:session): session closed for user alice"
+    done
+    send_line systemd-logind auth.info "New session '42' of user 'alice' with class 'user' and type 'tty'."
+    send_line systemd-logind auth.info "New session 42 of user alice."
+    send_line systemd-logind auth.info "Session 42 logged out. Waiting for processes to exit."
+    send_line systemd-logind auth.info "Removed session 42."
+    send_line systemd-logind auth.info "The system will reboot now!"
+    wait_mark "The system will reboot now!"
+    [ "$(grep -ac 'Accepted publickey' "$S/received")" -eq 2 ]
+    [ "$(grep -ac 'session closed for user alice' "$S/received")" -eq 2 ]
+    ! grep -aE 'session opened|disconnected by user|Disconnected from user|New session|logged out|Removed session' "$S/received" || false
+}
+
+@test "SSH 失敗、preauth、sudo 與其他登入紀錄一行都不少" {
+    receiver_start
+    install_syslog
+    local lines=(
+        "sshd-session|auth.info|Failed password for alice from 192.0.2.9 port 50001 ssh2"
+        "sshd-session|auth.info|Failed password for invalid user Disconnected from user x from 192.0.2.9 port 50002 ssh2"
+        "sshd-session|auth.info|Invalid user Disconnected from user bob 192.0.2.9 port 50003 from 192.0.2.9 port 50003"
+        "sshd-session|auth.info|Failed password for invalid user connect_to unknown host from 192.0.2.9 port 50014 ssh2"
+        "sshd-session|auth.info|Invalid user connect_to unknown host from 192.0.2.9 port 50015"
+        "sshd-session|auth.info|Failed publickey for alice from 192.0.2.9 port 50004 ssh2: ED25519 SHA256:x"
+        "sshd-session|auth.info|Disconnected from authenticating user alice 192.0.2.9 port 50005 [preauth]"
+        "sshd-session|auth.info|Disconnected from invalid user bob 192.0.2.9 port 50006 [preauth]"
+        "sshd-session|auth.info|Disconnected from user alice 192.0.2.9 port 50007 [preauth]"
+        "sshd-session|auth.info|Received disconnect from 192.0.2.9 port 50008:11: disconnected by user [preauth]"
+        "sshd-session|auth.info|Received disconnect from 192.0.2.9 port 50009:11: Bye Bye"
+        "sshd-session|auth.info|Connection closed by authenticating user alice 192.0.2.9 port 50010 [preauth]"
+        "sshd-session|auth.info|Connection closed by 192.0.2.9 port 50011"
+        "sshd-session|authpriv.notice|pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=192.0.2.9 user=alice"
+        "sshd-session|auth.warning|Disconnected from user alice 192.0.2.9 port 50012"
+        "sudo|authpriv.notice|alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/id"
+        "sudo|authpriv.info|pam_unix(sudo:session): session opened for user root(uid=0) by alice(uid=5001)"
+        "login|authpriv.info|pam_unix(login:session): session opened for user alice(uid=5001) by alice(uid=0)"
+        "other|auth.info|Disconnected from user alice 192.0.2.9 port 50013"
+        "other|auth.info|Removed session 43."
+        "systemd-logind|auth.warning|Removed session 44."
+        "systemd-logind|auth.info|Failed to start session: New session 45 of user alice."
+        "CRON|authpriv.info|pam_unix(cron:session): session opened for user root(uid=0) by root(uid=0)"
+    )
+    local l tag pri msg
+    for l in "${lines[@]}"; do
+        IFS='|' read -r tag pri msg <<< "$l"
+        send_line "$tag" "$pri" "$msg"
+    done
+    for l in "${lines[@]}"; do
+        msg="${l#*|*|}"
+        for _ in $(seq 50); do grep -aFq -- "${l%%|*}: $msg" "$S/received" && break; sleep 0.1; done
+        grep -aFq -- "${l%%|*}: $msg" "$S/received" || { echo "遺失:$l"; false; }
+    done
+}
+
+@test "sshd 轉接時解析不到名稱的錯誤只留本機" {
+    receiver_start
+    install_syslog
+    send_line sshd auth.err "error: connect_to : unknown host (No address associated with hostname)"
+    send_line sshd-session auth.err "error: connect_to nohost: unknown host (Name or service not known)"
+    send_line sshd auth.err "error: connect_to 192.0.2.1 port 22: failed."
+    wait_mark "connect_to 192.0.2.1"
+    ! grep -a 'unknown host' "$S/received" || false
+}
+
+@test "overlayfs 的 xino 例行警告只留本機，其他 kernel 警告照送" {
+    receiver_start
+    install_syslog
+    send_line kernel user.warning "overlayfs: fs on '/var/lib/x/7763/fs' does not support file handles, falling back to xino=off."
+    send_line kernel user.warning "message repeated 3 times: [ overlayfs: fs on '/var/lib/x/7763/fs' does not support file handles, falling back to xino=off.]"
+    send_line kernel user.warning "overlayfs: upper fs does not support tmpfile. KEEP-1"
+    send_line kernel user.err "overlayfs: fs on '/KEEP-2' does not support file handles, falling back to xino=off."
+    send_line other user.warning "overlayfs: fs on '/KEEP-3' does not support file handles, falling back to xino=off."
+    send_line kernel user.warning "KEEP-4 overlayfs: fs on '/x' does not support file handles, falling back to xino=off."
+    for m in 1 2 3 4; do wait_mark "KEEP-$m"; done
+    ! grep -aF '/var/lib/x/' "$S/received" || false
 }
