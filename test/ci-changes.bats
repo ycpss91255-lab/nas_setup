@@ -280,3 +280,19 @@ STUB
     run bash has.sh
     [ "$status" -eq 7 ]
 }
+
+@test "in-docker.sh:容器用主機網路，測試連得到發布在 127.0.0.1 的埠" {
+    mkdir bin
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("docker.sock")'
+    cat > bin/docker <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    context) echo "unix://$SOCKET" ;;
+    info) echo '[name=seccomp]' ;;
+    run) printf '%s\n' "$*" > "$RUN_ARGS" ;;
+esac
+STUB
+    chmod +x bin/docker
+    SOCKET="$PWD/docker.sock" RUN_ARGS="$PWD/run-args" PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
+    grep -F -- '--network host ' run-args
+}
