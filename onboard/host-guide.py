@@ -190,15 +190,21 @@ def links(names, facts):
             for (kind, share, link), hosts in sorted(rows.items())]
 
 
-def user_doc(label, names, facts, nodes, domain):
+def user_doc(label, names, facts, nodes, domain, port_note):
     limits = (resource_table(names, facts, nodes) + "\n\n"
               "- 記憶體上限是**那台主機上所有登入者加起來**的用量，不是每人一份。超過時自己的程式可能被結束。\n"
               "- CPU 沒有硬上限時，和 CI 依權重分配，CI 忙碌時可能變慢。\n"
               "- CI 欄位是收集當天的狀態，會隨管理員調整。")
-    port_text = (table(["主機", "對外 port"], [[n, ports(facts[n])] for n in names])
-                 + "\n\n- 標示「只開放」的主機，自己的服務要用那個範圍內的 port，別台電腦才連得到。\n"
-                   "- 自己開的服務，實驗室網路裡的其他人可能連得到，請自己加上驗證。\n"
-                   "- 自己的 docker 在主機這邊只能用 1024 以上的 port。")
+    ranges = sorted({one(facts[n], "ports") for n in names
+                     if re.fullmatch(r"[\d,-]+", one(facts[n], "ports"))})
+    port_text = port_note + "\n\n" if port_note else ""
+    if ranges:
+        port_text += (f"**自己開的服務要用 {'、'.join(ranges)}（下表的主機），其他 TCP port 從別台電腦連不到。**\n\n"
+                      "例如用 docker 開網頁服務，主機這邊的 port 也要在範圍內：\n\n"
+                      + code(f"docker run -d -p {ranges[0].split('-')[0]}:80 nginx") + "\n\n")
+    port_text += (table(["主機", "對外 port"], [[n, ports(facts[n])] for n in names])
+                  + "\n\n- 自己開的服務，實驗室網路裡的其他人可能連得到，請自己加上驗證。\n"
+                    "- 自己的 docker 在主機這邊不能用 1024 以下的 port。")
     folder = (table(["路徑", "NAS 資料夾", "誰能用", "哪幾台"], links(names, facts))
               + "\n\n- 這些是 NAS 上的資料夾，每台看到同一份。\n"
                 "- 家目錄其他位置只存在那一台，主機重灌會消失。")
@@ -232,14 +238,14 @@ def user_doc(label, names, facts, nodes, domain):
                           "- 用 USB、相機、序列埠等外接設備，要請管理員登錄設備並加入設備群組。"))
     sections = [
         ("主機", [("你可以登入的主機", machine_table(names, facts)),
-                ("資源和 CI", limits), ("連接埠", port_text), ("資料夾", folder)]),
+                ("資源和 CI", limits), ("連接埠限制", port_text), ("資料夾", folder)]),
         ("可以做的事", usage),
     ]
     intro = f"給 `{label}` 群組的使用者。內容依 {dates(names, facts)} 各主機的實際設定產生。"
     return document("實驗室主機使用說明", intro, sections)
 
 
-def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code):
+def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_note):
     names = [n for n in every if n in facts]
     missing = [n for n in every if n not in facts]
     rows = [[n, cpu(facts[n]), f"{one(facts[n], 'mem_gib')} GiB", gpu(facts[n]), disks(facts[n])] for n in names]
@@ -290,7 +296,7 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code):
     publish = ("主機或權限有變動後重跑。先預覽再發佈。\n\n"
                + code("bash onboard/host-guide.sh run --config <設定檔> --dry-run",
                       "bash onboard/host-guide.sh run --config <設定檔>"))
-    port_help = "範圍設定、解除和開例外看 `port-policy/README.md`。"
+    port_help = (port_note + "\n\n" if port_note else "") + "範圍設定、解除和開例外看 `port-policy/README.md`。"
     emergency = ("- 每台有本機管理帳號，只在 LDAP 故障、移除主機或重新上線時使用，平常用自己的管理帳號。\n"
                  "- 用法看 `onboard/LAB-ADMIN.md`。")
     sections = [
@@ -309,6 +315,7 @@ def main():
     for name in ("hosts", "map", "facts", "domain", "out"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--admin-code", default="admin")
+    parser.add_argument("--port-note", default="")
     args = parser.parse_args()
     mapping = [tuple(line.split("=", 1)) for line in pathlib.Path(args.map).read_text().splitlines() if line]
     bad = [e for e in mapping if len(e) != 2 or not re.fullmatch(r"[a-z0-9-]+", e[0])]
@@ -330,13 +337,13 @@ def main():
     docs = {}
     for label, group in mapping:
         if label == args.admin_code:
-            docs[label] = admin_doc(every, facts, nodes, runners, args.domain, mapping, args.admin_code)
+            docs[label] = admin_doc(every, facts, nodes, runners, args.domain, mapping, args.admin_code, args.port_note)
             continue
         names = [n for n in every if n in facts and group in groups_of(facts[n], "allow")]
         if not names:
             docs[label] = f"# 實驗室主機使用說明\n\n`{label}` 群組目前沒有可以登入的主機。\n"
             continue
-        docs[label] = user_doc(label, names, facts, nodes, args.domain)
+        docs[label] = user_doc(label, names, facts, nodes, args.domain, args.port_note)
     for label, text in docs.items():
         target = pathlib.Path(args.out) / label
         target.mkdir(parents=True, exist_ok=True)

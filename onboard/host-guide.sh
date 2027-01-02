@@ -10,7 +10,7 @@ usage() {
 
 用法:
   bash host-guide.sh collect --hosts FILE --facts DIR [--password-file FILE] [--cluster-host DEST]
-  bash host-guide.sh build --hosts FILE --map FILE --facts DIR --domain DOMAIN --out DIR [--admin-code CODE] [--pdf-cmd CMD]
+  bash host-guide.sh build --hosts FILE --map FILE --facts DIR --domain DOMAIN --out DIR [--admin-code CODE] [--pdf-cmd CMD] [--port-note TEXT]
   bash host-guide.sh publish --out DIR --map FILE --nas DEST --dest DIR --gid-host DEST [--admin-group NAME] [--dry-run|--diff]
   bash host-guide.sh run --config FILE [--dry-run]
 
@@ -26,7 +26,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
-hosts="" facts="" password="" cluster="" map="" domain="" out="" admin_code=admin pdf=""
+hosts="" facts="" password="" cluster="" map="" domain="" out="" admin_code=admin pdf="" port_note=""
 nas="" dest="" gid_host="" admin_group=administrators config="" mode=()
 work=""
 
@@ -50,6 +50,7 @@ parse() {
             --out) out=$2 ;;
             --admin-code) admin_code=$2 ;;
             --pdf-cmd) pdf=$2 ;;
+            --port-note) port_note=$2 ;;
             --nas) nas=$2 ;;
             --dest) dest=$2 ;;
             --gid-host) gid_host=$2 ;;
@@ -113,7 +114,7 @@ build() {
     [[ -f $map && -n $out ]] || die "要給 --map 和 --out"
     [[ -n $work ]] || work=$(mktemp -d)
     python3 "$here/host-guide.py" --hosts "$hosts" --map "$map" --facts "$facts" \
-        --domain "$domain" --out "$work/md" --admin-code "$admin_code"
+        --domain "$domain" --out "$work/md" --admin-code "$admin_code" --port-note "$port_note"
     if [[ -n $pdf ]]; then
         mkdir "$work/pdf"
         tar -C "$work/md" -cf - . | bash -c "$pdf" | tar -C "$work/pdf" --no-same-owner -xf -
@@ -157,6 +158,7 @@ run_all() {
             PASSWORD_FILE) password=$value ;;
             CLUSTER_HOST) cluster=$value ;;
             DOMAIN) domain=$value ;;
+            PORT_NOTE) port_note=$value ;;
             NAS) nas=$value ;;
             DEST) dest=$value ;;
             GID_HOST) gid_host=$value ;;
