@@ -82,6 +82,9 @@ sent() { grep -c 'perm-check: ' "$S/syslog" || true; }
     check
     [ "$status" -eq 0 ]
     [ "$(sent)" -eq 0 ]
+    chmod 664 "$S/files/a"
+    check
+    grep -q 'example-item mode 664 is wider than 640\.$' "$S/syslog"
 }
 
 @test "perm-check:找不到檔案或格式錯誤各記一筆，後面照查" {
@@ -216,18 +219,24 @@ CRON
     [ ! -e "$S/crontab.calls" ]
 }
 
-@test "install-perm-check:重裝前就開著舊腳本的人改不到新腳本" {
+@test "install-perm-check:重裝前就開著舊檔的人改不到新檔，清單內容保留" {
     install_setup
     T="$S/inst"
     mkdir -m 700 "$T"
     : > "$T/perm-check.sh"
-    chmod 777 "$T/perm-check.sh"
-    exec 8>> "$T/perm-check.sh"
+    : > "$T/perm-check.conf"
+    printf 'example-item|640|/x\n' > "$T/perm-items.conf"
+    chmod 777 "$T"/perm-*
+    exec 7>> "$T/perm-check.sh" 8>> "$T/perm-check.conf" 9>> "$T/perm-items.conf"
     run bash "$I" "$T" 192.0.2.10
     [ "$status" -eq 0 ]
+    printf 'tampered\n' >&7
     printf 'tampered\n' >&8
-    exec 8>&-
+    printf 'tampered\n' >&9
+    exec 7>&- 8>&- 9>&-
     cmp "$T/perm-check.sh" "${BATS_TEST_DIRNAME}/../perm-check.sh"
+    ! grep -q tampered "$T/perm-check.conf" || false
+    [ "$(cat "$T/perm-items.conf")" = 'example-item|640|/x' ]
 }
 
 @test "install-perm-check:缺少參數時失敗" {
