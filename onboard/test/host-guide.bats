@@ -68,6 +68,13 @@ build() { bash "$script" build --hosts "$T/hosts" --map "$T/map" --facts "$T/fac
     grep -q '目前沒有限制' "$T/out/gpu/README.md"
 }
 
+@test "build 有 port 限制的主機寫出開放範圍" {
+    sed -i 's/^ports\topen$/ports\t20000-29999/' "$T/facts/node-g"
+    build
+    grep -q '| node-g | 只開放 20000-29999 |' "$T/out/gpu/README.md"
+    grep -q '| node-a | 目前沒有限制 |' "$T/out/lab/README.md"
+}
+
 @test "build 沒有 GPU 的群組不出現 GPU 用法" {
     build
     run grep -q 'nvidia.com/gpu' "$T/out/lab/README.md"
