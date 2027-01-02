@@ -353,11 +353,11 @@ folders_here() {
     cp /repo/onboard/verify.sh "$T/v/onboard/"
     printf 'echo "$*" > %s/log/servermode\necho "仍安裝的 apt 套件:gdm3"\nexit 1\n' "$T" > "$T/v/onboard/server-mode.sh"
     run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
     [ "$status" -eq 0 ]
     [ ! -e "$T/log/servermode" ]
     run bash "$T/v/onboard/verify.sh" here --server-mode --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
     [ "$status" -ne 0 ]
     [ "$(cat "$T/log/servermode")" = check ]
     [[ "$output" == *"NG   仍安裝的 apt 套件:gdm3"* ]]
