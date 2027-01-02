@@ -230,6 +230,14 @@ def fake_call(method, params, auth=None):
     global fail_save
     calls.append({"method": method, "params": copy.deepcopy(params)})
     result = api(method, params)
+    gone = os.environ.get("FAKE_RELINK_ON_PASSWD")
+    if gone and method == "user.update" and "current_passwd" in params:
+        item = next(i for i in seed["item"] if i["itemid"] == gone)
+        item["itemid"] = gone + "0"
+        for dashboard in seed["dashboard"]:
+            for page in dashboard["pages"]:
+                for widget in page["widgets"]:
+                    widget["fields"] = [f for f in widget["fields"] if f["value"] != gone]
     if method == os.environ.get("FAKE_SAVE_FAIL"):
         fail_save = True
         del os.environ["FAKE_SAVE_FAIL"]

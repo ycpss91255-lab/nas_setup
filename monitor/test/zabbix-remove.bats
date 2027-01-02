@@ -473,3 +473,55 @@ for obj in ("host", "template"):
     writes.clear()
 PY
 }
+
+@test "setup 在改 Admin 密碼前就記下儀表板，之後監控項被換掉仍能還原" {
+    export FAKE_ROUNDTRIP=1 FAKE_LOGIN_FAILS=1 FAKE_RELINK_ON_PASSWD=50
+    export ACCESS_FILE="$D/access" NODES_FILE="$D/nodes.yml" SETUP_STATE="$D/setup.json"
+    export LDAP_HOST=192.0.2.10 LDAP_BASE_DN=dc=example,dc=com LDAP_BIND_USER=reader
+    printf 'bind' > "$D/ldap_bind_password"
+    printf 'admins lab-admins super\nlab lab-users node-.*\n' > "$ACCESS_FILE"
+    printf -- "- targets: ['192.0.2.21:9100']\n  labels: {host: node-1}\n" > "$NODES_FILE"
+    export FAKE_OBJECTS='{"host":[{"hostid":"6","host":"Zabbix server","hostgroups":[],"parentTemplates":[],"macros":[],"interfaces":[]}],
+      "item":[{"itemid":"50","hostid":"6","key_":"vm.memory.util"}],
+      "dashboard":[{"dashboardid":"1","name":"Global view","pages":[{"widgets":[{"type":"gauge","fields":[{"type":"4","name":"itemid.0","value":"50"}]}]}]}]}'
+    run_script setup
+    q "assert find('user.update')
+fields=d['state']['dashboard'][0]['pages'][0]['widgets'][0]['fields']
+assert [f['value'] for f in fields]==['500'], d['state']['dashboard']"
+}
+
+@test "腳本自己建立的主機與範本，secret 巨集同樣不得丟掉" {
+    python3 - /repo/monitor/zabbix "$D/setup.json" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import zabbix_state
+
+secret = {"hostmacroid": "9", "macro": "{$S}", "type": "1"}
+writes = []
+
+
+def call(method, params, auth=None):
+    if method == "user.get":
+        return []
+    obj, _, verb = method.partition(".")
+    if verb == "get":
+        return [dict(secret)] if obj == "usermacro" else [{"macros": [dict(secret)]}]
+    writes.append(method)
+    return {}
+
+
+state = zabbix_state.State(sys.argv[2], call, print, lambda: False)
+state.data["created"] = {"host": ["5"], "template": ["5"], "usermacro": ["9"]}
+for method, params in (("host.update", {"hostid": "5", "macros": []}),
+                       ("template.update", {"templateid": "5", "macros": []}),
+                       ("usermacro.update", {"hostmacroid": "9", "value": "x"})):
+    try:
+        state.write(method, params, None)
+    except zabbix_state.StateError as e:
+        assert "{$S}" in str(e), e
+    else:
+        raise AssertionError(f"{method} was written")
+assert not writes, writes
+PY
+}
