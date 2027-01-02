@@ -952,3 +952,22 @@ exec \"$T/add\" \"\$@\""
     member "cn=lab-users,ou=group,$B" alice
     [[ "$output" != *'group-add --group "lab-gpu"'* ]]
 }
+
+@test "ldap-user:restore 備份沒列主要群組，確認期間 gid 換群組時不建立帳號" {
+    restore_backup
+    sed -i '/^$/,$d' "$F"
+    cat > "$T/swap.py" <<EOF
+import json
+d = json.load(open("$FAKE_LDAP"))
+d["cn=Domain Users,ou=group,$B"]["gidNumber"] = ["124"]
+d["cn=other,ou=group,$B"] = {"objectClass": ["posixGroup"], "cn": ["other"], "gidNumber": ["1000000"]}
+json.dump(d, open("$FAKE_LDAP", "w"))
+EOF
+    cp "$T/bin/ldapsearch" "$T/search"
+    stub ldapsearch "case \"\$*\" in *gidNumber=1000000*) if [ -e \"$T/seen\" ]; then python3 \"$T/swap.py\"; fi; touch \"$T/seen\" ;; esac
+exec \"$T/search\" \"\$@\""
+    run lu restore --backup "$F" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *確認期間* ]]
+    ! grep -q '^ldapadd ' "$FAKE_LDAP_LOG" || false
+}
