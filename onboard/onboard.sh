@@ -371,7 +371,7 @@ check_field() {
         [ -n "$FIELD_PUBKEY" ] && [ -r "$FIELD_PUBKEY" ] || die "場域主機要給 --field-pubkey 公鑰檔:${FIELD_PUBKEY:-<沒給>}"
     fi
     if [[ " ${todo[*]} " == *" field-deploy "* ]]; then
-        field_name_ok "$deploy" || die "設定檔要有 FIELD_DEPLOY_USER(部署帳號名稱,不能和管理帳號同名);這次不建就加 --skip field-deploy"
+        field_name_ok "$deploy" && [[ "$deploy" != @(admin|wheel) ]] || die "設定檔要有 FIELD_DEPLOY_USER(部署帳號名稱,不能和管理帳號同名,也不能叫 admin、wheel);這次不建就加 --skip field-deploy"
         [ -z "$FIELD_DEPLOY_PUBKEY" ] || [ -r "$FIELD_DEPLOY_PUBKEY" ] || die "讀不到 --field-deploy-pubkey:$FIELD_DEPLOY_PUBKEY"
     fi
 }
