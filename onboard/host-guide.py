@@ -179,18 +179,27 @@ def dates(names, facts):
     return found[0] if len(found) == 1 else f"{found[0]}～{found[-1]}"
 
 
-def links(names, facts):
+def link_groups(facts, share):
+    return [g for f, _, g in (line.partition("\t") for line in facts.get("linkgroup", [])) if f == share]
+
+
+def links(names, facts, group=None):
     rows = {}
     for name in names:
         for line in facts[name].get("link", []):
             kind, share, link = line.split("\t")
-            rows.setdefault((kind, share, link), []).append(name)
-    return [[f"`~/{link}`", share, "只有自己" if kind == "personal" else "依 NAS 權限",
-             "全部" if len(hosts) == len(names) else "、".join(hosts)]
-            for (kind, share, link), hosts in sorted(rows.items())]
+            limited = link_groups(facts[name], share) if kind == "shared" else []
+            if group and limited and group not in limited:
+                continue
+            who = "只有自己" if kind == "personal" else "依 NAS 權限"
+            if limited and not group:
+                who = f"只建給 {'、'.join(limited)}"
+            rows.setdefault((kind, share, link, who), []).append(name)
+    return [[f"`~/{link}`", share, who, "全部" if len(hosts) == len(names) else "、".join(hosts)]
+            for (kind, share, link, who), hosts in sorted(rows.items())]
 
 
-def user_doc(label, names, facts, nodes, domain, port_note):
+def user_doc(label, group, names, facts, nodes, domain, port_note):
     limits = (resource_table(names, facts, nodes) + "\n\n"
               "- 記憶體上限是**那台主機上所有登入者加起來**的用量，不是每人一份。超過時自己的程式可能被結束。\n"
               "- CPU 沒有硬上限時，和 CI 依權重分配，CI 忙碌時可能變慢。\n"
@@ -199,13 +208,13 @@ def user_doc(label, names, facts, nodes, domain, port_note):
                      if re.fullmatch(r"[\d,-]+", one(facts[n], "ports"))})
     port_text = port_note + "\n\n" if port_note else ""
     if ranges:
-        port_text += (f"**自己開的服務要用 {'、'.join(ranges)}（下表的主機），其他 TCP port 從別台電腦連不到。**\n\n"
+        port_text += (f"**自己開的服務要用 {'、'.join(ranges)}（下表的主機）。開在其他 TCP port，從別台電腦連不到（系統服務和管理員開的例外除外）。**\n\n"
                       "例如用 docker 開網頁服務，主機這邊的 port 也要在範圍內：\n\n"
                       + code(f"docker run -d -p {ranges[0].split('-')[0]}:80 nginx") + "\n\n")
     port_text += (table(["主機", "對外 port"], [[n, ports(facts[n])] for n in names])
                   + "\n\n- 自己開的服務，實驗室網路裡的其他人可能連得到，請自己加上驗證。\n"
                     "- 自己的 docker 在主機這邊不能用 1024 以下的 port。")
-    folder = (table(["路徑", "NAS 資料夾", "誰能用", "哪幾台"], links(names, facts))
+    folder = (table(["路徑", "NAS 資料夾", "誰能用", "哪幾台"], links(names, facts, group))
               + "\n\n- 這些是 NAS 上的資料夾，每台看到同一份。\n"
                 "- 家目錄其他位置只存在那一台，主機重灌會消失。")
     connect = ("只能在實驗室網路裡連線，帳號密碼是自己的 LDAP 帳號。\n\n"
@@ -343,7 +352,7 @@ def main():
         if not names:
             docs[label] = f"# 實驗室主機使用說明\n\n`{label}` 群組目前沒有可以登入的主機。\n"
             continue
-        docs[label] = user_doc(label, names, facts, nodes, args.domain, args.port_note)
+        docs[label] = user_doc(label, group, names, facts, nodes, args.domain, args.port_note)
     for label, text in docs.items():
         target = pathlib.Path(args.out) / label
         target.mkdir(parents=True, exist_ok=True)

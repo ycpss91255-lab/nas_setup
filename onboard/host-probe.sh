@@ -21,7 +21,9 @@ else
     one lspci | sed -n 's/^.* \(VGA compatible\|3D\|Display\) controller: //p' | while read -r v; do p gpu "$v"; done
 fi
 if [ -s /var/run/cdi/nvidia.yaml ] || [ -s /etc/cdi/nvidia.yaml ]; then p cdi yes; else p cdi no; fi
-cat /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf 2>/dev/null | awk '
+for f in /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf; do
+    if [ -e "$f" ]; then cat "$f"; echo; fi
+done | awk '
     /^[[:space:]]*simple_allow_groups[[:space:]]*=/ {
         sub(/^[^=]*=[[:space:]]*/, "")
         sub(/[[:space:]]+$/, "")
@@ -52,4 +54,7 @@ p docker_gc "$(one systemctl is-enabled lab-docker-gc.timer)"
 p target "$(one systemctl get-default)"
 if [ -f /etc/nas-folders.conf ]; then
     awk '$1 == "personal" || $1 == "shared" { printf "link\t%s\t%s\t%s\n", $1, $2, $3 }' /etc/nas-folders.conf
+fi
+if [ -f /etc/nas-folders-groups.conf ]; then
+    awk '!/^#/ && NF >= 2 { folder = $1; sub(/^[^[:space:]]+[[:space:]]+/, ""); printf "linkgroup\t%s\t%s\n", folder, $0 }' /etc/nas-folders-groups.conf
 fi

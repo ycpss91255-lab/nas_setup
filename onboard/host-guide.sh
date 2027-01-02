@@ -90,7 +90,7 @@ collect() {
         if result=$(remote_root "$target" "$probe") && [[ $result == *$'\nallow\t'* ]]; then
             printf '%s\n' "$result" > "$facts/$name"
         else
-            rm -f -- "${facts:?}/${name:?}"
+            rm -f -- "${facts:?}/${name:?}" || die "刪不掉舊資料:$name"
             echo "略過 $name:連線失敗或讀不到可登入群組" >&2
             status=3
         fi
