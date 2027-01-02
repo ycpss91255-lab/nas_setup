@@ -45,6 +45,60 @@ class WelcomeTest(unittest.TestCase):
         return self.app.run(state_dir=self.directory, listen=listen, send=self.send,
                            report_err=self.error, sleep=Mock(), max_attempts=3)
 
+    def outage(self, steps, start=datetime(2026, 1, 2, 3, 0).timestamp()):
+        from ldap import SERVER_DOWN
+
+        elapsed = [0]
+
+        def listen(sync):
+            if steps and steps[0](elapsed[0]):
+                steps.pop(0)
+                sync.syncrepl_refreshdone()
+                if not steps:
+                    return
+                elapsed[0] += 1000
+            if elapsed[0] > 7200:
+                raise AssertionError("never recovered")
+            raise SERVER_DOWN()
+
+        def sleep(seconds):
+            elapsed[0] += seconds
+
+        with patch.object(self.app.time, "monotonic", side_effect=lambda: elapsed[0]), \
+                patch.object(self.app.time, "time", side_effect=lambda: start + elapsed[0]), \
+                patch.object(self.app.time, "time_ns",
+                             side_effect=lambda: int((start + elapsed[0]) * 1_000_000_000)):
+            return self.app.run(state_dir=self.directory, listen=listen, send=self.send,
+                                report_err=self.error, sleep=sleep)
+
+    def test_short_outage_at_startup_sends_nothing(self):
+        self.state.write_text("{}")
+        self.assertEqual(self.outage([lambda now: now >= 10]), 0)
+        self.error.assert_not_called()
+        self.assertFalse((self.directory / "fault").exists())
+
+    def test_short_outage_after_long_connection_sends_nothing(self):
+        self.state.write_text("{}")
+        self.assertEqual(self.outage([lambda now: True, lambda now: now >= 1010]), 0)
+        self.error.assert_not_called()
+
+    def test_long_outage_reports_once_across_restarts_and_recovers_once(self):
+        self.state.write_text("{}")
+        down = [lambda now: False]
+        self.assertEqual(self.outage(down), 1)
+        self.assertEqual(self.outage(down), 1)
+        self.error.assert_called_once_with("Welcome mail service cannot reach the LDAP server.")
+        restarted = datetime(2026, 1, 2, 3, 30).timestamp()
+        self.assertEqual(self.outage([lambda now: True], start=restarted), 0)
+        self.assertEqual(self.error.call_args_list[1:], [call(
+            "Welcome mail service recovered at 2026-01-02 03:30 (failing since 2026-01-02 03:00)."
+        )])
+
+    def test_outage_is_reported_only_after_three_minutes(self):
+        self.state.write_text("{}")
+        self.assertEqual(self.outage([lambda now: now >= 170]), 0)
+        self.error.assert_not_called()
+
     def test_baseline_marks_all_existing_accounts_at_refresh_done(self):
         other = str(uuid4())
         empty = str(uuid4())
