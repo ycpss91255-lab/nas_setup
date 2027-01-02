@@ -108,9 +108,9 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
   labels: {host: <主機名稱>, gpu: nvidia}
 ```
 
-- `gpu`:`nvidia` 或 `jetson`。沒有這個標籤就不監控 GPU;拿掉標籤重跑會解除範本並刪掉 GPU 的 item 與歷史資料。
+- `gpu`:`nvidia`、`nvidia-unified` 或 `jetson`。`nvidia-unified` 給 CPU 與 GPU 共用記憶體的 NVIDIA 機型(例如 DGX Spark),這類機型的 `nvidia-smi` 記憶體欄是 `Not Supported`([NVIDIA 說明](https://docs.nvidia.com/dgx/dgx-spark/known-issues.html))。沒有這個標籤就不監控 GPU;拿掉標籤重跑會解除範本並刪掉 GPU 的 item 與歷史資料。
 - `gpu_port`:exporter 不在預設埠時才加,例如 `{host: <主機名稱>, gpu: nvidia, gpu_port: '9935'}`。
-- 主機會多連結一個範本:`GPU NVIDIA by Prom` 或 `GPU Jetson by Prom`(由 `zabbix-setup` 建立,見 [`zabbix/README.md`](zabbix/README.md) 的「GPU 範本」)。
+- 主機會多連結一個範本:`GPU NVIDIA by Prom`、`GPU NVIDIA unified memory by Prom` 或 `GPU Jetson by Prom`(由 `zabbix-setup` 建立,見 [`zabbix/README.md`](zabbix/README.md) 的「GPU 範本」)。
 - 總覽儀表板多一欄 `GPU %`,沒有 GPU 的主機那一欄是空的。
 
 ### 為什麼選這兩個
@@ -122,9 +122,15 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
   - GDWR/jetson_exporter:解析 tegrastats,2025-04 之後沒有更新,release 沒有 checksum。
 - 官方 Zabbix 範本只有 `Nvidia by Zabbix agent 2`,要在每台裝 Zabbix agent 2,跟這裡「只用 HTTP agent 抓 exporter」的做法不合,所以由 `zabbix-setup` 建自訂範本。
 
-### Jetson 的數字怎麼看
+### 共享記憶體機型的數字怎麼看
 
-- **記憶體**:Jetson 的 GPU 和 CPU 共用同一塊記憶體,沒有獨立顯存。`GPU memory used / total` 是整台的 RAM 用量與總量,跟 node-exporter 的記憶體是同一塊。
+Jetson 和 `nvidia-unified` 機型:
+
+- **記憶體**:GPU 和 CPU 共用同一塊記憶體,沒有獨立顯存。`GPU memory used / total` 是整台的 RAM 用量與總量(含 CPU 程式),`GPU memory type` 顯示 `shared`。
+- **使用率**:`GPU utilization` 是取樣期間 GPU 有在運算的時間比例,和記憶體用量無關,所以可能使用率 100% 而記憶體很空。
+
+Jetson 另外:
+
 - **溫度**:`gpu` 溫區在 GPU 閒置斷電(railgate)時會消失,所以取 `gpu` 與 `tj`(晶片最高溫)兩者的最大值。
 - **功耗**:板子的總功耗(jtop 的 `tot`),不是單獨 GPU;GPU 自己沒有獨立的電源量測,各電源軌(例如 `VDD_GPU_SOC`)在 exporter 的 `jetson_power_rail_watts`。
 

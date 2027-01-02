@@ -56,6 +56,10 @@ GPU_ITEMS = [
     ("GPU temperature", "gpu.temperature", "°C"),
     ("GPU power", "gpu.power", "W"),
 ]
+GPU_MEMORY_TYPE_KEY = "gpu.memory.type"
+GPU_MEMORY_TYPE_NOTE = "Shared with system RAM: used and total are the RAM of the whole host, CPU programs included."
+MEMORY_TOTAL = "last(//vm.memory.total[node_exporter])"
+MEMORY_AVAILABLE = "last(//vm.memory.available[node_exporter])"
 GPU_KINDS = {
     "nvidia": {
         "template": "GPU NVIDIA by Prom",
@@ -71,6 +75,7 @@ GPU_KINDS = {
     "jetson": {
         "template": "GPU Jetson by Prom",
         "port": "9101",
+        "shared_memory": True,
         "metrics": {
             "gpu.utilization": ("jetson_gpu_usage_percent", "max", None),
             "gpu.memory.used": ("jetson_gpu_memory_used_bytes", "max", None),
@@ -80,6 +85,9 @@ GPU_KINDS = {
         },
     },
 }
+GPU_KINDS["nvidia-unified"] = dict(
+    GPU_KINDS["nvidia"], template="GPU NVIDIA unified memory by Prom", shared_memory=True,
+    calculated={"gpu.memory.used": f"{MEMORY_TOTAL}-{MEMORY_AVAILABLE}", "gpu.memory.total": MEMORY_TOTAL})
 
 READONLY_ACTIONS = []
 READONLY_UI = [
@@ -255,13 +263,26 @@ def parse_nodes():
 
 
 def gpu_item_params(kind, key, name, units, masterid):
+    spec = GPU_KINDS[kind]
+    description = GPU_MEMORY_TYPE_NOTE if spec.get("shared_memory") and key.startswith("gpu.memory.") else ""
+    formula = spec.get("calculated", {}).get(key)
+    if formula:
+        return {"name": name, "key_": key, "type": "15", "params": formula, "value_type": "0",
+                "units": units, "delay": "1m", "description": description}
     pattern, func, mult = GPU_KINDS[kind]["metrics"][key]
     steps = [{"type": "22", "params": f"{pattern}\nfunction\n{func}",
               "error_handler": "0", "error_handler_params": ""}]
     if mult:
         steps.append({"type": "1", "params": mult, "error_handler": "0", "error_handler_params": ""})
     return {"name": name, "key_": key, "type": "18", "master_itemid": masterid, "value_type": "0",
-            "units": units, "preprocessing": steps}
+            "units": units, "preprocessing": steps, "description": description}
+
+
+def gpu_memory_type_params(masterid):
+    return {"name": "GPU memory type", "key_": GPU_MEMORY_TYPE_KEY, "type": "18", "master_itemid": masterid,
+            "value_type": "1", "description": GPU_MEMORY_TYPE_NOTE,
+            "preprocessing": [{"type": "21", "params": "return 'shared';",
+                               "error_handler": "0", "error_handler_params": ""}]}
 
 
 def sync_items(auth, tplid, wanted):
@@ -294,7 +315,6 @@ def ensure_gpu_templates(auth):
     group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
     if not group:
         die(f"template group {TEMPLATE_GROUP} not found")
-    keys = {key for _, key, _ in GPU_ITEMS}
     tplids = {}
     for kind, spec in GPU_KINDS.items():
         name = spec["template"]
@@ -313,9 +333,12 @@ def ensure_gpu_templates(auth):
                   "url": "http://{$NODE_EXPORTER_HOST}:{$GPU_EXPORTER_PORT}/metrics",
                   "value_type": "4", "history": "0", "trends": "0", "delay": "1m", "timeout": "10s"}
         ids = sync_items(auth, tplid, [master])
-        ids = sync_items(auth, tplid, [gpu_item_params(kind, key, label, units, ids[GPU_MASTER_KEY])
-                                       for label, key, units in GPU_ITEMS])
-        stale = [i for k, i in ids.items() if k != GPU_MASTER_KEY and k not in keys]
+        wanted = [gpu_item_params(kind, key, label, units, ids[GPU_MASTER_KEY])
+                  for label, key, units in GPU_ITEMS]
+        if spec.get("shared_memory"):
+            wanted.append(gpu_memory_type_params(ids[GPU_MASTER_KEY]))
+        ids = sync_items(auth, tplid, wanted)
+        stale = [i for k, i in ids.items() if k not in {GPU_MASTER_KEY, *(w["key_"] for w in wanted)}]
         if stale:
             call("item.delete", stale, auth)
         desc = "GPU exporter: no data for 5m"
@@ -448,7 +471,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
         groups = sorted(set(wanted) | set(other))
         old_templates = {t["templateid"] for t in host["parentTemplates"]}
         templates = (old_templates - gpu_managed) | base | gpu_tpl
-        clear = (old_templates & gpu_managed) - gpu_tpl
+        clear = set() if gpu_tpl else old_templates & gpu_managed
         old_macros = {m["macro"]: m["value"] for m in host["macros"]}
         new_macros = dict(old_macros)
         new_macros.update(macros)
@@ -624,6 +647,7 @@ GROUP_COLUMNS = [
     ("GPU temp", "GPU temperature", "1", False),
     ("GPU power", "GPU power", "1", False),
     ("GPU memory", "GPU memory used", "1", False),
+    ("GPU mem type", "GPU memory type", "1", False),
     ("Load 1m", "Load average (1m avg)", "1", False),
     ("Uptime", "System uptime", "1", False),
 ]

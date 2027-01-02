@@ -6,3 +6,5 @@
   labels: {host: jetson-1, gpu: jetson}
 - targets: ['192.0.2.24:9100']
   labels: {host: big-1, gpu: nvidia, access: team}
+- targets: ['192.0.2.25:9100']
+  labels: {host: spark-1, gpu: nvidia-unified}

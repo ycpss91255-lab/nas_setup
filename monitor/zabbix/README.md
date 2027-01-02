@@ -125,7 +125,7 @@
    - `targets`:`<IP>:<node-exporter 的埠>`(預設 9100)。
    - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
    - `labels` 的 `access`(要個別指定給 `access` 某一行時才加):那一行的名稱，見[誰能看](#誰能看)。
-   - `labels` 的 `gpu`(有 GPU 才加):`nvidia` 或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
+   - `labels` 的 `gpu`(有 GPU 才加):`nvidia`、`nvidia-unified`(CPU 與 GPU 共用記憶體)或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
    - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`access`、`gpu`、`gpu_port`,`#` 之後當註解略過。沒有 `host` 的那筆會略過並在 log 顯示 `warning`;沒有 `targets` 或 `host` 重複時會停止，不改 Zabbix。
 5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),設定 `setup` 的下列參數，並在 `provision` 填入相同的 `LDAP_HOST`、`LDAP_PORT`。
    - `LDAP_HOST` 填 NAS 憑證 SAN 裡的名稱或 IP,用名稱時要能在 `web` 和 `provision` 容器裡解析到 NAS。
@@ -204,7 +204,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 內建儀表板(`Nodes overview`、`Nodes: <名稱>`)不含 Problems widget,管理員要看問題用「監測 → 問題」。
   - 一般使用者只會看到自己 host group 的機器。
 - **Nodes: <名稱>**(`access` 那行加了 `dashboard` 才有):
-  - 只放該行的 host group `Nodes/<名稱>`:Top hosts 一台一列：主機、CPU %、Memory %、Root FS %、GPU %、GPU temp、GPU power、GPU memory、Load 1m、Uptime。
+  - 只放該行的 host group `Nodes/<名稱>`:Top hosts 一台一列：主機、CPU %、Memory %、Root FS %、GPU %、GPU temp、GPU power、GPU memory、GPU mem type、Load 1m、Uptime。
   - 私人儀表板(擁有者 Admin),只分享唯讀給 user group `LDAP <名稱>`。其他一般使用者看不到;Super admin 看得到全部儀表板。
   - 由 `zabbix-setup` 依名稱維護，網頁上改了下次重跑會蓋回去。
 - **單台**:點主機名稱 → 「儀表板」→「Linux Dashboard」(範本內建:CPU、記憶體、磁碟、網路圖)。
@@ -217,11 +217,12 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ## GPU 範本
 
-官方範本只有 `Nvidia by Zabbix agent 2`(要在節點裝 Zabbix agent 2),不合這裡只用 HTTP agent 的做法,所以 `zabbix-setup` 在 `Templates` 群組建兩個自訂範本,每次執行都依 `zabbix-setup.py` 的內容更新(網頁上改了會被蓋回去):
+官方範本只有 `Nvidia by Zabbix agent 2`(要在節點裝 Zabbix agent 2),不合這裡只用 HTTP agent 的做法,所以 `zabbix-setup` 在 `Templates` 群組建三個自訂範本,每次執行都依 `zabbix-setup.py` 的內容更新(網頁上改了會被蓋回去):
 
 | 範本 | 給 | 抓 |
 |---|---|---|
 | `GPU NVIDIA by Prom` | `gpu: nvidia` | `http://{$NODE_EXPORTER_HOST}:{$GPU_EXPORTER_PORT}/metrics`,預設埠 9835 |
+| `GPU NVIDIA unified memory by Prom` | `gpu: nvidia-unified` | 同 `GPU NVIDIA by Prom`,記憶體改用系統記憶體 |
 | `GPU Jetson by Prom` | `gpu: jetson` | 同上,預設埠 9101 |
 
 - 主 item `GPU exporter: Get metrics`(HTTP agent,每分鐘,不存歷史),其他是 dependent item,用「Prometheus pattern」前處理取值:
@@ -233,10 +234,12 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   | `GPU temperature`(°C) | `nvidia_smi_temperature_gpu` 最大值 | `jetson_temperature_celsius` 的 `gpu`、`tj` 最大值 |
   | `GPU power`(W) | `nvidia_smi_power_draw_watts` 加總 | `jetson_power_total_watts`(整板) |
 
+  `nvidia-unified` 的 exporter 沒有記憶體指標,`GPU memory total` = `vm.memory.total`,`GPU memory used` = `vm.memory.total` − `vm.memory.available`(calculated item,取自 node-exporter)。它和 Jetson 另有 `GPU memory type` = `shared`;獨立顯卡沒有這個 item,欄位是空的。
+
   多張卡的機器:使用率取平均、記憶體與功耗加總、溫度取最高。要看單張卡就直接看 exporter 的 `/metrics`。
 - trigger `GPU exporter: no data for 5m`(Warning):5 分鐘沒有 GPU 使用率(exporter 停了或連不到)。
-- 主機依 `nodes.yml` 的 `gpu` 標籤連結範本;標籤改種類或拿掉時,舊的 GPU 範本會解除連結並清掉它的 item(歷史資料一起刪)。`gpu_port` 不是預設值時會設在主機的 `{$GPU_EXPORTER_PORT}` macro。
-- 兩個範本的 item 名稱相同,總覽的 `GPU %` 一欄用的就是 `GPU utilization`。
+- 主機依 `nodes.yml` 的 `gpu` 標籤連結範本;標籤改種類時,舊範本只解除連結,item 由新範本接手,歷史資料保留;拿掉標籤時才清掉 item 和歷史資料。`gpu_port` 不是預設值時會設在主機的 `{$GPU_EXPORTER_PORT}` macro。
+- 各範本的 item 名稱相同,總覽的 `GPU %` 一欄用的就是 `GPU utilization`。
 
 ## 告警與服務檢查(zabbix-alert)
 
