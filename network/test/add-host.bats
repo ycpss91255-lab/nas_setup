@@ -1498,3 +1498,93 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"反查 192.0.2.45 得到「box-01.lab.example.」"* ]]
 }
+
+nossh() {
+    withlist
+    sed -i '/^SSH_CONF=/d' "$T/add-host.conf"
+}
+
+local_snapshot() { sha256sum "$T/home/.ssh/config.d/02-lab.conf" "$T/hosts.list"; }
+
+@test "add-host:--help 列出 --no-ssh" {
+    run bash /repo/network/add-host.sh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--no-ssh"* ]]
+}
+
+@test "add-host:--no-ssh 不需要 SSH_CONF,ssh 設定和主機清單不變，送出成功紀錄" {
+    nossh
+    python3 - "$T/add-host.conf" "$T/syslog" <<'PY' &
+import pathlib, re, socket, sys
+config = pathlib.Path(sys.argv[1])
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.settimeout(60)
+    settings = re.sub(r"(?m)^SYSLOG_(?:HOST|PORT)=.*\n?", "", config.read_text())
+    config.write_text(settings + f"\nSYSLOG_HOST=127.0.0.1\nSYSLOG_PORT={listener.getsockname()[1]}\n")
+    pathlib.Path(sys.argv[2] + ".ready").touch()
+    conn, _ = listener.accept()
+    with conn:
+        pathlib.Path(sys.argv[2]).write_bytes(conn.makefile("rb").read())
+PY
+    LPID=$!
+    for ((i=0; i<100; i++)); do [ ! -e "$T/syslog.ready" ] || break; sleep .1; done
+    before="$(local_snapshot)"
+    run ah add switch-01 02:00:00:00:00:01 --no-ssh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(local_snapshot)" = "$before" ]
+    grep -q 'switch-01' "$T/nas/lab.hosts"
+    grep -q 'switch-01' "$T/nas/dhcpd_eth0.conf"
+    wait "$LPID"
+    LPID=""
+    grep -q 'add switch-01 .*完成' "$T/syslog"
+    run ah add switch-01 02:00:00:00:00:01 --no-ssh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有變更"* ]]
+    [ "$(local_snapshot)" = "$before" ]
+}
+
+@test "add-host:--no-ssh 一次加多台時每台都不碰 ssh 設定" {
+    nossh
+    before="$(local_snapshot)"
+    run ah add --hosts switch-01=02:00:00:00:00:01,switch-02=02:00:00:00:00:02 --no-ssh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(local_snapshot)" = "$before" ]
+    grep -q 'switch-02' "$T/nas/lab.hosts"
+}
+
+@test "add-host:--no-ssh 時 DNS 驗證沒過仍然失敗" {
+    nossh
+    echo 192.0.2.200 > "$T/dig-other"
+    run ah add switch-01 02:00:00:00:00:01 --no-ssh
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"驗證沒過"* ]]
+}
+
+@test "add-host:--no-ssh 加的設備用 remove 移除不算失敗" {
+    withlist
+    before="$(local_snapshot)"
+    run ah add switch-01 02:00:00:00:00:01 --no-ssh
+    [ "$status" -eq 0 ]
+    run ah remove switch-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(local_snapshot)" = "$before" ]
+    ! grep -q 'switch-01' "$T/nas/lab.hosts" || false
+}
+
+@test "add-host:remove --no-ssh 不需要 SSH_CONF" {
+    run ah add switch-01 02:00:00:00:00:01 --no-ssh
+    [ "$status" -eq 0 ]
+    nossh
+    before="$(local_snapshot)"
+    run ah remove switch-01 --no-ssh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(local_snapshot)" = "$before" ]
+    ! grep -q 'switch-01' "$T/nas/lab.hosts" || false
+}
