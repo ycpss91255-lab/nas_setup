@@ -47,7 +47,8 @@ local function read_meta(dir, id)
     if not name then
         return nil
     end
-    return { name = name, project = project or "" }
+    local service = string.match(body, '"com%.docker%.compose%.service":"([^"]*)"')
+    return { name = name, project = project or "", service = service or "" }
 end
 
 local function meta_for(path)
@@ -66,15 +67,22 @@ local function meta_for(path)
     return m
 end
 
+local datetime = "%d%d%d%d[-/]%d%d[-/]%d%d[ T]%d%d:%d%d:%d%d[%.,]?%d*"
+local timestamp = "^" .. datetime .. "Z?"
+local bracketed_time = "^%[" .. datetime .. "%]"
+local months = " Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec "
+
 local prefixes = {
-    "^%d%d%d%d[-/]%d%d[-/]%d%d[ T]%d%d:%d%d:%d%d[%.,]?%d*Z?",
+    timestamp, bracketed_time,
     "^[+-]%d%d:?%d%d%f[%s]",
-    "^%u%u%u%u?%f[%s]",
+    "^[+-]%d%d%f[%s]",
     "^%[%d+%]",
     "^%[%d%d%-%a%a%a%-%d%d%d%d %d%d:%d%d:%d%d%]",
     "^%d+:%d%d%d%d%d%d%d%d:%d%d%d%d%d%d%.%d+",
-    "^time=%S+",
-    "^ts=%S+",
+    '^time=[^%s"]+',
+    '^time="[^"]*"',
+    '^ts=[^%s"]+',
+    '^ts="[^"]*"',
 }
 
 local markers = {
@@ -82,8 +90,9 @@ local markers = {
     { "^%[ALERT%]", 1 }, { "^%[alert%]", 1 },
     { "^%[CRIT%]", 2 }, { "^%[crit%]", 2 }, { "^%[CRITICAL%]", 2 },
     { "^PANIC:", 2 }, { "^FATAL:", 2 }, { "^%[FATAL%]", 2 }, { "^%[fatal%]", 2 },
+    { "^panic:", 2 }, { "^Fatal error:", 2 }, { "^PHP Fatal error:", 2 },
     { "^%[ERROR%]", 3 }, { "^%[error%]", 3 }, { "^ERROR:", 3 }, { "^error:", 3 },
-    { "^Traceback %(most recent call last%):", 3 }, { "^[%w_-]+ failed:", 3 },
+    { "^Traceback %(most recent call last%):", 3 }, { "^provision failed:", 3 }, { "^ERROR%s", 3 },
     { "^%[WARNING%]", 4 }, { "^%[WARN%]", 4 }, { "^%[warn%]", 4 }, { "^WARNING:", 4 }, { "^warning:", 4 },
     { "^%[NOTICE%]", 5 }, { "^%[notice%]", 5 }, { "^NOTICE:", 5 },
     { "^%[INFO%]", 6 }, { "^%[info%]", 6 }, { "^LOG:", 6 }, { "^INFO:", 6 },
@@ -95,6 +104,8 @@ local keyword_levels = {
     err = 3, error = 3, warn = 4, warning = 4, notice = 5, info = 6, debug = 7, trace = 7,
 }
 
+local klog_levels = { I = 6, W = 4, E = 3, F = 2 }
+
 local downgrades = {
     { "^%[ERROR%] plugin/errors:", 4 },
     { "^%[error%] %d+#%d+: %*%d+ open%(%) \".-\" failed %(2:", 4 },
@@ -103,7 +114,12 @@ local downgrades = {
 }
 
 local function strip_prefix(msg)
-    local rest = msg
+    local rest, timed = msg, false
+    local month, pos = string.match(msg, "^(%a%a%a) +%d%d? %d%d:%d%d:%d%d %S+ ()")
+    if month and string.find(months, " " .. month .. " ", 1, true) then
+        rest = string.match(msg, "^[^%s%[%]:]+%[%d+%]:%s+(.*)", pos)
+            or string.match(msg, "^[^%s%[%]:]+:%s+(.*)", pos) or msg
+    end
     for _ = 1, 8 do
         rest = string.gsub(rest, "^%s+", "")
         local cut = false
@@ -111,6 +127,13 @@ local function strip_prefix(msg)
             local s, e = string.find(rest, p)
             if s then
                 rest = string.sub(rest, e + 1)
+                timed = timed or string.find(p, "=", 1, true) ~= nil
+                if p == timestamp or p == bracketed_time then
+                    local zone = string.match(rest, "^%s+(%u%u%u%u?)%f[%s]")
+                    if zone and zone ~= "LOG" and not keyword_levels[string.lower(zone)] then
+                        rest = string.gsub(rest, "^%s+%u+", "")
+                    end
+                end
                 cut = true
                 break
             end
@@ -119,30 +142,92 @@ local function strip_prefix(msg)
             break
         end
     end
-    return rest
+    return rest, timed
 end
 
-local function structured_level(head)
-    local word
-    if string.find(head, "^{") then
-        word = string.match(head, "\"level\"%s*:%s*\"(%a+)\"")
-    elseif string.find(head, "^[%w_.]+=") then
-        word = string.match(head, "^level=\"?(%a+)") or string.match(head, "%slevel=\"?(%a+)")
+local function quote_end(s, i)
+    i = i + 1
+    while i <= #s do
+        local c = string.sub(s, i, i)
+        if c == '"' then
+            return i
+        end
+        i = i + (c == "\\" and 2 or 1)
     end
-    if word then
-        return keyword_levels[string.lower(word)]
+end
+
+local function logfmt_level(s)
+    local i = 1
+    while i <= #s do
+        local key, start = string.match(s, "^%s*([^%s=\"]+)=()", i)
+        while not key do
+            i = string.match(s, "^%s*[^%s=\"]+%s()", i)
+            if not i then
+                return nil
+            end
+            key, start = string.match(s, "^%s*([^%s=\"]+)=()", i)
+        end
+        local value
+        if string.sub(s, start, start) == '"' then
+            local last = quote_end(s, start)
+            if not last or string.find(s, "^%S", last + 1) then
+                return nil
+            end
+            value, i = string.sub(s, start + 1, last - 1), last + 1
+        else
+            value, i = string.match(s, "^(%S*)()", start)
+        end
+        if key == "level" then
+            return keyword_levels[string.lower(string.match(value, "^%a*"))]
+        end
     end
-    return nil
+end
+
+local function json_level(s)
+    local depth, i = 1, 2
+    while i <= #s do
+        local c = string.sub(s, i, i)
+        if c == '"' then
+            local last = quote_end(s, i)
+            if not last then
+                return nil
+            end
+            if depth == 1 and string.sub(s, i, last) == '"level"' then
+                local word = string.match(s, '^%s*:%s*"(%a+)"', last + 1)
+                if word then
+                    return keyword_levels[string.lower(word)]
+                end
+            end
+            i = last
+        elseif c == "{" or c == "[" then
+            depth = depth + 1
+        elseif c == "}" or c == "]" then
+            depth = depth - 1
+            if depth == 0 then
+                return nil
+            end
+        end
+        i = i + 1
+    end
 end
 
 local function severity_of(msg)
-    if string.find(msg, "^%S+ %- %S+ %[") then
+    if string.find(msg, '^%S+ %- %S+ %[%d%d?/%a%a%a/%d%d%d%d:%d%d:%d%d:%d%d [+-]%d%d%d%d%] "') then
         return 6
     end
-    local head = strip_prefix(msg)
-    local level = structured_level(head)
+    local head, timed = strip_prefix(msg)
+    local level
+    if string.find(head, "^{") then
+        level = json_level(head)
+    elseif string.find(head, "^[%w_.-]+=") then
+        level = logfmt_level(head)
+    end
     if level then
         return level
+    end
+    local klog = string.match(head, "^([IWEF])%d%d%d%d %d%d:%d%d:%d%d%.%d+%s")
+    if klog then
+        return klog_levels[klog]
     end
     for _, m in ipairs(markers) do
         if string.find(head, m[1]) then
@@ -151,7 +236,7 @@ local function severity_of(msg)
         end
     end
     if level == nil then
-        return 6
+        return timed and logfmt_level(head) or 6
     end
     if level == 3 then
         for _, d in ipairs(downgrades) do
@@ -161,6 +246,55 @@ local function severity_of(msg)
         end
     end
     return level
+end
+
+local pg_log = "^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d%.%d+ %u+ %[%d+%] LOG:  checkpoint "
+local pg_done = pg_log .. "complete: wrote %d+ buffers %(%d+%.%d+%%%); %d+ WAL file%(s%) added, %d+ removed, %d+ recycled; "
+    .. "write=%d+%.%d+ s, sync=%d+%.%d+ s, total=%d+%.%d+ s; sync files=%d+, longest=%d+%.%d+ s, average=%d+%.%d+ s"
+local zbx_log = "^ *%d+:%d%d%d%d%d%d%d%d:%d%d%d%d%d%d%.%d+ "
+local access_log = "^%d+%.%d+%.%d+%.%d+ %- %- %[[^%]]+%] "
+
+local polls = {}
+for _, path in ipairs({
+    "zabbix%.php%?action=notifications%.get&output=ajax",
+    "zabbix%.php%?action=dashboard%.config%.hash",
+    "zabbix%.php%?action=widget%.%a+%.view",
+    "jsrpc%.php%?output=json%-rpc",
+}) do
+    local request = access_log .. '"POST /' .. path .. ' HTTP/1%.1" 200 %d+ "[^"]*" "Mozilla/[^"]*"'
+    table.insert(polls, request .. "$")
+    table.insert(polls, request .. ' "[^"]*"$')
+end
+
+local routine = {
+    db = {
+        pg_log .. "starting: time$",
+        pg_done .. "$",
+        pg_done .. "; distance=%d+ kB, estimate=%d+ kB; lsn=%x+/%x+, redo lsn=%x+/%x+$",
+    },
+    server = {
+        zbx_log .. "executing housekeeper$",
+        zbx_log .. "housekeeper %[deleted %d+ hist/trends, %d+ events, %d+ problems, %d+ sessions, %d+ alarms, "
+            .. "%d+ audit, %d+ autoreg_host, %d+ records, %d+ sets, %d+ expired device authentication records "
+            .. "in %d+%.%d+ sec, idle for %d+ hour%(s%)%]$",
+    },
+    web = polls,
+    frontend = {
+        '^127%.0%.0%.1 %- %- %[[^%]]+%] "GET / HTTP/1%.1" 200 %d+ "%-" "curl/[%d%.]+" "127%.0%.0%.1"$',
+        unpack(polls),
+    },
+}
+
+local function is_routine(m, msg)
+    if not (string.find(m.project, "zabbix$") or string.find(m.project, "zabbix%-https$")) then
+        return false
+    end
+    for _, p in ipairs(routine[m.service] or {}) do
+        if string.find(msg, p) then
+            return true
+        end
+    end
+    return false
 end
 
 local function local_offset(ts)
@@ -177,15 +311,17 @@ function enrich(tag, ts, record)
     end
     local msg = record["log"] or ""
     msg = string.gsub(msg, "[\r\n]+$", "")
+    local head = string.gsub(msg, "\027%[[%d;:]*m", "")
+    head = string.gsub(head, "%c", " ")
     msg = string.gsub(msg, "%c", " ")
-    if string.find(msg, "^%s*$") then
+    if string.find(msg, "^%s*$") or is_routine(m, msg) then
         return -1, ts, record
     end
     return 1, ts + local_offset(ts), {
         log = msg,
         container = m.name,
         program = m.name,
-        severity = math.max(severity_of(msg), 4),
+        severity = math.max(severity_of(head), 4),
     }
 end
 

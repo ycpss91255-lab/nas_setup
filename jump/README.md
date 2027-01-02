@@ -98,7 +98,7 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
    - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
    - 預設所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司端例外見[公司端 SSH 切換](#公司端-ssh-切換)。
-   - 預設所有帳號(含管理帳號)都不能用 sshd 內建的轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`AllowAgentForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以經跳板機的 `ssh -J`、`-W`、`-L`、`-D`、`-R`、`-A`、`-X` 都不能用。實驗室主機在實驗室網路裡直接連。這只關掉 SSH 協定層的轉送；能登入跳板機 shell 的帳號，仍可以在 shell 裡自己再連線。
+   - 預設所有帳號(含管理帳號)都不能用 sshd 內建的轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`AllowAgentForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以經跳板機的 `ssh -J`、`-W`、`-L`、`-D`、`-R`、`-A`、`-X` 都不能用。實驗室主機在實驗室網路裡直接連。
    - 這些設定寫在檔案最後的 `Match all`。sshd 對每個設定採用第一個符合的值，所以檔名排在前面的其他 drop-in 如果在 `Match` 區塊裡設了同一項，會蓋過這裡;用 `sudo sshd -T -C user=<帳號>,addr=<來源>,host=x,laddr=<跳板機位址>,lport=22` 確認實際結果(不加 `-C` 不會套用 `Match`)。
    - 真的要暫時開轉送時，有 sudo 的管理員在 `/etc/ssh/sshd_config.d/50-<帳號>.conf` 的 `Match all` 區塊把需要的那一項改成 `yes`,`sudo sshd -t` 通過後 `sudo systemctl reload ssh`。用完改回 `no` 再 reload;reload 不會切斷已經建立的連線(含 ControlMaster),要馬上收回就把那些連線也關掉。再跑一次 `here` 也會改回來。
 
@@ -274,7 +274,7 @@ sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
 ## 已知限制
 
 - 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`。之後重構跳板機一鍵安裝時一併處理。
-- 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 只跑 24.04。
+- 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 在 PR 跑 26.04,合併前再加跑 24.04。
 - 全實驗室的一般上網都經過跳板機與上行,任一個壞掉一般上網就斷;公司網段與實驗室內部不受影響。
 - `corp_dyn` 沒有逾時,跳板機重開機或重載 `lab_egress` 時清空;在 DNS 快取到期前,不在 `CORP_NETS` 內的公司位址會暫時連不到。
 - 跳板機自己經 resolved 查到的公司位址不會寫入 `corp_dyn`,所以跳板機自己只連得到 `CORP_NETS` 與實驗室查過的位址。
@@ -288,7 +288,7 @@ sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
 ```bash
 jump/test/run.sh                               # 全部
 jump/test/run.sh jump/test/forward.bats        # 單一檔案
-UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
+UBUNTU=24.04 jump/test/run.sh                  # 換 Ubuntu 版本
 ```
 
 - 每次用唯一名稱的映像檔、`--internal` 自建網路與容器,結束時刪除,可以平行執行。

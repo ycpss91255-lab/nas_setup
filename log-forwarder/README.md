@@ -9,6 +9,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - [為什麼用轉送容器](#為什麼用轉送容器)
 - [怎麼運作](#怎麼運作)
 - [等級怎麼決定](#等級怎麼決定)
+- [不轉送的例行訊息](#不轉送的例行訊息)
 - [部署](#部署)
   - [送到 NAS 的區網 IP](#送到-nas-的區網-ip)
 - [路由器的紀錄](#路由器的紀錄)
@@ -40,7 +41,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 | 項目 | 做法 |
 |---|---|
 | 讀哪裡 | `/var/lib/docker/containers/*/*-json.log`(唯讀)。Container Station 的 docker 資料目錄就是 `/var/lib/docker`(實際放在系統磁碟區的 `.qpkg/container-station/docker`) |
-| 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
+| 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix zabbix-https`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
 | 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
 | 資源限制 | 記憶體 128 MB、程序數 64、不保留任何 capability、禁止提權、根目錄唯讀;最多 16 個暫存區塊同時放在記憶體 |
 | 送到哪 | `SYSLOG_HOST`(NAS 自己的區網 IP,部署時用 `--syslog-host` 給)的 514 埠,TCP,RFC 3164 格式，facility 是 daemon。格式選擇見[時間與格式](#時間與格式)。不能用 `127.0.0.1`,原因見[送到 NAS 的區網 IP](#送到-nas-的區網-ip) |
@@ -52,28 +53,47 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 等級怎麼決定
 
-不看 stdout / stderr,只看訊息**開頭**的等級標記。都沒有就是 Info。
+不看 stdout / stderr,只看訊息**開頭**的等級標記。都沒有就是 Info。判斷前先去掉 ANSI 顏色碼，送出時仍只把控制字元換成空白。
 
-1. 網頁存取紀錄(`IP - 使用者 [時間] "GET ..."` 這種格式)一律 Info。網址、User-Agent 由外部決定，裡面的字不算標記。
-2. 去掉開頭的時間、時區、PID(例如 `2026-12-23 08:44:44.000 UTC [27] `、`[23-Dec-2026 08:44:44] `、Zabbix 的 `123:20261223:084444.000 `、`time=...`),接下來的第一個字才看。
-3. 依下表決定。訊息中間出現的 `[ERROR]`、`error`、`NO_ERROR:` 都不算。
+1. nginx、Apache 的網頁存取紀錄(例如 `192.0.2.9 - user [23/Dec/2026:08:44:44 +0000] "GET ..."`)一律 Info。時間跟時區要符合這個格式，右方括號後面要有空白跟雙引號。網址、User-Agent 裡面的字不算標記。
+2. 訊息最開頭是 syslog 格式(例如 `Dec  3 08:44:44 host app[42]: `)就去掉這段。月份用英文三字縮寫，PID 可省略。
+3. 去掉開頭的時間、時區、PID(例如 `2026-12-23 08:44:44.000 UTC [27] `、`[2026-12-23 08:44:44]`、`[2026/12/23T08:44:44.123]`、`[23-Dec-2026 08:44:44]`、Zabbix 的 `123:20261223:084444.000 `、`time=...`、`ts=...`)。時區可寫成 `+08:00`、`+0800`、`+08`、`-05`。三、四個大寫字母的時區縮寫只在緊接時間時才去掉，`CRIT`、`WARN`、`INFO`、`ERR`、`LOG` 等等級字保留。
+4. 依下表決定。訊息中間出現的 `[ERROR]`、`error`、`NO_ERROR:` 都不算。
 
 | 等級 | 開頭的標記(大小寫要相符) | 例子 |
 |---|---|---|
 | Emerg、Alert | `[EMERG]`、`[emerg]`、`[ALERT]`、`[alert]` | nginx 設定錯誤的 `[emerg]` |
-| Crit | `PANIC:`、`FATAL:`、`[FATAL]`、`[fatal]`、`[crit]`、`[CRIT]`、`[CRITICAL]` | postgres 的 `FATAL:` |
-| Err | `[ERROR]`、`[error]`、`ERROR:`、`error:`、`Traceback (most recent call last):`、`<一個字> failed:` | CoreDNS 的 `[ERROR]`、nginx 的 `[error]`、postgres 的 `ERROR:`、Zabbix 設定腳本的 `error:`、`provision failed:`、Python 的錯誤堆疊 |
+| Crit | `PANIC:`、`panic:`、`FATAL:`、`Fatal error:`、`PHP Fatal error:`、`[FATAL]`、`[fatal]`、`[crit]`、`[CRIT]`、`[CRITICAL]` | postgres 的 `FATAL:` |
+| Err | `[ERROR]`、`[error]`、`ERROR:`、`ERROR` 後接空白、`error:`、`Traceback (most recent call last):`、`provision failed:` | CoreDNS 的 `[ERROR]`、nginx 的 `[error]`、postgres 的 `ERROR:`、Zabbix 設定腳本的 `error:`、`provision failed:`、Python 的錯誤堆疊 |
 | Warning | `[WARNING]`、`[WARN]`、`[warn]`、`WARNING:`、`warning:` | |
 | Notice | `[NOTICE]`、`[notice]`、`NOTICE:` | php-fpm 的 `NOTICE:` |
 | Info | `[INFO]`、`[info]`、`LOG:`、`INFO:`,以及沒有標記的訊息 | postgres 的 `LOG:  checkpoint starting`(寫在 stderr,仍是 Info) |
 | Debug | `[DEBUG]`、`[debug]`、`DEBUG:` | |
 
-- 結構化的紀錄:開頭是 `{` 的 JSON 看 `"level":"..."`;開頭是 `key=value` 的看 `level=...`(大小寫不拘,`warn`、`fatal` 等同上表)。
+- klog 開頭是字母、月日、時間(含小數秒)跟空白，例如 `W1223 08:44:44.123456 `。`I`、`W`、`E`、`F` 分別是 Info、Warning、Err、Crit。
+- 結構化的紀錄只看最外層的 `level` 欄位，值的大小寫不拘(例如 `warn`、`fatal`)。字串裡提到的等級不算，欄位沒讀完整也不算。
+  - JSON 開頭是 `{`，只看字串值(例如 `"level" : "error"`)，巢狀物件跟陣列裡的 `level` 不算。
+  - logfmt 從開頭依序看 `key=value`，值可以用雙引號包起來。例如 `msg="a level=error b" level=info` 是 Info。中間夾沒有 `=` 的字會略過，字裡夾著引號時不再往下看。
 - **降為 Warning、不寄信的 Err**:
   - CoreDNS 的 `[ERROR] plugin/errors:`:每一筆轉送失敗的查詢都記一筆(例如上游 `i/o timeout`),上游斷一下就是幾百封信。DNS 能不能查由 Zabbix 監控並通知。CoreDNS 的其他 `[ERROR]`(例如設定載入失敗)仍是 Err。
   - nginx 的「檔案不存在」(`open() "..." failed (2: ...)`,即 404)、`access forbidden by rule`、`directory index of "..." is forbidden`:由外部的請求造成，任何人掃描網頁就會產生。
 - Python 錯誤堆疊只有第一行(`Traceback ...`)是 Err,後面幾行(含最後的例外訊息)是 Info。
 - 上面判斷出 Emerg、Alert、Crit、Err 的紀錄，送出時一律改成 Warning,不寄信。
+
+## 不轉送的例行訊息
+
+下面這些 Zabbix 的紀錄不送到 NAS(#762),容器本身的紀錄照樣保留。只認 compose 專案名稱以 `zabbix` 或 `zabbix-https` 結尾的容器，依 compose 服務名稱比對整行，多一個字或格式不同就照送。
+
+| 服務 | 不送的紀錄 |
+|---|---|
+| `db` | `LOG:  checkpoint starting: time`(定時存檔)、`LOG:  checkpoint complete: ...` |
+| `server` | `executing housekeeper`、`housekeeper [deleted ... idle for N hour(s)]` |
+| `web`、`frontend` | 瀏覽器(User-Agent 是 `Mozilla/`)開著監控網頁時的輪詢，回應 200 的 `POST`:`notifications.get`、`dashboard.config.hash`、`widget.*.view`、`jsrpc.php?output=json-rpc` |
+| `frontend` | `zabbix-https` 代理健康檢查轉來的 `GET /`(來源是容器本機、curl,回應 200) |
+
+照送的包括：抓取失敗(`Cannot perform request`)、監控項目變成支援或不支援、資料庫的 `ERROR`／`FATAL`／`STATEMENT`、非 200 的回應、`/index.php` 和 `/api_jsonrpc.php`(登入失敗也回 200,從存取紀錄分不出來)。
+
+限制：`checkpoint complete` 看不出觸發原因，所以停機等非定期存檔的完成行也不送(開始行照送)。登入階段過期後，瀏覽器的輪詢若仍回 200,也會一起濾掉。
 
 ## 部署
 
@@ -103,12 +123,11 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - 暫存目錄 `state/` 由 docker 以 root 建立(容器不保留 capability,SSH 帳號建立的目錄它寫不進去)。
 - 啟動後等 15 秒，再確認容器仍在執行、沒有重啟過;設定有錯會印出最後的紀錄並失敗。
 - 重跑是安全的：檔案都一樣、權限正確、容器在執行就不做任何事;設定檔、`--syslog-host` 或 `--router-ip` 有改、權限或 ACL 和預期不同、檔案擁有者不對或是符號連結，或上次部署沒做完，才重建容器。
-- 權限：每次部署都把 NAS 上的目錄設成 `755`(拿掉 setgid、sticky)、`compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 設成 `644`、`.env` 設成 `600`,並拿掉額外的 ACL(含目錄的預設 ACL)。QNAP 共用資料夾的預設 ACL 會讓新上傳的檔案變成所有人可寫;能改這些檔的人，下次重建時就能以 root 執行容器。
-  - 上傳前先拿掉目錄的預設 ACL,暫存檔先刪掉再以 `600` 新建(不跟隨事先放好的符號連結),所以上傳的檔案不會有所有人可寫的時間。改好權限後重新檢查權限、`state`,並比對每個檔的 sha256 和要部署的相同，才啟動容器;任何一項不對就失敗，不動容器。
-  - 第一次部署時，`mkdir` 和拿掉預設 ACL 在同一條指令裡，中間有極短的時間目錄可被其他帳號寫入;上面的重新檢查會抓到這段時間被改的設定檔與 `state`。
-  - 上層的 `Container` 共用資料夾本身要只有管理員可寫，否則別人可以把整個資料夾改名換掉。這支腳本不檢查上層。
-  - 權限或 ACL 和預期不同時(放寬、收緊或少了檔案都算，內容沒變也一樣)，別人可能還開著舊檔、改權限擋不住，所以全部重新上傳成新檔並重建容器;`--dry-run` 會列出全部檔案、「容器：重新建立」和「權限：要修正」，不改 NAS。
-  - NAS 上沒有 `getfacl` 或 `setfacl` 時直接失敗，不上傳、不動容器(沒辦法拿掉預設 ACL,上傳的暫存檔可能被其他帳號寫入)。
+- 權限：每次部署都把 NAS 上的目錄設成 `755`(拿掉 setgid、sticky)、`compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 設成 `644`、`.env` 設成 `600`,並拿掉額外的 ACL(含目錄的預設 ACL)。
+  - 上傳前先拿掉目錄的預設 ACL,暫存檔先刪掉再以 `600` 新建(不跟隨事先放好的符號連結),所以上傳的檔案從一開始就只有自己能寫。改好權限後重新檢查權限、`state`,並比對每個檔的 sha256 和要部署的相同，才啟動容器;任何一項不對就失敗，不動容器。
+  - 部署前先確認上層的 `Container` 共用資料夾只有管理員可寫。
+  - 權限或 ACL 和預期不同時(放寬、收緊或少了檔案都算，內容沒變也一樣)，全部重新上傳成新檔並重建容器;`--dry-run` 會列出全部檔案、「容器：重新建立」和「權限：要修正」，不改 NAS。
+  - NAS 上沒有 `getfacl` 或 `setfacl` 時直接失敗，不上傳、不動容器。
   - 設定檔或 `.env` 的擁有者不是 SSH 帳號(例如曾被其他帳號換掉)或是符號連結時，內容相同也重新上傳並重建容器，換成 SSH 帳號擁有的一般檔案，不會去改連結指向的檔或資料夾。不是一般檔案時不讀它的內容(例如 FIFO 不會卡住)。正式檔的位置是資料夾時失敗。
   - 要上傳時先在目錄建 `.redeploy-pending`,容器重建並確認穩定後才刪掉。中途失敗時標記留著，下次重跑即使檔案都一樣也會重建容器。
   - 第一次部署(目錄還不存在)不會印「權限：要修正」。
@@ -185,14 +204,18 @@ cd /share/Container/log-forwarder
 
 ## 測試
 
+`run.sh` 可以同時跑多份，每次用不同的專案名稱、容器名稱和網段。
+
 在 docker 裡跑，不動 NAS:
 
 ```sh
 bash log-forwarder/test/run.sh
+bash log-forwarder/test/parallel-test.sh
 bash log-forwarder/test/deploy-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、時間是本機時間、沒有 BOM、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
+- `parallel-test.sh`:在同一台 docker 同時跑兩份 `run.sh`,兩份從同一個網段開始試，確認兩份都通過，跑完沒留下容器、網路或 volume。
 - `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;部署後的權限、dry-run 不改權限、容器沒在跑或檔案也有變時的組合、額外 ACL 與上層預設 ACL(有 setfacl 時)、`state` 是符號連結時失敗、不認得的檔案只警告、`REMOTE_DIR` 字元限制、暫存檔名事先被放符號連結、收緊後內容被改時失敗、修完權限仍不對時失敗、沒有 ACL 工具時不部署、擁有者不對或正式檔是符號連結時重傳、上傳時目錄已沒有預設 ACL、權限放寬時換新檔重建、失敗後重跑補重建、正式檔或標記檔是符號連結(含指向資料夾)、擁有者與標記檔查詢失敗時停止、部署目錄是符號連結或擁有者不對、`state` 擁有者不是 root、自己不能寫或群組/其他帳號可寫時失敗、目錄有 setgid 時修掉、正式檔是 FIFO 或資料夾、換新檔時 inode 改變、暫存檔建立時就是 600、`state` 擁有者沒有進入權限、`REMOTE_DIR` 結尾斜線;`--syslog-host` 沒給、是本機位址或有不允許的字元時不連 NAS 就失敗，給了就寫進 `.env`,只換位址時也重建;`compose.yaml` 沒有寫死位址;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
 
 ## 限制
@@ -200,7 +223,7 @@ bash log-forwarder/test/deploy-test.sh
 - Zabbix server 自己的紀錄沒有等級標記(格式是 `PID:日期:時間 訊息`),一律是 Info,**不會寄信**,例如連不上資料庫。Zabbix 掛掉要靠別的方式發現，這裡只負責集中紀錄;postgres 的 `ERROR:`、`FATAL:`、網頁的 `[error]` 也只保存不寄信。
 - 送出的格式是 RFC 3164,時間只到秒、沒有年份(見[時間與格式](#時間與格式))。
 - 尚未在 NAS 上確認：紀錄檔是 `<容器 ID>/<容器 ID>-json.log`(docker 的標準位置，管理員帳號沒有權限列出該目錄);部署後檢視器看得到容器紀錄即確認。
-- 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
+- 一則紀錄連同標頭和換行最多 2048 bytes，超過的部分會被截掉，要看全文就到容器本身的紀錄。NAS 的 Syslog 伺服器一則只收 2048 bytes：送更長的會被切成沒有主機名稱的碎片，剩下只有換行時還會寄出內容空白的告警信。docker 把超過 16 KB 的一行拆開時會先合回來。
 - 暫存滿 500 MB 後，最舊的暫存會被丟掉，**不會另外通知**。轉送容器本身是否在執行，應由 Zabbix 監控(容器停止的觸發條件)。
 - 容器改名後，要等轉送容器重啟才會用新名稱(容器 ID 不變時名稱有快取)。
 - 映像檔檢查假設 NAS 的 docker 不是用 containerd 映像檔儲存(那種模式下 Image ID 是 manifest 的 digest,和 `images.lock` 不同，檢查會失敗)。現在的 Container Station 已確認不是;詳見 [tools/README.md](../tools/README.md)。
