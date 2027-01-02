@@ -28,6 +28,7 @@
   - [升級 Ubuntu 版本](#升級-ubuntu-版本)
   - [管理帳號的維護](#管理帳號的維護)
   - [舊的本機帳號與孤兒設定](#舊的本機帳號與孤兒設定)
+  - [NAS 改名後更新主機設定](#nas-改名後更新主機設定)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [依 CSV 對齊登入與 sudo 權限](#依-csv-對齊登入與-sudo-權限)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
@@ -901,6 +902,20 @@ sudo bash onboard/cleanup-orphans.sh here [--dry-run]
 - 原檔備份在 `/root/backup-<日期>/`(同一天已經有的話加上時間)。這兩支腳本的備份都不是 `*.bak-<日期>`:sudoers.d 裡的備份檔會被當成「不會載入的檔案」。
 - 這台用 sss 查帳號時,要 sssd 在跑而且 `sssctl domain-status -o` 每個網域都是 Online 才刪;不能確認(sssd 沒在跑、網域離線、沒有 `sssctl`)就只列出、不刪,結束碼非零。LDAP 離線時帳號、群組查不到,會被誤判成孤兒。
 - `check` 有發現時結束碼非零。
+
+### NAS 改名後更新主機設定
+
+NAS 多了新名稱、位址不變時，用 [nas-name.sh](nas-name.sh) 把主機設定裡的舊名稱換成新名稱。DNS 和 NAS 的憑證要先有新名稱，新舊名稱要指向同一個位址。
+
+```bash
+sudo bash onboard/nas-name.sh check --from <舊完整名稱> --to <新完整名稱>
+sudo bash onboard/nas-name.sh here --from <舊完整名稱> --to <新完整名稱>
+```
+
+- 會改 fstab、NAS 資料夾、sssd、rsyslog 和校時設定，並重新啟動有改到的服務。LDAP base 不動。
+- 任何一步失敗就還原設定。要換回來，把 `--from` 和 `--to` 對調再跑一次。
+- 有其他人登入、有使用者的服務或容器在跑(含登出後的 rootless docker)或掛載使用中時，不卸載，結束碼是 `3`。下次重新開機後就會用新名稱。只想改設定檔就加 `--no-remount`。
+- NAS 上的資料夾要在各自獨立的檔案系統(QNAP 的共用資料夾就是)。放在同一個檔案系統時，逐一重新掛載仍會顯示舊名稱，`here` 會停下並還原；先加 `--no-remount` 改設定，再重新開機。
 
 ### 多台主機一致性稽核
 
