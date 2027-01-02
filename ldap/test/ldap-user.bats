@@ -1006,3 +1006,20 @@ PY
     [[ "$output" == *extra* ]]
     not has_dn "uid=alice,ou=people,$B"
 }
+
+@test "ldap-user:restore 確認期間群組換成同名新群組且列有此帳號時不建立帳號" {
+    restore_backup
+    cp "$T/bin/ldapsearch" "$T/search"
+    cat > "$T/swap.py" <<PY
+import json
+d = json.load(open("$FAKE_LDAP"))
+g = d["cn=lab-gpu,ou=group,$B"]
+g["gidNumber"] = ["123"]
+g["memberUid"] = ["alice"]
+json.dump(d, open("$FAKE_LDAP", "w"))
+PY
+    stub ldapsearch "\"$T/search\" \"\$@\"; rc=\$?; case \"\$*\" in *\"(memberUid=alice)\"*) [ -e \"$T/seen\" ] || { touch \"$T/seen\"; python3 \"$T/swap.py\"; } ;; esac; exit \$rc"
+    restore_rejected
+    [[ "$output" == *lab-gpu* ]]
+    not has_dn "uid=alice,ou=people,$B"
+}
