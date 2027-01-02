@@ -512,7 +512,6 @@ restore_rejected() {
     restore_backup
     cp "$F" "$T/original"
     chmod 400 "$F"
-    mkdir "$T/repo"; cp -r /repo/ldap "$T/repo/"
     printf 'touch "$T/home"\n' > "$T/repo/ldap/init-nas-home.sh"
     run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" restore --backup "$F" --yes
     [ "$status" -eq 0 ]
