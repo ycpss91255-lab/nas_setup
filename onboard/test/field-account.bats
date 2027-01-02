@@ -131,6 +131,25 @@ snapshot() {
     [ "$status" -ne 0 ]
 }
 
+@test "field-account admin:建立後才裝 docker,check 仍和管理帳號的 check 一致,不算失敗" {
+    printf 'Test-pw-1234\n' > "$T/pw"; chmod 600 "$T/pw"
+    new --password-file "$T/pw"
+    groupadd docker
+    run s check --user fieldop
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "field-account admin:沒有帳號但家目錄已存在時拒絕,不沿用裡面的檔案" {
+    mkdir -p /home/fieldop
+    echo 'echo planted' > /home/fieldop/.profile
+    run new
+    rm -rf /home/fieldop
+    [ "$status" -ne 0 ]
+    ! id fieldop 2>/dev/null || false
+    [ ! -e "$DROP" ]
+}
+
 @test "field-account admin:check 在還沒有密碼時不通過" {
     new </dev/null
     run s check --user fieldop
