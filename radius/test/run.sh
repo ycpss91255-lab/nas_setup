@@ -6,7 +6,7 @@ READER_PW='reader "pw" \ $HOME %{User-Name} # '"'"'test'
 RADIUS_SECRET='radius "secret" \ $HOME %{User-Name} # '"'"'test'
 QUOTED_PW='p"w \ $HOME %{User-Name} # '"'"'q'
 SPACED_PW='  sp pw  '
-COMPOSE_PROJECT_NAME="nas-setup-radius-test-$$"
+COMPOSE_PROJECT_NAME="nas-setup-radius-test-$$-$RANDOM"
 RADIUS_TOOLS_IMAGE="$COMPOSE_PROJECT_NAME-login"
 export WORK READER_PW RADIUS_SECRET QUOTED_PW SPACED_PW COMPOSE_PROJECT_NAME RADIUS_TOOLS_IMAGE
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }

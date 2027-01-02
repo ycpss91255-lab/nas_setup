@@ -98,6 +98,16 @@ run_diff() {
     grep -Fx dns=true results
 }
 
+@test "修改 in-docker 時啟用所有用它執行的測試" {
+    for path in test/in-docker.sh test/in-docker/Dockerfile; do
+        rm -f results
+        run_diff "$path"
+        [ "$status" -eq 0 ]
+        for name in dns radius radius-windows log-forwarder monitor; do grep -Fx "$name=true" results; done
+        grep -Fx jump=false results
+    done
+}
+
 @test "修改映像檔共用函式時啟用 welcome-mail" {
     run_diff tools/images-common.sh
     [ "$status" -eq 0 ]
@@ -130,7 +140,7 @@ job() {
         job "$name" | awk -v job="$name" '
             /^      - / { cond = "-" }
             /^      - if: / { cond = $0; sub(/^      - if: /, "", cond) }
-            /^        run: bash / || /^      - run: bash / { sub(/.*run: bash /, ""); print job "|" $1 "|" cond }
+            /^        run: bash / || /^      - run: bash / { sub(/.*run: bash (test\/in-docker\.sh )?/, ""); print job "|" $1 "|" cond }
         '
     done | grep -v '|test/ci-changed.sh|-$' > actual
     cat > expected <<'EOF'
@@ -237,4 +247,59 @@ rollup() {
     grep -Fx 'UBUNTU="${UBUNTU:-26.04}"' /repo/onboard/test/fleet-run.sh
     grep -Fx 'IMAGE="${TEST_IMAGE:-ubuntu:26.04}"' /repo/tools/test/run.sh
     grep -Fx 'IMAGE="nas-setup-test:26.04"' /repo/radius/client/test/run-windows.sh
+}
+
+@test "Linux 的測試腳本都在容器裡執行，不直接在 runner 上跑" {
+    local direct
+    direct="$(grep -vE '^ *flag ' "$workflow" | grep -oE '(test/in-docker\.sh +)?[A-Za-z0-9_./-]+\.sh\b' | grep -vE '^test/in-docker\.sh ' | sort -u)"
+    echo "$direct"
+    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh login-watch/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh port-policy/test/run.sh syslog-watch/test/run.sh test/ci-changed.sh test/pick-runner.sh test/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
+}
+
+@test "in-docker.sh:沒給腳本或腳本不存在時失敗" {
+    run bash /repo/test/in-docker.sh
+    [ "$status" -eq 1 ]
+    [[ "$output" == *用法* ]]
+    run bash /repo/test/in-docker.sh no/such.sh
+    [ "$status" -eq 1 ]
+}
+
+@test "in-docker.sh:rootless 用 0:0 不加群組，一般 docker 用執行者和 socket 的群組，傳回測試的結束碼" {
+    mkdir bin
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("docker.sock")'
+    cat > bin/docker <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    context) echo "unix://$SOCKET" ;;
+    info) echo "$SECURITY" ;;
+    run) printf '%s\n' "$*" > "$RUN_ARGS"; exit "${RUN_RC:-0}" ;;
+esac
+STUB
+    printf '#!/bin/sh\necho 1001\n' > bin/id
+    chmod +x bin/docker bin/id
+    export SOCKET="$PWD/docker.sock" RUN_ARGS="$PWD/run-args"
+    SECURITY='[name=seccomp name=rootless]' PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
+    [ "$(grep -c -- '--group-add' run-args)" -eq 0 ]
+    grep -F -- '--user 0:0 ' run-args
+    SECURITY='[name=seccomp]' PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
+    grep -F -- "--group-add $(stat -c %g docker.sock) " run-args
+    grep -F -- '--user 1001:1001 ' run-args
+    SECURITY='[name=seccomp]' RUN_RC=7 PATH="$PWD/bin:$PATH" run bash /repo/test/in-docker.sh test/run.sh
+    [ "$status" -eq 7 ]
+}
+
+@test "in-docker.sh:容器用主機網路，測試連得到發布在 127.0.0.1 的埠" {
+    mkdir bin
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("docker.sock")'
+    cat > bin/docker <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    context) echo "unix://$SOCKET" ;;
+    info) echo '[name=seccomp]' ;;
+    run) printf '%s\n' "$*" > "$RUN_ARGS" ;;
+esac
+STUB
+    chmod +x bin/docker
+    SOCKET="$PWD/docker.sock" RUN_ARGS="$PWD/run-args" PATH="$PWD/bin:$PATH" bash /repo/test/in-docker.sh test/run.sh
+    grep -F -- '--network host ' run-args
 }

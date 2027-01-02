@@ -878,5 +878,5 @@ docker buildx imagetools inspect freeradius/freeradius-server:<版本>
 改完後執行測試。
 
 ```sh
-bash radius/test/run.sh
+bash test/in-docker.sh radius/test/run.sh
 ```

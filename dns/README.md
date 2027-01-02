@@ -171,7 +171,7 @@ bash dns/deploy.sh remove --nas nas@192.0.2.2 --instance test-1 --port 1053
 
 格式錯誤的那一行會被忽略，不影響其他行，紀錄裡也不會有警告，所以改完要用 `dig` 查一次。
 
-**升級**:照 [tools/ 的升級映像檔](../tools/README.md#升級映像檔)產生新的 `images.lock`，`compose.yaml` 改成同一個版本，`test/compose.test.yaml` 的 `gateway`、`gateway2` 也要一起改。先跑 `dns/test/run.sh`，通過後照部署第 3 步用 `tools/stage-image.sh` 搬映像檔、用 `tools/check-images.sh` 確認，再用新版 `compose.yaml` 在 Container Station 重建應用程式。
+**升級**:照 [tools/ 的升級映像檔](../tools/README.md#升級映像檔)產生新的 `images.lock`，`compose.yaml` 改成同一個版本，`test/compose.test.yaml` 的 `gateway`、`gateway2` 也要一起改。先跑 `bash test/in-docker.sh dns/test/run.sh`，通過後照部署第 3 步用 `tools/stage-image.sh` 搬映像檔、用 `tools/check-images.sh` 確認，再用新版 `compose.yaml` 在 Container Station 重建應用程式。
 
 ## 換上游 DNS
 
@@ -240,7 +240,7 @@ sh set-upstream.sh restore
 | `max_concurrent 1000`(採用) | 立刻回 `REFUSED`,閘道收到 3000 個查詢，實驗室名稱正常 |
 | `loop` 外掛 | 容器自己結束、一直重新啟動，實驗室名稱也查不到，所以不用 |
 
-這些檢查可以重跑:`dns/test/run.sh`(需要 docker,會建立 `192.0.2.0/24` 的測試網路，結束後自動刪除)。
+這些檢查可以重跑:`bash test/in-docker.sh dns/test/run.sh`(需要 docker,會建立 `192.0.2.0/24` 的測試網路，結束後自動刪除)。
 
 還沒驗證:
 

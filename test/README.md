@@ -17,6 +17,27 @@ UBUNTU=22.04 test/run.sh            # 換 Ubuntu 版本
 - 容器沒有網路，repo 以唯讀掛載；`ssh`、`systemctl`、`ldapsearch` 這類指令在測試裡用假指令代替。
 - 修 bug 時先寫會失敗的測試，再改腳本。
 
+## 要起服務容器的測試
+
+`radius`、`dns`、`log-forwarder`、`monitor` 的整合測試會起真的服務容器。測試腳本本身用 `test/in-docker.sh` 放進乾淨的 Ubuntu 26.04 容器執行，不用電腦上裝的工具：
+
+```bash
+bash test/in-docker.sh radius/test/run.sh
+bash test/in-docker.sh dns/test/run.sh
+bash test/in-docker.sh log-forwarder/test/run.sh
+bash test/in-docker.sh log-forwarder/test/parallel-test.sh
+bash test/in-docker.sh log-forwarder/test/deploy-test.sh
+bash test/in-docker.sh monitor/test/zabbix-alert.sh
+```
+
+這個容器連得到電腦的 docker(才能起服務容器),repo 以相同路徑可寫掛載，時區沿用電腦的設定。要把產物寫到 repo 外時，用 `IN_DOCKER_MOUNT=<資料夾>` 多掛一個資料夾。
+
+## 不在 docker 裡跑的部分
+
+- macOS、Windows 的 Wi-Fi 工具測試：要真的 macOS、Windows，直接在 GitHub 的 macOS、Windows runner 上跑。
+- CI 的 `classic-store`:設定 runner 的 docker 本身。
+- CI 的 `changes`、`ci-rollup`:只決定要跑哪些測試、彙整結果。
+
 ## CI 怎麼決定跑哪些測試
 
 - `test/ci-changed.sh` 依改到的檔案決定要跑哪些測試。改到 `.github/` 或這支腳本時全部都跑。新增測試時在這裡加一行 `flag`，再到 `.github/workflows/ci.yml` 使用。
