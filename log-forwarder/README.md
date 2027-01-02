@@ -194,6 +194,7 @@ cd /share/Container/log-forwarder
 - 只想暫停：用 `stop` 代替 `down`,之後 `start` 會從 `state/tail.db` 記住的位置接著送。
 - 完全移除：`down` 之後刪除 `/share/Container/log-forwarder`(`state/` 是 docker 以 root 建立的，要用管理員權限刪)。之後重新部署會當成第一次部署，只送部署之後的新紀錄。
 - 換回舊版：用舊版的 repo 重跑 `deploy.sh`,檔案不同就會重建容器。
+  - 舊版不接受多台或帶名稱的路由器清單，也不收 SIM 格式。換回前先把 SIM 路由器的遠端紀錄改回直接送 NAS 的 514 埠，重跑時 `--router-ip` 只給 ASUS 的單一 IP。
 - 映像檔不會被刪掉，不需要時用 `docker image rm cr.fluentbit.io/fluent/fluent-bit:<版本>`。
 
 ## 加減要轉送的容器

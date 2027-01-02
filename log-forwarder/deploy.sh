@@ -35,7 +35,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --nas) [ $# -ge 2 ] || { usage >&2; exit 2; }; NAS="$2"; shift 2 ;;
         --syslog-host) [ $# -ge 2 ] || { usage >&2; exit 2; }; SYSLOG_HOST="$2"; shift 2 ;;
-        --router-ip) [ -n "${2:-}" ] || { usage >&2; exit 2; }; ROUTER_IP="$2"; shift 2 ;;
+        --router-ip) [ $# -ge 2 ] || { usage >&2; exit 2; }; ROUTER_IP="$2"; shift 2 ;;
         -y|--yes) YES=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
