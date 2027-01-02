@@ -371,3 +371,22 @@ assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
     [[ "$output" == *"warning: "*"Space is critically low"* ]]
     q 'assert d["exit"]==0 and not find("triggerprototype.update"), d["exit"]'
 }
+
+@test "總覽元件高度依全部群組的主機台數,群組儀表板依自己的台數" {
+    write_team
+    export FAKE_GROUP_HOSTS='{"Nodes/lab": 15, "Nodes/team": 2}'
+    run_setup
+    q "top=find('dashboard.update', dashboardid='1')[0]['pages'][0]['widgets'][0]
+assert top['height']=='9', top['height']
+team=find('dashboard.create', name='Nodes: team')[0]['pages'][0]['widgets'][0]
+assert team['height']=='3', team['height']"
+}
+
+@test "主機超過元件的顯示列數時,高度只算到顯示列數" {
+    write_team
+    export FAKE_GROUP_HOSTS='{"Nodes/lab": 150}'
+    run_setup
+    q "top=find('dashboard.update', dashboardid='1')[0]['pages'][0]['widgets'][0]
+assert fields(top, 'show_lines')==['100'], top['fields']
+assert top['height']=='46', top['height']"
+}

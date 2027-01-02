@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import secrets
@@ -689,9 +690,15 @@ def widget_fields(groupids, cols=OVERVIEW_COLUMNS):
     return fields
 
 
-def dashboard_pages(groupids, cols=OVERVIEW_COLUMNS):
+def widget_height(auth, groupids):
+    hosts = call("host.get", {"output": ["hostid"], "groupids": groupids}, auth)
+    return str(math.ceil((82 + 31 * min(len(hosts), 100)) / 70))
+
+
+def dashboard_pages(auth, groupids, cols=OVERVIEW_COLUMNS):
     return [{"widgets": [
-        {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
+        {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72",
+         "height": widget_height(auth, groupids),
          "fields": widget_fields(groupids, cols)},
     ]}]
 
@@ -703,7 +710,7 @@ def sync_dashboard(auth, groupids):
         "private": "0",
         "users": [],
         "userGroups": [],
-        "pages": dashboard_pages(groupids),
+        "pages": dashboard_pages(auth, groupids),
     }, auth)
 
 
@@ -713,7 +720,7 @@ def sync_group_dashboard(auth, name, groupid, usrgrpid):
         "private": "1",
         "users": [],
         "userGroups": [{"usrgrpid": usrgrpid, "permission": "2"}],
-        "pages": dashboard_pages([groupid], GROUP_COLUMNS),
+        "pages": dashboard_pages(auth, [groupid], GROUP_COLUMNS),
     }
     found = call("dashboard.get", {"output": ["dashboardid"], "filter": {"name": title}}, auth)
     if found:
