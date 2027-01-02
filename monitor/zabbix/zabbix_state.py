@@ -254,6 +254,23 @@ class State:
         except OSError as e:
             raise StateError(f"cannot save {self.path}: {e}") from e
 
+    def keep_secrets(self, method, params, auth):
+        obj = method.split(".")[0]
+        key = KEYS.get(obj, obj + "id")
+        lost = []
+        if method == "usermacro.update" and "value" in params:
+            rows = self.call("usermacro.get", {"hostmacroids": [params[key]], "output": "extend"}, auth)
+            lost = [m["macro"] for m in rows if m.get("type") == "1"]
+        elif method in ("host.update", "template.update") and "macros" in params:
+            query = {key + "s": [params[key]], "output": [key], "selectMacros": "extend"}
+            rows = self.call(obj + ".get", query, auth)
+            kept = {m.get("hostmacroid") for m in params["macros"] if "value" not in m}
+            lost = [m["macro"] for r in rows for m in r.get("macros", [])
+                    if m.get("type") == "1" and m["hostmacroid"] not in kept]
+        if lost:
+            raise StateError(f"{method} would overwrite or delete secret macro {', '.join(lost)}. The API cannot "
+                             "read its value and remove cannot restore it. Change it to a text macro or delete it first.")
+
     def write(self, method, params, auth):
         obj, verb = method.split(".")
         key = KEYS.get(obj, obj + "id")
@@ -280,6 +297,7 @@ class State:
                     before[obj] = self.call(obj + ".get", {"output": list(params)}, auth)
                     self.save()
             elif params[key] not in created:
+                self.keep_secrets(method, params, auth)
                 ident = params[key]
                 saved = before.setdefault(obj, {})
                 baseline = saved.get(ident, {})
