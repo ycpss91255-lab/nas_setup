@@ -14,7 +14,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/rsyslog.d/40-nas-audit-filter.conf /etc/rsyslog.d/10-sshd-log.conf
        /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf
        /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /var/lib/onboard/apt-hold /var/lib/onboard/language /etc/default/locale /etc/locale.conf /home/langa /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(access-sync admin-account admin-key admin-password admin-rename apt-hold cleanup-orphans docker-engine docker-gc fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd language ldap-ca mdns migrate-local-account new-host nfs-access onboard publish-guides release-upgrade remove-tailscale ssh-guide sshd-glob sshd-log sudo-variant time-sync user-ssh-key verify wifi-group)
+TARGETS=(access-sync admin-account admin-key admin-password admin-rename apt-hold cleanup-orphans docker-engine docker-gc fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd language ldap-ca mdns migrate-local-account new-host nfs-access onboard publish-guides release-upgrade remove-tailscale restore-state ssh-guide sshd-glob sshd-log sudo-variant time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -121,6 +121,7 @@ guard() {
 @test "teardown 防護:publish-guides.bats 在非容器環境不動真實檔案" { guard publish-guides; }
 @test "teardown 防護:release-upgrade.bats 在非容器環境不動真實檔案" { guard release-upgrade; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
+@test "teardown 防護:restore-state.bats 在非容器環境不動真實檔案" { guard restore-state; }
 @test "teardown 防護:sudo-variant.bats 在非容器環境不動真實檔案" { guard sudo-variant; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
 @test "teardown 防護:user-ssh-key.bats 在非容器環境不動真實檔案" { guard user-ssh-key; }

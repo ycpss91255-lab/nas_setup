@@ -71,7 +71,7 @@ bash security/vpn-check.sh --config /path/to/vpn-check.conf --hosts host-a,host-
 
 ## 抓不到什麼
 
-- 沒有納管的電腦和手機。
+- 沒有納管的電腦和手機。可以另外用[區網探測](vpn-probe.md)，只能認出一部分。
 - 執行當下以外的時間。
 - 虛擬機裡面、NAS 共用資料夾裡的檔案、podman 的容器。有 podman 時會列為沒讀到。
 - 沒有列入比對的 VPN 程式。

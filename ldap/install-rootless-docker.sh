@@ -75,6 +75,7 @@ DATA=/var/lib/rootless-docker
 LOCK_DIR=/run/rootless-docker
 LOCK="$LOCK_DIR/subid.lock"
 LINGER_LOCK="$LOCK_DIR/linger.lock"
+REMOVED="$LOCK_DIR/removed"
 MANAGED="$STATE/managed.sha256"
 NV_CONF=/etc/nvidia-container-runtime/config.toml
 LINGER_DIR=/var/lib/systemd/linger
@@ -227,10 +228,10 @@ auto_linger() {
     ! grep -qxF "$1" "$NO_LINGER" 2>/dev/null || return 0
     eligible_uid "$2" || return 0
     lock_linger || return 1
-    if [ -e "$LINGER_DIR/$1" ] || grep -qxF "$1" "$NO_LINGER" 2>/dev/null; then exec 8>&-; return 0; fi
+    if [ -e "$REMOVED" ] || [ -e "$LINGER_DIR/$1" ] || grep -qxF "$1" "$NO_LINGER" 2>/dev/null; then exec 8>&-; return 0; fi
     install -d -m0755 "$STATE" && { grep -qxF "$1" "$AUTO_LINGER" 2>/dev/null || printf '%s\n' "$1" >> "$AUTO_LINGER"; } || { exec 8>&-; return 1; }
     exec 8>&-
-    setsid flock -w 30 "$LINGER_LOCK" sh -c '! grep -qxF "$1" "$2" 2>/dev/null || exit 0; exec loginctl enable-linger "$1"' sh "$1" "$NO_LINGER" </dev/null >/dev/null 2>&1 &
+    setsid flock -w 30 "$LINGER_LOCK" sh -c 'grep -qxF "$1" "$3" 2>/dev/null && ! grep -qxF "$1" "$2" 2>/dev/null || exit 0; exec loginctl enable-linger "$1"' sh "$1" "$NO_LINGER" "$AUTO_LINGER" </dev/null >/dev/null 2>&1 &
 }
 
 user_systemctl() {
@@ -622,6 +623,7 @@ here_main() {
     for f in "$UNIT" "$DELEGATE" "$PREPARE" "$PROFILE" "$BOOT"; do record_hash "$f" || die "無法記錄 $f 的雜湊($MANAGED)"; done
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     systemctl enable "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 沒有啟用"
+    rm -f "$REMOVED"
     refresh_running "$unit_changed"
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
@@ -668,8 +670,9 @@ remove_main() {
         log "停止 ${name} 的 rootless daemon(容器會停,資料保留)"
         timeout -k 5 90 systemctl --user -M "${name}@" stop docker.service || { warn "${name} 的 daemon 沒有停下來"; fail=1; }
     done
+    lock_linger || die "拿不到 linger 名單的鎖,系統設定已拿掉;稍後重跑 remove"
+    : > "$REMOVED"
     if [ -f "$AUTO_LINGER" ]; then
-        lock_linger || die "拿不到 linger 名單的鎖"
         while read -r name; do
             [ -n "$name" ] || continue
             loginctl disable-linger "$name" || [ ! -e "$LINGER_DIR/$name" ] || { warn "${name} 的 linger 沒有關掉"; left+=("$name"); }
@@ -680,8 +683,8 @@ remove_main() {
         else
             rm -f "$AUTO_LINGER"
         fi
-        exec 8>&-
     fi
+    exec 8>&-
     [ "$fail" -eq 0 ] || die "有帳號的 rootless daemon 沒停下來或 linger 沒關掉(見上面),系統設定已拿掉;修好後重跑 remove"
     log "已移除系統設定。保留:/etc/subuid、/etc/subgid 的範圍,${DATA} 裡每個人的資料、套件、${NO_LINGER}"
     if ours "$SELF_DST" "lab-rootless-docker"; then rm -f "$SELF_DST"; fi
