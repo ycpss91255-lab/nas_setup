@@ -99,7 +99,8 @@ done <&8
 
 if [[ $valid == 0 ]]; then
     [[ -e $marker ]] || printf '%s\n' "$now" > "$marker"
-    if [[ -z $(sed -n '/^sent$/p;/^back /p' "$marker") ]] &&
+    sed -i '/^back /d' "$marker"
+    if [[ -z $(sed -n '/^sent$/p' "$marker") ]] &&
         send_reminder 'Expiry reminder: the item list is missing or empty.'; then
         echo sent >> "$marker"
     fi

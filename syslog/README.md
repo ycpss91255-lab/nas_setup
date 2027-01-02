@@ -257,7 +257,7 @@ NAS 每天 09:00 檢查一次本機設定的到期項目，到期前 30 天、15
 - NAS 關機漏跑時，下次執行若已在區間內(例如剩 29 天、30 天那筆還沒送)就補送一筆;第一次設定時已剩 15 天以內，只送 15 天那筆。
 - 到期日改了會重新計算。
 - 已過期或剩超過 30 天不送。格式錯誤的行會略過，不影響其他項目。
-- 清單讀不到、連結失效或沒有任何有效項目時，只送一筆 Err，訊息為 `Expiry reminder: the item list is missing or empty.`。新安裝的空清單也會觸發。排程再讀到有效項目時送一筆 Err 恢復通知，含發生與恢復兩個時間(排程執行時間),例如 `Expiry reminder: the item list is back (missing or empty since 2030-01-01 09:00, recovered 2030-01-03 09:00).`;兩次之間不重複送。發生與恢復時間在第一次偵測到時記在 `expiry-reminder.empty`,任一則送不出去時下次執行再送，時間不變;恢復通知還沒送出清單又遺失時，先補送恢復通知，再報新的一次。
+- 清單讀不到、連結失效或沒有任何有效項目時，只送一筆 Err，訊息為 `Expiry reminder: the item list is missing or empty.`。新安裝的空清單也會觸發。排程再讀到有效項目時送一筆 Err 恢復通知，含發生與恢復兩個時間(排程執行時間),例如 `Expiry reminder: the item list is back (missing or empty since 2030-01-01 09:00, recovered 2030-01-03 09:00).`;兩次之間不重複送。發生與恢復時間在第一次偵測到時記在 `expiry-reminder.empty`,任一則送不出去時下次執行再送，時間不變;恢復通知還沒送出清單又遺失時，下次執行先補送恢復通知，再報新的一次;補送仍失敗就併成同一次遺失，恢復時間改用最後一次恢復的時間。
 - 送不出去(NAS syslog 沒回應)時不記錄，隔天再送。
 - 執行時間落在 [`mail-pause.sh`](mail-pause.sh) 暫停期間時，紀錄照常保存但不會寄信，也不會補寄。
 
