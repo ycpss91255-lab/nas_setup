@@ -177,7 +177,7 @@ run_all() {
     if [[ ${mode[*]} == --dry-run ]]; then
         mode=(--diff)
     else
-        ssh -o BatchMode=yes -- "$nas" "[ -d $(quote "$dest") ] || mkdir $(quote "$dest")" </dev/null
+        ssh -o BatchMode=yes -- "$nas" "[ -d $(quote "$dest") ] || { mkdir $(quote "$dest") && setfacl -m g::--- $(quote "$dest"); }" </dev/null
         mode=()
     fi
     publish

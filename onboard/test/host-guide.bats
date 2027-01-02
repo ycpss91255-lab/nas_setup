@@ -31,8 +31,9 @@ build() { bash "$script" build --hosts "$T/hosts" --map "$T/map" --facts "$T/fac
 
 @test "build 每個代號只列出該群組能登入的主機" {
     build
-    grep -q 'node-a\.example\.org' "$T/out/lab/README.md"
-    grep -q 'node-g\.example\.org' "$T/out/gpu/README.md"
+    grep -q '^| node-a |' "$T/out/lab/README.md"
+    grep -q '^| node-g |' "$T/out/gpu/README.md"
+    grep -q '<主機名稱>\.example\.org' "$T/out/gpu/README.md"
     run grep -r 'node-g\|node-x' "$T/out/lab"
     [ "$status" -eq 1 ]
     run grep -r 'node-a\|node-x' "$T/out/gpu"

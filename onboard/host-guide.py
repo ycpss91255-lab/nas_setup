@@ -157,13 +157,13 @@ def code(*commands):
     return "```bash\n" + "\n".join(commands) + "\n```"
 
 
-def machine_table(names, facts, domain):
+def machine_table(names, facts):
     rows = []
     for name in names:
         f = facts[name]
-        rows.append([name, f"`{name}.{domain}`", cpu(f), f"{one(f, 'mem_gib') or '?'} GiB",
+        rows.append([name, cpu(f), f"{one(f, 'mem_gib') or '?'} GiB",
                      gpu(f), disks(f), one(f, "os") or MISSING])
-    return table(["主機", "完整名稱", "CPU", "記憶體", "GPU", "本機磁碟", "作業系統"], rows)
+    return table(["主機", "CPU", "記憶體", "GPU", "本機磁碟", "作業系統"], rows)
 
 
 def resource_table(names, facts, nodes):
@@ -231,7 +231,7 @@ def user_doc(label, names, facts, nodes, domain):
                           "- 能不能用 sudo 由管理員決定；需要裝系統套件找管理員。\n"
                           "- 用 USB、相機、序列埠等外接設備，要請管理員登錄設備並加入設備群組。"))
     sections = [
-        ("主機", [("你可以登入的主機", machine_table(names, facts, domain)),
+        ("主機", [("你可以登入的主機", machine_table(names, facts)),
                 ("資源和 CI", limits), ("連接埠", port_text), ("資料夾", folder)]),
         ("可以做的事", usage),
     ]
@@ -241,10 +241,13 @@ def user_doc(label, names, facts, nodes, domain):
 
 def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code):
     names = [n for n in every if n in facts]
-    rows = [[n, cpu(facts[n]), f"{one(facts[n], 'mem_gib')} GiB", gpu(facts[n]), disks(facts[n]),
-             one(facts[n], "model"), one(facts[n], "os"), one(facts[n], "date")] for n in names]
-    rows += [[n] + [MISSING] * 7 for n in every if n not in facts]
-    inventory = table(["主機", "CPU", "記憶體", "GPU", "本機磁碟", "機型", "作業系統", "資料日期"], rows)
+    missing = [n for n in every if n not in facts]
+    rows = [[n, cpu(facts[n]), f"{one(facts[n], 'mem_gib')} GiB", gpu(facts[n]), disks(facts[n])] for n in names]
+    rows += [[n] + [MISSING] * 4 for n in missing]
+    inventory = table(["主機", "CPU", "記憶體", "GPU", "本機磁碟"], rows)
+    rows = [[n, one(facts[n], "model"), one(facts[n], "os"), one(facts[n], "date")] for n in names]
+    rows += [[n] + [MISSING] * 3 for n in missing]
+    inventory += "\n\n" + table(["主機", "機型", "作業系統", "資料日期"], rows)
     inventory += f"\n\n完整名稱是 `<主機>.{domain}`。「{MISSING}」是收集時連不上或不在納管範圍。"
     login = table(["主機", "可登入群組", "sudo 群組"],
                   [[n, "、".join(groups_of(facts[n], "allow")), "、".join(groups_of(facts[n], "sudo")) or "無"]
