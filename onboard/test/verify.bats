@@ -564,3 +564,53 @@ add_ghost() {
     run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 --skip "$skip_list,language"
     [ "$status" -eq 0 ]
 }
+
+KEY_PROGRAM=/usr/local/sbin/ldap-offline-key-check
+FOLDER_PROGRAM=/usr/local/sbin/nas-folders-login
+
+install_login_programs() {
+    stub pam-auth-update
+    stub systemctl
+    PROFILE="$T/profile" bash -c 'source /repo/ldap/install-sssd-ldap.sh; KEY_PROFILE="$PROFILE"; write_key_check' >/dev/null 2>&1 || true
+    bash -c 'source /repo/ldap/install-nas-folders.sh; write_hook' >/dev/null
+    [ -s "$KEY_PROGRAM" ] && [ -s "$FOLDER_PROGRAM" ]
+}
+verify_login_programs() {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-folders \
+        --skip hostname,admin,tailscale,timesync,apthold,language,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    rm -f "$KEY_PROGRAM" "$FOLDER_PROGRAM"
+    echo "$output"
+}
+
+@test "verify:兩支登入輔助程式和 repo 版本相同時通過" {
+    install_login_programs
+    verify_login_programs
+    [ "$status" -eq 0 ]
+    grep -q 'OK .*SSH 公鑰的離線檢查程式' <<< "$output"
+    grep -q 'OK .*登入時處理 NAS 資料夾的程式' <<< "$output"
+}
+
+@test "verify:SSH 公鑰的離線檢查程式是舊版時列為問題" {
+    install_login_programs
+    sed -i 's|^STAMPS=.*|STAMPS=/var/lib/old-stamps|' "$KEY_PROGRAM"
+    verify_login_programs
+    [ "$status" -ne 0 ]
+    grep -q 'NG .*SSH 公鑰的離線檢查程式' <<< "$output"
+    grep -q 'OK .*登入時處理 NAS 資料夾的程式' <<< "$output"
+}
+
+@test "verify:登入時處理 NAS 資料夾的程式只差一行也列為問題" {
+    install_login_programs
+    sed -i 's/grep -qxF -- "\$u"/grep -qx "$u"/' "$FOLDER_PROGRAM"
+    verify_login_programs
+    [ "$status" -ne 0 ]
+    grep -q 'NG .*登入時處理 NAS 資料夾的程式' <<< "$output"
+    grep -q 'OK .*SSH 公鑰的離線檢查程式' <<< "$output"
+}
+
+@test "verify:沒有安裝這兩支程式的主機不列為問題" {
+    stub systemctl
+    verify_login_programs
+    [ "$status" -eq 0 ]
+    ! grep -q '離線檢查程式\|處理 NAS 資料夾的程式' <<< "$output" || false
+}

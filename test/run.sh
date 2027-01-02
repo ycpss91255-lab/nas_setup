@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 UBUNTU="${UBUNTU:-26.04}"
 IMAGE="nas-setup-test:${UBUNTU}"
 if [ $# -eq 0 ] || [ "$1" = --list ]; then
-    mapfile -t files < <(find . \( -path ./.git -o -path ./onboard -o -path ./jump -o -path ./gateway -o -path ./welcome-mail -o -path ./login-watch -o -path ./syslog-watch \) -prune -o -name '*.bats' -print | sort)
+    mapfile -t files < <(find . \( -path ./.git -o -path ./onboard -o -path ./jump -o -path ./gateway -o -path ./welcome-mail -o -path ./port-policy -o -path ./login-watch -o -path ./syslog-watch \) -prune -o -name '*.bats' -print | sort)
 else
     files=("$@")
 fi
