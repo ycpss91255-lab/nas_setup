@@ -4,11 +4,23 @@
 
 - [登記裝置](#登記裝置)
 - [連線](#連線)
-- [Windows](#windows)：[一鍵設定](#windows一鍵設定)、[手動設定](#windows手動設定)、[疑難雜症](#windows疑難雜症)
-- [Linux](#linux)：[一鍵設定](#linux一鍵設定)、[手動設定](#linux手動設定)、[疑難雜症](#linux疑難雜症)
-- [macOS](#macos)：[一鍵設定](#macos一鍵設定)、[疑難雜症](#macos疑難雜症)
-- [Android](#android)：[手動設定](#android手動設定)、[疑難雜症](#android疑難雜症)
-- [iPhone](#iphone)：[手動設定](#iphone手動設定)、[疑難雜症](#iphone疑難雜症)
+- [Windows](#windows)
+  - [一鍵設定](#windows一鍵設定)
+  - [手動設定](#windows手動設定)
+  - [疑難雜症](#windows疑難雜症)
+- [Linux](#linux)
+  - [一鍵設定](#linux一鍵設定)
+  - [手動設定](#linux手動設定)
+  - [疑難雜症](#linux疑難雜症)
+- [macOS](#macos)
+  - [一鍵設定](#macos一鍵設定)
+  - [疑難雜症](#macos疑難雜症)
+- [Android](#android)
+  - [手動設定](#android手動設定)
+  - [疑難雜症](#android疑難雜症)
+- [iPhone](#iphone)
+  - [手動設定](#iphone手動設定)
+  - [疑難雜症](#iphone疑難雜症)
 
 ## 登記裝置
 
