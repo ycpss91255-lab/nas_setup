@@ -75,3 +75,15 @@ first_step() {
     [ "$status" -eq 0 ]
     grep -q '^install-sssd-ldap.sh .*--nas reader@192\.0\.2\.10 ' "$T/log/steps"
 }
+
+@test "install-all:--shared-group 與 CFG_SHARED_GROUPS 傳給第 3 步" {
+    run ia --from 3 --no-docker-access --shared-group lab-share:grp-a
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^install-nas-folders.sh .*--shared-group lab-share:grp-a' "$T/log/steps"
+    rm "$T/log/steps"
+    sed -i 's/^CFG_SHARED_GROUPS=""/CFG_SHARED_GROUPS="lab-share:grp-b,lab-share:grp-c"/' "$T/w/ldap/install-all.sh"
+    run ia --from 3 --no-docker-access
+    [ "$status" -eq 0 ]
+    grep -q '^install-nas-folders.sh .*--shared-group lab-share:grp-b --shared-group lab-share:grp-c' "$T/log/steps"
+}
