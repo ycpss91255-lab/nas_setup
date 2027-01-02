@@ -79,6 +79,17 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     grep -qx "server $NEW iburst" /etc/chrony/sources.d/nas.sources
 }
 
+@test "nas-name:資料夾名稱和舊名稱相同時,只換來源主機" {
+    echo "$OLD:/$OLD /mnt/nas/$OLD nfs4 hard 0 0" >> /etc/fstab
+    echo "shared $OLD nas-share" >> /etc/nas-folders.conf
+    cat /etc/fstab > "$T/state/loaded"
+    run go --no-remount
+    [ "$status" -eq 3 ]
+    grep -qx "$NEW:/$OLD /mnt/nas/$OLD nfs4 hard 0 0" /etc/fstab
+    grep -qx "shared $OLD nas-share" /etc/nas-folders.conf
+    grep -qx "nas $NEW" /etc/nas-folders.conf
+}
+
 @test "nas-name:沒人使用時三個掛載都換成新名稱,不留備份" {
     run go
     [ "$status" -eq 0 ]
