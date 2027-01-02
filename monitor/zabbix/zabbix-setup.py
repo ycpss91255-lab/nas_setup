@@ -264,24 +264,25 @@ def parse_nodes():
 
 def gpu_item_params(kind, key, name, units, masterid):
     spec = GPU_KINDS[kind]
-    description = GPU_MEMORY_TYPE_NOTE if spec.get("shared_memory") and key.startswith("gpu.memory.") else ""
+    note = {"description": GPU_MEMORY_TYPE_NOTE} if spec.get("shared_memory") and key.startswith("gpu.memory.") else {}
     formula = spec.get("calculated", {}).get(key)
     if formula:
         return {"name": name, "key_": key, "type": "15", "params": formula, "value_type": "0",
-                "units": units, "delay": "1m", "description": description}
+                "units": units, "delay": "1m", **note}
     pattern, func, mult = GPU_KINDS[kind]["metrics"][key]
     steps = [{"type": "22", "params": f"{pattern}\nfunction\n{func}",
               "error_handler": "0", "error_handler_params": ""}]
     if mult:
         steps.append({"type": "1", "params": mult, "error_handler": "0", "error_handler_params": ""})
     return {"name": name, "key_": key, "type": "18", "master_itemid": masterid, "value_type": "0",
-            "units": units, "preprocessing": steps, "description": description}
+            "units": units, "preprocessing": steps, **note}
 
 
-def gpu_memory_type_params(masterid):
+def gpu_memory_type_params(kind, masterid):
+    shared = GPU_KINDS[kind].get("shared_memory")
     return {"name": "GPU memory type", "key_": GPU_MEMORY_TYPE_KEY, "type": "18", "master_itemid": masterid,
-            "value_type": "1", "description": GPU_MEMORY_TYPE_NOTE,
-            "preprocessing": [{"type": "21", "params": "return 'shared';",
+            "value_type": "1", "description": GPU_MEMORY_TYPE_NOTE if shared else "",
+            "preprocessing": [{"type": "21", "params": f"return '{'shared' if shared else 'dedicated'}';",
                                "error_handler": "0", "error_handler_params": ""}]}
 
 
@@ -315,6 +316,7 @@ def ensure_gpu_templates(auth):
     group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
     if not group:
         die(f"template group {TEMPLATE_GROUP} not found")
+    keys = {key for _, key, _ in GPU_ITEMS} | {GPU_MEMORY_TYPE_KEY}
     tplids = {}
     for kind, spec in GPU_KINDS.items():
         name = spec["template"]
@@ -333,12 +335,10 @@ def ensure_gpu_templates(auth):
                   "url": "http://{$NODE_EXPORTER_HOST}:{$GPU_EXPORTER_PORT}/metrics",
                   "value_type": "4", "history": "0", "trends": "0", "delay": "1m", "timeout": "10s"}
         ids = sync_items(auth, tplid, [master])
-        wanted = [gpu_item_params(kind, key, label, units, ids[GPU_MASTER_KEY])
-                  for label, key, units in GPU_ITEMS]
-        if spec.get("shared_memory"):
-            wanted.append(gpu_memory_type_params(ids[GPU_MASTER_KEY]))
-        ids = sync_items(auth, tplid, wanted)
-        stale = [i for k, i in ids.items() if k not in {GPU_MASTER_KEY, *(w["key_"] for w in wanted)}]
+        ids = sync_items(auth, tplid, [gpu_item_params(kind, key, label, units, ids[GPU_MASTER_KEY])
+                                       for label, key, units in GPU_ITEMS]
+                         + [gpu_memory_type_params(kind, ids[GPU_MASTER_KEY])])
+        stale = [i for k, i in ids.items() if k != GPU_MASTER_KEY and k not in keys]
         if stale:
             call("item.delete", stale, auth)
         desc = "GPU exporter: no data for 5m"
@@ -669,6 +669,8 @@ def widget_fields(groupids, cols=OVERVIEW_COLUMNS):
             {"type": "1", "name": f"columns.{i}.item", "value": item},
             {"type": "0", "name": f"columns.{i}.display", "value": display},
         ]
+        if item == "GPU memory type":
+            fields.append({"type": "0", "name": f"columns.{i}.display_value_as", "value": "1"})
         if percent:
             fields += [
                 {"type": "1", "name": f"columns.{i}.min", "value": "0"},

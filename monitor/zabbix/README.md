@@ -234,7 +234,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   | `GPU temperature`(°C) | `nvidia_smi_temperature_gpu` 最大值 | `jetson_temperature_celsius` 的 `gpu`、`tj` 最大值 |
   | `GPU power`(W) | `nvidia_smi_power_draw_watts` 加總 | `jetson_power_total_watts`(整板) |
 
-  `nvidia-unified` 的 exporter 沒有記憶體指標,`GPU memory total` = `vm.memory.total`,`GPU memory used` = `vm.memory.total` − `vm.memory.available`(calculated item,取自 node-exporter)。它和 Jetson 另有 `GPU memory type` = `shared`;獨立顯卡沒有這個 item,欄位是空的。
+  `nvidia-unified` 的 exporter 沒有記憶體指標,`GPU memory total` = `vm.memory.total`,`GPU memory used` = `vm.memory.total` − `vm.memory.available`(calculated item,取自 node-exporter)。`GPU memory type` 在它和 Jetson 是 `shared`,獨立顯卡是 `dedicated`。
 
   多張卡的機器:使用率取平均、記憶體與功耗加總、溫度取最高。要看單張卡就直接看 exporter 的 `/metrics`。
 - trigger `GPU exporter: no data for 5m`(Warning):5 分鐘沒有 GPU 使用率(exporter 停了或連不到)。

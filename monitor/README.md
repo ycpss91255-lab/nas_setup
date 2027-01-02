@@ -126,7 +126,8 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 Jetson 和 `nvidia-unified` 機型:
 
-- **記憶體**:GPU 和 CPU 共用同一塊記憶體,沒有獨立顯存。`GPU memory used / total` 是整台的 RAM 用量與總量(含 CPU 程式),`GPU memory type` 顯示 `shared`。
+- **記憶體**:GPU 和 CPU 共用同一塊記憶體,沒有獨立顯存。`GPU memory used / total` 是整台的 RAM 用量與總量(含 CPU 程式),`GPU memory type` 顯示 `shared`(獨立顯卡是 `dedicated`)。
+- DGX Spark 這類機型的 exporter 安裝方式和獨立顯卡相同(`nvidia`),只有 `nodes.yml` 的標籤要填 `nvidia-unified`。
 - **使用率**:`GPU utilization` 是取樣期間 GPU 有在運算的時間比例,和記憶體用量無關,所以可能使用率 100% 而記憶體很空。
 
 Jetson 另外:
