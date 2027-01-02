@@ -2,6 +2,7 @@
 
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    unset LC_ALL LC_MESSAGES LANGUAGE; export LANG=zh_TW.UTF-8
     T="$(mktemp -d)"; export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
     export PATH="$T/bin:$PATH"
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/ca.key" -out "$T/ca.pem" -days 30 -subj "/O=Example/CN=Example Lab CA" 2>/dev/null
@@ -279,4 +280,53 @@ same_subject() { openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -ou
     run s --check
     [ "$status" -ne 0 ]
     [[ "$output" == *"Firefox(abc"*讀不到* ]]
+}
+
+no_zh() { local rc=0; LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$1" || rc=$?; [ "$rc" -eq 1 ]; }
+
+@test "trust-ca:系統語言是 zh 開頭用中文，其他用英文，--lang 優先" {
+    for l in zh_TW.UTF-8 zh_CN.UTF-8 zh_HK; do LANG=$l run s --help; [[ "$output" == *用法* ]]; done
+    for l in en_US.UTF-8 C POSIX '' ja_JP.UTF-8; do LANG=$l run s --help; [ "$status" -eq 0 ]; [[ "$output" == *Usage* ]]; no_zh "$output"; done
+    LANG=en_US.UTF-8 LANGUAGE=zh_TW:en run s --help; [[ "$output" == *用法* ]]
+    LC_MESSAGES=C run s --help; [[ "$output" == *Usage* ]]
+    run s --lang en --help; [[ "$output" == *Usage* ]]
+    LANG=C run s --help --lang zh; [[ "$output" == *用法* ]]
+    for a in '' fr; do run s --check --lang $a; [ "$status" -eq 2 ]; [[ "$output" == *--lang* ]]; done
+}
+
+@test "trust-ca:英文畫面沒有中文，匯入與移除的結果和中文相同" {
+    export LANG=en_US.UTF-8
+    run s --check; [ "$status" -ne 0 ]; no_zh "$output"
+    browsers
+    for a in "--ca $T/ca.pem" "--ca $T/none.pem --yes" "--check --remove" "--bad" "--ca"; do
+        run s $a; [ "$status" -ne 0 ]; no_zh "$output"
+    done
+    cat "$T/ca.pem" "$T/ca.key" > "$T/key.pem"
+    cat "$T/ca.pem" "$T/ca.pem" > "$T/two.pem"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$T/leaf.pem" -days 30 -subj "/CN=leaf" -addext basicConstraints=critical,CA:FALSE 2>/dev/null
+    for f in key two leaf; do
+        run s --ca "$T/$f.pem" --yes; [ "$status" -ne 0 ]; no_zh "$output"
+    done
+    certutil -d "sql:$FF" -A -t ",," -n "My CA" -i "$T/ca.pem"
+    run s --ca "$T/ca.pem" --yes
+    [ "$status" -eq 0 ]; no_zh "$output"
+    [[ "$output" == *Imported*"Restart the browser"* ]]
+    for db in "$CHROME" "$FFSNAP"; do [ "$(flags "$db")" = "C,," ]; done
+    run s --ca "$T/ca.pem" --yes; [ "$status" -eq 0 ]; no_zh "$output"; [[ "$output" == *Already* ]]
+    run s --check; no_zh "$output"; [[ "$output" == *Trusted* ]]
+    run s --remove; [ "$status" -eq 0 ]; no_zh "$output"; [[ "$output" == *Removed* ]]
+    same_subject
+    certutil -d "sql:$FFSNAP" -A -t ",," -n "old CA" -i "$T/old.pem"
+    run s --ca "$T/ca.pem" --yes; [ "$status" -ne 0 ]; no_zh "$output"; [[ "$output" == *Failed*"old CA"* ]]
+    echo broken > "$FF/cert9.db"
+    for a in --check --remove; do run s $a; [ "$status" -ne 0 ]; no_zh "$output"; done
+    run bash /repo/ldap/trust-lab-ca-browser.sh --check; [ "$status" -ne 0 ]; no_zh "$output"
+}
+
+@test "trust-ca:--ca 後面的值不當成 --lang" {
+    browsers
+    LANG=C run s --ca --lang --yes
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Cannot read --lang"* ]]
 }

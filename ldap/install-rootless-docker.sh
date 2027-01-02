@@ -35,6 +35,7 @@ here 會做的事:
   - /etc/systemd/user/docker.service:不用 dockerd-rootless-setuptool.sh,data-root 放 /var/lib/rootless-docker/<uid>
   - /etc/systemd/system/user@.service.d/rootless-docker-delegate.conf:cgroup 委派 cpu cpuset io memory pids
   - /usr/local/sbin/lab-rootless-docker(這支腳本)與 /usr/local/bin/docker(連到它,rootless 帳號指向自己的 socket,第一次用時啟動 daemon)
+  - /usr/local/bin/docker-clean(旁邊的 docker-clean.sh):使用者自己執行,清自己的 rootless docker 的建置快取與沒有名稱的映像
   - /etc/profile.d/rootless-docker.sh:rootless 帳號登入時設定 DOCKER_HOST
   - /etc/systemd/system/user@.service.d/rootless-docker-prepare.conf:每個帳號的 user manager 啟動前(root、systemd 的乾淨環境)
     配 subuid/subgid、建 data-root、預設開 linger(登出後容器繼續跑)
@@ -57,6 +58,8 @@ SUB_END=2147352576
 UID_MAX=$(( UID_MIN + (SUB_END - SUB_BASE) / SUB_SIZE - 1 ))
 SELF_DST=/usr/local/sbin/lab-rootless-docker
 WRAP=/usr/local/bin/docker
+CLEAN=/usr/local/bin/docker-clean
+CLEAN_SRC="$(dirname "$SELF")/docker-clean.sh"
 REAL_DOCKER=/usr/bin/docker
 UNIT=/etc/systemd/user/docker.service
 DELEGATE_DIR=/etc/systemd/system/user@.service.d
@@ -307,7 +310,20 @@ subid_main() {
     manager_hint "$USER_NAME"
 }
 
+UI_LANG=en
+t() { if [ "$UI_LANG" = zh ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+say() { t "$1" "$2"; echo; }
+detect_lang() {
+    local lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$lang" in
+        ''|C|C.*|POSIX) ;;
+        *) [ -z "${LANGUAGE:-}" ] || lang="${LANGUAGE%%:*}" ;;
+    esac
+    case "$lang" in [zZ][hH]*) UI_LANG=zh ;; esac
+}
+
 wrap_main() {
+    detect_lang
     local uid sock; uid="$(id -u)"; sock="/run/user/${uid}/docker.sock"
     if [ -z "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ] && eligible_uid "$uid"; then
         export DOCKER_HOST="unix://${sock}"
@@ -315,11 +331,11 @@ wrap_main() {
     case "${1:-}" in ""|--version|-v|--help|-h|help) exec "$REAL_DOCKER" "$@" ;; esac
     if [ "${DOCKER_HOST:-}" = "unix://${sock}" ] && [ ! -S "$sock" ]; then
         [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/${uid}"
-        echo "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
+        say "==> First use: starting your rootless docker daemon (systemctl --user enable --now docker)" "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
         if systemctl --user --no-block enable --now docker.service >/dev/null 2>&1; then
             local _; for _ in $(seq 1 40); do [ -S "$sock" ] && break; sleep 0.5; done
         else
-            echo "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
+            say "Warning: the rootless docker daemon did not start. See systemctl --user status docker, journalctl --user -u docker" "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
         fi
     fi
     exec "$REAL_DOCKER" "$@"
@@ -401,6 +417,11 @@ ours() {
     [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$2" "$1"
 }
 
+ours_clean() {
+    [ -e "$CLEAN" ] || [ -L "$CLEAN" ] || return 0
+    [ -f "$CLEAN" ] && [ ! -L "$CLEAN" ] && grep -qxF '用法:docker-clean [install|remove|status]' "$CLEAN"
+}
+
 expected_text() {
     local sh
     case "$1" in
@@ -457,6 +478,7 @@ foreign_files() {
     for f in "$UNIT" "$PROFILE" "$DELEGATE" "$PREPARE" "$BOOT"; do ours_file "$f" || echo "$f"; done
     ours "$SELF_DST" "lab-rootless-docker" || echo "$SELF_DST"
     if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] || echo "$WRAP"; fi
+    ours_clean || echo "$CLEAN"
 }
 
 unit_text() {
@@ -591,6 +613,7 @@ here_main() {
     chmod 0711 "$DATA"
     install -m0755 "$SELF" "$SELF_DST" || die "無法安裝 $SELF_DST"
     [ -L "$WRAP" ] || { ln -s "$SELF_DST" "$WRAP" || die "無法建立 $WRAP"; log "建立 $WRAP -> $SELF_DST"; }
+    if [ -f "$CLEAN_SRC" ]; then bash "$CLEAN_SRC" --lang zh install || die "無法安裝 $CLEAN"; else warn "沒有 $CLEAN_SRC,不安裝也不更新 $CLEAN"; fi
     write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && unit_changed=1
     write_if_changed "$DELEGATE" 644 "$(delegate_text)" || true
     write_if_changed "$PREPARE" 644 "$(prepare_text)" || true
@@ -626,6 +649,7 @@ remove_main() {
     rm -f "$MANAGED"
     rmdir "$DELEGATE_DIR" 2>/dev/null || true
     [ "$(readlink "$WRAP" 2>/dev/null)" != "$SELF_DST" ] || rm -f "$WRAP"
+    if ours_clean; then rm -f "$CLEAN"; else warn "$CLEAN 不是 docker-clean.sh 裝的,保留"; fi
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     for s in /run/user/*/docker.sock; do
         [ -S "$s" ] || continue
@@ -768,6 +792,7 @@ check_main() {
         r_ng "沒有 $UNIT"
     fi
     [ -x "$SELF_DST" ] && [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] && r_ok "docker 指令 $WRAP -> $SELF_DST" || r_ng "沒有 $SELF_DST 或 $WRAP"
+    [ "$(stat -c '%u %a' "$CLEAN" 2>/dev/null)" = "0 755" ] && ours_clean && r_ok "清理指令 $CLEAN" || r_ng "沒有 $CLEAN,或擁有者、權限不對,用 docker-clean.sh install 安裝或重跑 here"
     [ -f "$PROFILE" ] && r_ok "有 $PROFILE" || r_ng "沒有 $PROFILE"
     systemctl is-enabled --quiet "$BOOT_UNIT" 2>/dev/null && r_ok "開機時沒起來的 rootless 使用者服務會補啟動($BOOT_UNIT)" || r_ng "$BOOT_UNIT 沒有啟用,重跑 here"
     grep -qF "${SELF_DST} prepare" "$PREPARE" 2>/dev/null && r_ok "user manager 啟動前會配 subuid/subgid($PREPARE)" || r_ng "沒有 $PREPARE"
@@ -900,6 +925,7 @@ remote_main() {
         args=(here)
         rc=0
         scp -q -- "$SELF" "$h:$rd/install-rootless-docker.sh" || rc=1
+        if [ "$rc" -eq 0 ] && [ -f "$CLEAN_SRC" ]; then scp -q -- "$CLEAN_SRC" "$h:$rd/docker-clean.sh" || rc=1; fi
         if [ "$rc" -eq 0 ] && [ -n "$STAGE" ]; then scp -q -r -- "$STAGE" "$h:$rd/stage" || rc=1; args+=(--stage "$rd/stage"); fi
         [ "$rc" -ne 0 ] || ssh -t -- "$h" "sudo bash $rd/install-rootless-docker.sh ${args[*]}" || rc=$?
         ssh -- "$h" "rm -rf $rd" </dev/null || warn "$h:無法刪除 $rd"

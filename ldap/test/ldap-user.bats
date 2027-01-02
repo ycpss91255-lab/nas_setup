@@ -100,6 +100,15 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     [ "$(attr "uid=bob,ou=people,$B" sambaSID)" = "$SID-1010" ]
 }
 
+@test "ldap-user:add 更新 uidNumber 失敗時保留原本的錯誤訊息" {
+    export FAKE_MODIFY_RC=1
+    run lu add --user bats809 --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    grep -q '^ldapmodify ' "$FAKE_LDAP_LOG"
+    not grep -q '^ldapadd ' "$FAKE_LDAP_LOG"
+    grep -Fxq "錯誤:更新 cn=curid,ou=idpoolconf,$B 的 uidNumber 失敗(可能同時有人在建帳號，也可能是權限或連線問題),沒有建立帳號，請重跑" <<< "$output"
+}
+
 @test "ldap-user:add --group 同時加入群組" {
     run lu add --user bob --password-file "$T/upw" --group lab-gpu,lab-users --yes
     [ "$status" -eq 0 ]
@@ -493,5 +502,198 @@ EOF2
     run lu --bind-user 'bad/name' list
     [ "$status" -ne 0 ]
     [[ "$output" == *--bind-user* ]]
+    [ ! -s "$FAKE_LDAP_LOG" ]
+}
+
+group_fixture() {
+    [ -f "$T/original" ] || cp "$FAKE_LDAP" "$T/original"
+    cp "$T/original" "$FAKE_LDAP"
+    G="bats-809"
+    D="cn=$G,ou=group,$B"
+    POOL="cn=curid,ou=idpoolconf,$B"
+    DOMAIN_DN="sambaDomainName=EX,$B"
+    python3 - "$FAKE_LDAP" "$B" "$G" "${1:-}" <<'PY'
+import json, sys
+path, base, name, case = sys.argv[1:]
+db = json.load(open(path))
+pool = ",ou=idpoolconf," + base
+for key, value in (("minid", "1000000"), ("maxid", "1000099")):
+    db["cn=" + key + pool] = {"objectClass": ["sambaUnixIdPool"], "cn": [key], "gidNumber": [value]}
+domain = "sambaDomainName=EX," + base
+if case in ("low", "high"):
+    db["cn=curid" + pool]["gidNumber"] = ["999999" if case == "low" else "1000100"]
+elif case in ("minid", "maxid"):
+    dn = "cn=" + case + pool
+    db[dn.upper()] = dict(db.pop(dn), objectClass=["organizationalRole"], gidNumber=["1000003"])
+elif case == "other_pool":
+    db["cn=other" + pool] = {"objectClass": ["sambaUnixIdPool"], "cn": ["other"], "gidNumber": ["1000003"]}
+elif case == "none":
+    del db[domain]
+elif case == "multiple":
+    db["sambaDomainName=EX2," + base] = dict(db[domain], sambaSID=["S-1-5-21-4-5-6"])
+elif case == "cn":
+    db[f"cn={name},ou=group,{base}"] = {"objectClass": ["posixGroup"], "cn": [name], "gidNumber": ["1000088"]}
+elif case:
+    dn = next(k for k, e in db.items() if "uid" in e)
+    entry = db[dn]
+    if case == "uid":
+        db[f"uid={name},ou=people,{base}"] = db.pop(dn)
+        entry["uid"] = [name]
+    elif case == "gid":
+        entry["gidNumber"] = ["1000003"]
+    elif case == "sid":
+        entry["sambaSID"] = [db[domain]["sambaSID"][0] + "-1010"]
+json.dump(db, open(path, "w"))
+PY
+    cp "$FAKE_LDAP" "$T/before"
+    : > "$FAKE_LDAP_LOG"
+}
+
+group_rechecked() {
+    awk -v name="$G" '/^ldapadd / {added=1} added && /^search / && index($0,name) {found=1} END {exit !found}' "$FAKE_LDAP_LOG"
+}
+
+group_unchanged() {
+    grep -q '^search ' "$FAKE_LDAP_LOG"
+    not grep -q '^ldap' "$FAKE_LDAP_LOG"
+    cmp "$T/before" "$FAKE_LDAP"
+}
+
+group_rejected() {
+    group_fixture "$1"
+    run lu group-create --group "$G" --yes
+    [ "$status" -ne 0 ]
+    group_unchanged
+}
+
+@test "group-create 建立空群組並有條件更新兩個編號" {
+    group_fixture
+    run lu group-create --group "$G" --yes
+    [ "$status" -eq 0 ]
+    group_rechecked
+    python3 - "$FAKE_LDAP" "$D" "$G" "$SID" "$POOL" "$DOMAIN_DN" <<'PY'
+import json, sys
+path, dn, name, sid, pool, domain = sys.argv[1:]
+db = json.load(open(path))
+group = db[dn]
+assert sorted(group.pop("objectClass")) == sorted(["top", "posixGroup", "sambaGroupMapping", "sambaIdmapEntry", "apple-group"])
+assert group == {"cn": [name], "displayName": [name], "gidNumber": ["1000003"],
+                 "sambaGroupType": ["2"], "sambaSID": [sid + "-1010"]}
+assert db[pool]["uidNumber"] == ["1000005"]
+PY
+    [ "$(attr "$POOL" gidNumber)" = 1000004 ]
+    [ "$(attr "$DOMAIN_DN" sambaNextUserRid)" = 1011 ]
+    python3 - "$FAKE_LDAP_LOG.ldif" "$POOL" "$DOMAIN_DN" <<'PY'
+import sys
+path, pool, domain = sys.argv[1:]
+records = [r.splitlines() for r in open(path).read().strip().split("\n\n")]
+for dn, key, old in [(pool, "gidNumber", 1000003), (domain, "sambaNextUserRid", 1010)]:
+    assert [f"dn: {dn}", "changetype: modify", f"delete: {key}", f"{key}: {old}",
+            "-", f"add: {key}", f"{key}: {old+1}"] in records
+PY
+}
+
+@test "group-create 名稱、GID 或 SID 已占用時不寫入" {
+    for conflict in cn uid gid sid; do group_rejected "$conflict"; done
+}
+
+@test "group-create 其他 sambaUnixIdPool 項目占用相同 GID 時停止且不寫入" {
+    group_rejected other_pool
+}
+
+group_at_limit() {
+    group_fixture "$1"
+    run lu group-create --group "$G" --yes
+    [ "$status" -eq 0 ]
+    [ "$(attr "$D" gidNumber)" = 1000003 ]
+    group_rechecked
+}
+
+@test "group-create GID 等於 minid 時可以建立群組" {
+    group_at_limit minid
+}
+
+@test "group-create GID 等於 maxid 時可以建立群組" {
+    group_at_limit maxid
+}
+
+@test "group-create GID 越界或 sambaDomain 非唯一時不寫入" {
+    for case_name in low high none multiple; do group_rejected "$case_name"; done
+}
+
+@test "group-create 任一編號舊值不符時停止" {
+    sed -i '2i\sed -i "$RACE" "$FAKE_LDAP"' "$T/bin/ldapmodify"
+    for old in 1000003 1010; do
+        group_fixture
+        export RACE="s/\"$old\"/\"$((old+9))\"/g"
+        run lu group-create --group "$G" --yes
+        [ "$status" -ne 0 ]
+        grep -q '^ldapmodify ' "$FAKE_LDAP_LOG"
+        not grep -q '^ldapadd ' "$FAKE_LDAP_LOG"
+        not has_dn "$D"
+        if [ "$old" = 1010 ]; then
+            [ "$(attr "$DOMAIN_DN" sambaNextUserRid)" = 1019 ]
+            [ "$(attr "$POOL" gidNumber)" = 1000004 ]
+            [[ "$output" == *"GID 1000003 已取用"*"沒有建立群組"* ]]
+        else
+            [ "$(attr "$POOL" gidNumber)" = 1000012 ]
+        fi
+    done
+}
+
+@test "group-create 建立後查不到群組時回報失敗" {
+    group_fixture
+    export BEFORE_ADD="$T/before"
+    sed -i '2i\if grep -q "^ldapadd " "$FAKE_LDAP_LOG"; then export FAKE_LDAP="$BEFORE_ADD"; fi' "$T/bin/ldapsearch"
+    run lu group-create --group "$G" --yes
+    [ "$status" -ne 0 ]
+    has_dn "$D"
+    group_rechecked
+}
+
+group_mismatch() {
+    group_fixture
+    export CHANGE_FIELD="s/^$1: .*/$1: $2/"
+    sed -i 's/^exec /sed "$CHANGE_FIELD" | exec /' "$T/bin/ldapadd"
+    run lu group-create --group "$G" --yes
+    [ "$status" -ne 0 ]
+    [ "$(attr "$D" "$1")" = "$2" ]
+    group_rechecked
+}
+
+@test "group-create 建立後 displayName 不符時回報失敗" {
+    group_mismatch displayName unexpected
+}
+
+@test "group-create 建立後 sambaGroupType 不符時回報失敗" {
+    group_mismatch sambaGroupType 4
+}
+
+@test "group-create dry-run 顯示預計 GID 和 SID 且不寫入" {
+    group_fixture
+    run lu group-create --group "$G" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *1000003* && "$output" == *"$SID-1010"* ]]
+    [[ "$output" != *"$FAKE_ADMIN_PW"* ]]
+    group_unchanged
+}
+
+@test "group-create 沿用 LDAPS、憑證驗證與密碼檔且不洩漏密碼" {
+    group_fixture
+    sed -i '2i\[[ "$LDAPTLS_REQCERT" == demand && " $* " == *" -H ldaps://"* && " $* " == *" -y "* ]] || exit 1' "$T/bin/ldap"{search,modify,add}
+    run lu group-create --group "$G" --yes --tls-reqcert demand
+    [ "$status" -eq 0 ]
+    has_dn "$D"
+    [[ "$output" != *"$FAKE_ADMIN_PW"* ]]
+    not grep -Fq -e PASSWORD-ON-CMDLINE -e "$FAKE_ADMIN_PW" "$FAKE_LDAP_LOG"
+}
+
+@test "group-create 拒絕格式不合法的群組名稱" {
+    local name
+    for name in bad/name é ａ; do
+        run lu group-create --group "$name" --yes
+        [ "$status" -ne 0 ]
+        [[ "$output" == *群組名稱不合法* ]]
+    done
     [ ! -s "$FAKE_LDAP_LOG" ]
 }
