@@ -798,7 +798,7 @@ fi
 fetch_nas
 parse_dhcp
 if [ -n "${C[SSH_CONF]}" ]; then cp "${C[SSH_CONF]}" "$WORK/ssh.orig"; else : > "$WORK/ssh.orig"; fi
-cp "$WORK/ssh.orig" "$WORK/ssh.new"
+cat "$WORK/ssh.orig" > "$WORK/ssh.new"
 if [ -n "${C[HOSTS_LIST]}" ]; then cp "${C[HOSTS_LIST]}" "$WORK/hl.orig"; else : > "$WORK/hl.orig"; fi
 pairs "$WORK/lab.hosts" > "$WORK/dns.pairs"
 FAILS=()
