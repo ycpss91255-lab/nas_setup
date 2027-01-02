@@ -12,6 +12,9 @@ import time
 WAIT = float(os.environ.get('VPN_PROBE_WAIT', '1.1'))
 ROUNDS = 3
 LIMIT = 4096
+SPECIAL = [ipaddress.IPv4Network(item) for item in (
+    '0.0.0.0/8', '169.254.0.0/16', '192.0.0.0/24', '192.0.2.0/24', '198.18.0.0/15',
+    '198.51.100.0/24', '203.0.113.0/24', '240.0.0.0/4')]
 
 
 def system_language():
@@ -93,14 +96,14 @@ def targets(value):
     chosen = {}
     for item in value.split(','):
         try:
-            network = ipaddress.IPv4Network(item, strict=False)
+            network = ipaddress.IPv4Network(item)
         except ValueError:
             die(f'not an IPv4 address or network: {item}', f'不是 IPv4 位址或網段：{item}')
-        if not network.is_private:
+        if not network.is_private or any(network.overlaps(special) for special in SPECIAL):
             die(f'not a private address: {item}', f'不是私有位址：{item}')
         if network.num_addresses > LIMIT:
             die(f'network too large: {item}', f'網段太大：{item}')
-        explicit = '/' not in item
+        explicit = network.num_addresses == 1
         for address in network.hosts():
             chosen[address] = chosen.get(address, False) or explicit
         if len(chosen) > LIMIT:
@@ -138,9 +141,12 @@ def port_list():
     try:
         with open(path, encoding='utf-8') as handle:
             rows = [line.split() for line in handle if line.strip()]
-        return [(proto, int(port), group, name) for proto, port, group, name in rows]
+        ports = [(proto, int(port), group, name) for proto, port, group, name in rows]
     except (OSError, ValueError):
+        ports = []
+    if not any(group == 'vpn' for _, _, group, _ in ports):
         die(f'cannot read port list {path}', f'讀不到 port 清單 {path}')
+    return ports
 
 
 def udp(address, port):
@@ -176,12 +182,20 @@ def tcp(address, port):
             return 'error'
 
 
-def neighbour(address):
+def ip_output(*arguments):
     try:
-        shown = subprocess.run(['ip', '-4', 'neigh', 'show', address], capture_output=True, text=True, timeout=10)
+        shown = subprocess.run(['ip', '-4', *arguments], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
+        return None
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def absent(address):
+    route = ip_output('route', 'get', address)
+    if route is None or ' via ' in f' {route} ':
         return False
-    return 'lladdr' in shown.stdout
+    neighbour = ip_output('neigh', 'show', address)
+    return neighbour is not None and 'lladdr' not in neighbour
 
 
 def probe(address, ports, controls):
@@ -212,6 +226,8 @@ def probe(address, ports, controls):
         elif proto == 'tcp':
             if connected[port] == 'reply':
                 found.append(name)
+            elif connected[port] != 'closed':
+                unknown = True
         elif 'reply' in seen[port]:
             found.append(name)
         elif 'closed' not in seen[port]:
@@ -243,33 +259,34 @@ def main(arguments):
     def visit(target):
         address, explicit = target
         result = probe(address, ports, controls)
-        if explicit or result['answered'] or neighbour(address):
+        if explicit or result['answered'] or not absent(address):
             return address, result
         return None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
         results = [item for item in pool.map(visit, chosen) if item]
+    omitted = len(chosen) - len(results)
 
     rows, permitted = [], []
     count = {'found': 0, 'suspicious': 0, 'none': 0, 'unknown': 0}
+    exceptions = 0
     for address, result in results:
-        found = [name for name in result['found'] if not allowed(rules, address, name)]
-        suspicious = [name for name in result['suspicious'] if not allowed(rules, address, name)]
-        permitted += [f'{address}  {name}' for name in result['found'] + result['suspicious']
-                      if allowed(rules, address, name)]
-        note = ''
-        if found:
-            key, status, kinds = 'found', text('found', '有'), found
-        elif suspicious:
-            key, status, kinds = 'suspicious', text('suspicious', '可疑'), suspicious
+        seen = result['found'] + result['suspicious']
+        accepted = [name for name in seen if allowed(rules, address, name)]
+        permitted += [f'{address}  {name}' for name in accepted]
+        exceptions += len(accepted) < len(seen)
+        note = text('allowed', '已允許') if seen and len(accepted) == len(seen) else ''
+        if result['found']:
+            key, status, kinds = 'found', text('found', '有'), result['found']
+        elif result['suspicious']:
+            key, status, kinds = 'suspicious', text('suspicious', '可疑'), result['suspicious']
         else:
             key, status, kinds = 'none', text('not seen', '沒看到'), []
             if result['unknown']:
                 count['unknown'] += 1
-                note = text('undetermined: probes got no answer (blocked by a firewall, or offline)',
-                            '無法判斷：探測沒有回應（被防火牆擋住或離線）')
-            elif result['found'] or result['suspicious']:
-                note = text('only allowed items', '只有允許的項目')
+                exceptions += 1
+                note = text('undetermined: some probes got no answer (blocked by a firewall, or offline)',
+                            '無法判斷：部分探測沒有回應（被防火牆擋住或離線）')
             else:
                 note = text('probed ports are closed', '探測的 port 都關閉')
         count[key] += 1
@@ -283,12 +300,15 @@ def main(arguments):
     print('\n'.join(rows) or text('none', '無'))
     print('\n## ' + text('Allowed', '已允許'))
     print('\n'.join(permitted) or text('none', '無'))
+    if omitted:
+        print('\n' + text(f'{omitted} addresses had no answer and no neighbour entry, not listed',
+                          f'{omitted} 個位址沒有回應也沒有鄰居紀錄，未列出'))
     total, found, suspicious, none, unknown = (len(rows), count['found'], count['suspicious'],
                                                count['none'], count['unknown'])
     print('\n' + text(
         f'{total} devices: {found} found, {suspicious} suspicious, {none} not seen ({unknown} undetermined)',
         f'總共 {total} 台，有 {found} 台，可疑 {suspicious} 台，沒看到 {none} 台（其中無法判斷 {unknown} 台）'))
-    return 0 if total and not (found or suspicious or unknown) else 1
+    return 0 if total and not exceptions else 1
 
 
 if __name__ == '__main__':

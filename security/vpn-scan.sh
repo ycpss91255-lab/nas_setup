@@ -13,7 +13,7 @@ IMAGES='(^|[^a-z0-9])(tailscale|derper|headscale|wireguard|wg-easy|amneziawg|ope
 KINDS='wireguard|amneziawg|ovpn|tun|ppp|ipip|gre|gretap|sit|vti|vti6|ip6tnl|xfrm|l2tp'
 DEFAULTS='tunl0|gre0|gretap0|erspan0|sit0|ip6tnl0|ip_vti0|ip6_vti0|ip6gre0'
 declare -A PORTS=()
-while read -r proto port group _; do
+while read -r proto port group _ || [[ $proto ]]; do
     [[ $group == vpn ]] && PORTS[$proto:$port]=1
 done < "$(dirname -- "${BASH_SOURCE[0]}")/vpn-ports.conf"
 (( ${#PORTS[@]} )) || { echo '讀不到 port 清單' >&2; exit 1; }
