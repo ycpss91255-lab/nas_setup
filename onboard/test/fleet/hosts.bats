@@ -24,7 +24,7 @@ r() { ssh -i "$K" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o
     run f host-a,host-b,host-c --allow-groups grp-a,grp-b
     echo "$output"
     [ "$status" -eq 2 ]
-    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output" | grep '^- ')"
     grep -q 'host-c.*bob' <<< "$dev"
     grep -q 'host-c.*NOPASSWD' <<< "$dev"
     grep -q 'host-c.*ghost' <<< "$dev"
