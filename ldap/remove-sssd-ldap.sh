@@ -21,6 +21,7 @@
 #   - 刪除 /etc/sudoers.d/90-ldap-groups
 #   - 刪除 /etc/sssd/sssd.conf(裡面有查詢帳號密碼)與 sssd 快取(含離線登入用的密碼雜湊);
 #     安裝前就有別的 sssd.conf 時還原它,原本有啟用 sssd 就重新啟用
+#   - 刪除 install-ldap-ca.sh 在 /var/lib/install-ldap-ca 留下的 sssd.conf 備份
 # 不會做的事:移除套件、刪除 /home 底下 LDAP 使用者的家目錄。
 #
 # 參數
@@ -45,6 +46,7 @@ SSS_CACHE_DIRS=(/var/lib/sss/db /var/lib/sss/mc)
 KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
 KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
 KEY_STAMPS="/var/lib/ldap-offline-key"
+CA_STATE_DIR="/var/lib/install-ldap-ca"
 
 ASSUME_YES=0
 ARG_HOSTS=()
@@ -108,6 +110,7 @@ remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
     remove_key_check
     remove_home_perms
+    rm -f "$CA_STATE_DIR"/*/_etc_sssd_sssd.conf
     if [ ! -f "$STATE_FILE" ] && ! is_managed "$SSSD_CONF"; then
         log "$(hostname) 沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"
         return 0
