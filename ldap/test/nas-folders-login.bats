@@ -37,7 +37,7 @@ group_env() {
     printf 'nas 127.0.0.1\nshared lab-share nas-lab-share\nshared public-share nas-public-share\nlink lab-share nas-share\n' > "$S/conf"
     useradd -M -u 1000001 -g 1000000 -d /home/a.lin a.lin
     sed -i '/^a\.lin:/d' /etc/passwd
-    printf '#!/bin/sh\ncase "$1 $2 $3" in "-s sss passwd") echo "$4:*:1000001:1000000:x:/home/$4:/bin/bash"; exit ;; esac\nexec /usr/bin/getent "$@"\n' > "$S/bin/getent"
+    printf '#!/bin/sh\ncase "$1 $2 $3" in "-s sss passwd") echo "$4:*:1000001:1000000:x:/home/$4:/bin/bash"; exit ;; "-s sss group") exec /usr/bin/getent group "$4" ;; esac\nexec /usr/bin/getent "$@"\n' > "$S/bin/getent"
     printf '#!/bin/sh\necho 1000000\n' > "$S/bin/id"; chmod +x "$S/bin/id"
     printf '#!/bin/sh\necho "$*" >> "%s/syslog"\n' "$S" > "$S/bin/logger"; chmod +x "$S/bin/logger"
     bash -c 'source /repo/ldap/install-nas-folders.sh
@@ -92,4 +92,13 @@ links() { (cd /home/a.lin && for l in nas-lab-share nas-public-share nas-share; 
     login a.lin
     [ "$(links)" = "nas-lab-share nas-public-share " ]
     grep -q '查不到群組' "$S/syslog"
+}
+
+@test "登入:群組只查 LDAP,本機同名群組不算數" {
+    group_env
+    sed -i 's|exec /usr/bin/getent group "$4"|echo "$4:*:1000000:"; exit|' "$S/bin/getent"
+    sed -i 's|^exec /usr/bin/getent "\$@"|[ "$1" = group ] \&\& { echo "$2:*:4000:"; exit; }\n&|' "$S/bin/getent"
+    groups_of "lab-share lgrp-other"
+    login a.lin
+    [ "$(links)" = "nas-lab-share nas-public-share nas-share " ]
 }

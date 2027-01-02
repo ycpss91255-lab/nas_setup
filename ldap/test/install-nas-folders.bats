@@ -180,6 +180,7 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
 
 three() { mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share; }
 groups_conf() { grep -v '^#' /etc/nas-folders-groups.conf; }
+sss_groups() { stub getent '[ "$1 $2 $3" = "-s sss group" ] && exec /usr/bin/getent group "$4"; exec /usr/bin/getent "$@"'; }
 both() { inst --shared lab-share:nas-lab-share --shared public-share:nas-public-share "$@"; }
 
 @test "install-nas-folders:--shared-group 寫入對照檔,群組名稱可含空白" {
@@ -252,6 +253,7 @@ both() { inst --shared lab-share:nas-lab-share --shared public-share:nas-public-
     three
     groupadd -g 1999991 grp-no
     useradd -M -d /home/ldapc -u 1999990 ldapc
+    sss_groups
     run both --extra-link lab-share:nas-share --shared-group lab-share:grp-no
     [ "$status" -eq 0 ]
     run bash /repo/ldap/install-nas-folders.sh check ldapc
