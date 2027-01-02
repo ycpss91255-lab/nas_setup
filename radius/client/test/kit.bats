@@ -201,6 +201,15 @@ FILES
     [ "$(pdftohtml -xml -i -stdout "$T/kit/README.pdf" | grep -oE 'href="README.html#[0-9]+"|href="[^"]*#[0-9]+"' | wc -l)" -ge 24 ] || { echo "大綱連結不能點"; false; }
 }
 
+@test "PDF 的錨點名稱只用英數字，Edge 等照排序查名稱的閱讀器才跳得到" {
+    export KIT_REAL_PDF=1
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
+    names="$(pdfinfo -dests "$T/kit/README.pdf" | sed -n 's/^[^"]*"\(.*\)"$/\1/p')"
+    [ "$(grep -c . <<< "$names")" -ge 19 ] || { echo "讀不到錨點名稱"; false; }
+    ! LC_ALL=C grep '[^ -~]' <<< "$names"
+}
+
 small_guide() {
     mkdir -p "$T/guide/macOS與iPhone"
     printf '# 總覽\n\nYOUR_SSID %s\n\n[Mac 說明](macOS與iPhone/note.md#x)、[macOS與iPhone/note.md](macOS與iPhone/note.md)、[本頁](#總覽)、[網站](https://example.org/)。\n' "$(fp)" > "$T/guide/README.md"
