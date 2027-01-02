@@ -19,6 +19,8 @@ TEMPLATE = os.environ.get("ZBX_TEMPLATE", "Linux by Prom")
 HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 DISK_FULL_TAG = {"tag": "lab-mail", "value": "disk-full"}
 DISK_TRIGGER = "Linux: FS [{#FSNAME}]: Space is critically low"
+DISK_FULL_MACRO = "{$VFS.FS.PUSED.MAX.CRIT}"
+DISK_FULL_PERCENT = "80"
 HISTORY = os.environ.get("ZBX_HISTORY", "7d")
 TRENDS = os.environ.get("ZBX_TRENDS", "365d")
 GROUP_PREFIX = "Nodes/"
@@ -374,6 +376,12 @@ def mail_disk_full(auth, tplid):
         "recovery_expression": (f'max(/{TEMPLATE}/vfs.fs.pused[node_exporter,"{{#FSNAME}}"],15m)'
                                 '<{$VFS.FS.PUSED.MAX.CRIT:"{#FSNAME}"}-5'),
     }, auth)
+    macro = call("usermacro.get", {"output": ["hostmacroid", "value"], "hostids": [tplid],
+                                   "filter": {"macro": DISK_FULL_MACRO}}, auth)
+    if not macro:
+        call("usermacro.create", {"hostid": tplid, "macro": DISK_FULL_MACRO, "value": DISK_FULL_PERCENT}, auth)
+    elif macro[0]["value"] != DISK_FULL_PERCENT:
+        call("usermacro.update", {"hostmacroid": macro[0]["hostmacroid"], "value": DISK_FULL_PERCENT}, auth)
 
 
 def wait_api():
