@@ -319,6 +319,7 @@ id <管理帳號>
 - `apthold` 確認 APT 和 snap 已[停止自動更新](#停止自動更新)，可用 `--skip apthold` 跳過
 - `language` 確認[主機語言](#主機語言)是英文，可用 `--skip language` 跳過
 - `dockergc` 確認 [Docker 空間清理](#docker-空間清理)已啟用，可用 `--skip dockergc` 跳過
+- `noise`、`sshdlog`、`mdns` 分別用 `host-noise.sh check`、`sshd-log.sh check`、`mdns.sh check` 檢查[主機降噪](#主機降噪)、[SSH 公鑰拒絕紀錄](#記錄被拒絕的-ssh-公鑰)和 [mDNS](#mdns),可各自用 `--skip` 跳過。`host-noise.sh check` 列出可套用的項目時算有問題。`onboard.sh` 對 `jump` 類別會跳過 `mdns`;手動在跳板機執行 `verify.sh` 要加 `--skip mdns`
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載，類別設定應該掛的資料夾沒有缺少，來源是設定的 NAS，實際掛載和 `/etc/fstab` 一致;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker:rootful socket 沒有 LDAP 群組的 ACL;rootless 用 `install-rootless-docker.sh check` 檢查(有 `LDAP_CHECK_USER` 時也確認該帳號碰不到 rootful socket、自己的 daemon 有回應),`--rootless no` 的類別確認沒有 rootless 設定
