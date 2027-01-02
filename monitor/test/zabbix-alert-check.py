@@ -128,7 +128,12 @@ def seed():
             time.sleep(3)
     groups = [{"groupid": call("hostgroup.create", {"name": name}, auth)["groupids"][0]}
               for name in ("Nodes/lab", "Other", "Services")]
-    call("host.create", {"host": "node-1", "groups": groups[:2]}, auth)
+    hostid = call("host.create", {"host": "node-1", "groups": groups[:2]}, auth)["hostids"][0]
+    call("item.create", {"hostid": hostid, "name": "Seed", "key_": "seed", "type": "2", "value_type": "3"}, auth)
+    parent = call("trigger.create", {"description": "Seed dependency", "expression": "last(/node-1/seed)=1"},
+                  auth)["triggerids"][0]
+    call("trigger.create", {"description": "Seed host down", "expression": "last(/node-1/seed)=0",
+                            "tags": [HOST_DOWN_TAG], "dependencies": [{"triggerid": parent}]}, auth)
     guest = call("user.get", {"output": ["userid"], "filter": {"username": "guest"}}, auth)[0]
     group = call("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": "Guests"}}, auth)[0]
     call("dashboard.update", {"dashboardid": "1", "name": "Custom view", "private": "1",
@@ -190,9 +195,10 @@ def snapshot(auth):
     items = call("item.get", {"hostids": list(owners), "output": ["hostid", "key_", "status"]}, auth)
     data["item"] = [{"host": owners[i["hostid"]], "key_": i["key_"], "status": i["status"]} for i in items]
     triggers = call("trigger.get", {"hostids": list(owners), "output": ["description", "status"],
-                                    "selectHosts": ["host"]}, auth)
+                                    "selectHosts": ["host"],
+                                    "selectDependencies": ["description"]}, auth)
     data["trigger"] = [{"hosts": [h["host"] for h in t["hosts"]], "description": t["description"],
-                        "status": t["status"]} for t in triggers]
+                        "status": t["status"], "dependencies": t["dependencies"]} for t in triggers]
     for dashboard in data["dashboard"]:
         for page in dashboard["pages"]:
             for widget in page["widgets"]:
@@ -258,7 +264,8 @@ def check_config(auth):
     if len(down) < 2:
         errors.append(f"host down triggers: {down}, want template and host")
     for t in down:
-        if [d["description"] for d in t["dependencies"]] != [unstable]:
+        seeded = ["Seed dependency"] if t["description"] == "Seed host down" else []
+        if sorted(d["description"] for d in t["dependencies"]) != sorted([unstable] + seeded):
             errors.append(f"host down trigger does not depend on {unstable}: {t}")
     nas = host(auth, "NAS")
     if not nas:
