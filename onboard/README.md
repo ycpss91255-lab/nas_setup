@@ -19,6 +19,7 @@
 - [使用者設定 SSH key](#使用者設定-ssh-key)
 - [參考](#參考)
   - [步驟與腳本](#步驟與腳本)
+  - [還原單一步驟](#還原單一步驟)
   - [參數](#參數)
   - [設定檔](#設定檔)
   - [機器類別](#機器類別)
@@ -445,7 +446,21 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 - `rootless`:`engine` 步驟裝好官方的 `docker-ce-rootless-extras` 後不用準備。`engine` 跳過、又連不到 docker.com 的 docker-ce 機器,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
-失敗時不會自動回復前面完成的步驟。修改前留存的 `*.bak-<日期>` 可供手動還原。移除 Tailscale 會直接刪除節點金鑰，不留備份。
+失敗時不會自動回復前面完成的步驟。管理帳號設定（`admin-account.sh`）、管理帳號改名（`admin-rename.sh`）、管理金鑰輪替（`admin-key.sh`）及 `host-noise.sh` 的 `cloudinit-logrotate` 仍會留存 `*.bak-<日期>` 供手動還原。移除 Tailscale 會直接刪除節點金鑰，不留備份。
+
+### 還原單一步驟
+
+以下腳本的 `here` 在第一次修改各個檔案或狀態前，會將原狀記錄在目標機器的 `/var/lib/onboard/restore/<腳本名不含 .sh>/`。重跑時只補記新修改的項目。同一輪內，即使管理者又改過已記錄的檔案，記錄仍保留第一次修改前的內容。無須修改或使用 `--dry-run` 時不建立記錄。
+
+`restore` 全部成功後會刪除記錄，下一輪 `here` 會重新記錄當時的設定。還原失敗時保留記錄，排除問題後可重試。沒有記錄表示本輪尚未修改任何可還原的項目，`restore` 會報錯並停止。
+
+透過遠端上線的機器沒有 repo，請先在該機器上取得與上線時相同版本的 `onboard/` 資料夾，再執行下列指令。
+
+| 在目標機器執行 | 還原範圍 |
+|---|---|
+| `sudo bash onboard/hostname.sh restore` | 原本的主機名稱、`/etc/hosts` 與 cloud-init 設定 |
+| `sudo bash onboard/time-sync.sh restore` | chrony 或 systemd-timesyncd 的設定、校時來源與服務狀態。服務已不存在時會警告並跳過該服務 |
+| `sudo bash onboard/docker-engine.sh restore` | 還原 apt 來源、金鑰、pin 與舊格式 `.list`。不動套件與服務；要換回原本的套件需另外處理 |
 
 ### 參數
 
@@ -631,7 +646,7 @@ Ubuntu 26.04 的 sssd 每次啟動都會由 systemd 對 `/etc/sssd` 執行 `chow
 
 ### 升級 Docker (`engine`)
 
-只要還有舊格式的 Docker `.list`，即使已有 `docker.sources`，`check` 也會逐一列出舊檔並回報 NG。請在專案根目錄執行 `sudo bash onboard/docker-engine.sh here`。腳本會在首次更新套件清單前將舊檔移到 `/var/backups/docker-apt-*`，再建立 `docker.sources`。若中途失敗，Docker 來源可能暫時無法使用。排除錯誤後，重跑同一指令即可重建來源。
+只要還有舊格式的 Docker `.list`，即使已有 `docker.sources`，`check` 也會逐一列出舊檔並回報 NG。請在專案根目錄執行 `sudo bash onboard/docker-engine.sh here`。腳本會在首次更新套件清單前記錄並刪除舊檔，再建立 `docker.sources`。若中途失敗，Docker 來源可能暫時無法使用。排除錯誤後，重跑同一指令即可重建來源。
 
 `here` 不升級已裝的套件。升級時依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。升級期間 rootful Docker 可能會重啟一次。
 
