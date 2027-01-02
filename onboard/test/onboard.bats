@@ -1269,3 +1269,30 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$status" -eq 0 ]
     grep -Eq '^onboard/verify\.sh .*--device-group example-group( |$)' "$T/log/steps"
 }
+
+@test "onboard here:SHARED_GROUPS 只把這台有掛的共用資料夾傳給 install-nas-folders" {
+    sed -i 's/^SHARED=.*/SHARED=lab-share:nas-lab-share,public-share:nas-public-share/' "$T/onboard.conf"
+    echo 'SHARED_GROUPS=lab-share:grp-a,lab-share:Grp B,other:grp-x' >> "$T/onboard.conf"
+    run h --class cluster
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-nas-folders.sh install .*--shared-group lab-share:grp-a --shared-group lab-share:Grp B --yes' "$T/log/steps"
+    ! grep -q 'other:grp-x' "$T/log/steps" || false
+}
+
+@test "onboard here:SHARED_GROUPS 格式不對就停下" {
+    echo 'SHARED_GROUPS=grp-a' >> "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *SHARED_GROUPS* ]]
+}
+
+@test "onboard here:主機上原本就掛著的共用資料夾也套用 SHARED_GROUPS" {
+    sed -i 's/^SHARED=.*/SHARED=public-share:nas-public-share/' "$T/onboard.conf"
+    echo 'SHARED_GROUPS=lab-share:grp-a' >> "$T/onboard.conf"
+    printf 'personal homes nas-home\nshared lab-share nas-lab-share\n' > /etc/nas-folders.conf
+    run h --class cluster --from folders --until folders
+    rm -f /etc/nas-folders.conf
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-nas-folders.sh install .*--shared-group lab-share:grp-a' "$T/log/steps"
+}

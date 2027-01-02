@@ -230,6 +230,30 @@ assert u['hostgroup_rights']==[], u"
     [ -z "$found" ] || { echo "$found"; false; }
 }
 
+@test "access: team+other 把主機加入 Nodes/team 和 Nodes/other" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    sed -i 's/access: team/access: team+other/' "$NODES_FILE"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+g=d['groups']
+h=find('host.create', host='big-1')[0]
+assert sorted(x['groupid'] for x in h['groups'])==sorted([g['Nodes/team'], g['Nodes/other']]), h['groups']"
+}
+
+@test "access 標籤含空名稱或 + 前後有空白時停止建立主機" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    cp "$NODES_FILE" "$NODES_FILE.orig"
+    for label in team++other +team team+ 'team +other' 'team + other'; do
+        sed "s/access: team/access: $label/" "$NODES_FILE.orig" > "$NODES_FILE"
+        run_setup
+        q "assert d['exit']==1, d['exit']
+assert not find('host.create')"
+    done
+}
+
 @test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
     write_team
     run_setup
@@ -296,4 +320,27 @@ assert not find("item.delete") and not find("item.create", hostid="11", name="No
 assert len(find("item.update", itemid="82", name="Node exporter TCP", delay="1m"))==1
 assert not any(t["description"].startswith("Host down:") for t in find("trigger.create"))'
     check_host_down_trigger "find('trigger.update', triggerid='83')"
+}
+
+@test "磁碟超過 90% 的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("triggerprototype.update", triggerid="90")
+assert len(found)==1, found
+t=found[0]
+assert t["tags"]==[{"tag":"scope","value":"capacity"},{"tag":"lab-mail","value":"disk-full"}], t
+assert t["recovery_mode"]=="1", t
+assert t["recovery_expression"]==("max(/Linux by Prom/vfs.fs.pused[node_exporter,\"{#FSNAME}\"],15m)"
+    "<{$VFS.FS.PUSED.MAX.CRIT:\"{#FSNAME}\"}-5"), t
+assert set(t)=={"triggerid","tags","recovery_mode","recovery_expression"}, t'
+}
+
+@test "範本沒有磁碟 trigger 時警告，其他設定照做" {
+    write_team
+    export FAKE_NO_DISK=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: "*"Space is critically low"* ]]
+    q 'assert d["exit"]==0 and not find("triggerprototype.update"), d["exit"]'
 }
