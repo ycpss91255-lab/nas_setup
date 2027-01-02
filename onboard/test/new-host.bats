@@ -488,7 +488,7 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin field-admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless field-deploy docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
@@ -671,4 +671,28 @@ L
         cp "$T/keep" "$T/add-host.conf"
     done
     [ ! -s "$T/log/steps" ]
+}
+
+field() {
+    printf 'FIELD_DEPLOY_USER=shipper\n' >> "$T/onboard.conf"
+    nh --class gpu --yes --field "$@" box-01 02:00:00:00:00:01
+}
+
+@test "new-host:--field 缺管理帳號名或公鑰時,什麼都還沒改就停下" {
+    for a in "--field-admin fieldop" "--field-pubkey $T/key.pub"; do
+        run field $a
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"--field-admin"* ]]
+        [ -z "$(steps)" ]
+    done
+}
+
+@test "new-host:場域參數帶給 onboard" {
+    run field --field-admin fieldop --field-pubkey "$T/key.pub" --field-deploy-pubkey "$T/key.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    o="$(grep '^onboard ' "$T/log/steps")"
+    for a in "--field " "--field-admin fieldop" "--field-pubkey $T/key.pub" "--field-deploy-pubkey $T/key.pub"; do
+        [[ "$o " == *"$a"* ]]
+    done
 }

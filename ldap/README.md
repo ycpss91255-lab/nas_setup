@@ -262,17 +262,17 @@ sudo docker rm -f <容器>
 
 ### 場域主機:離線不過期
 
-帶到場域、長時間連不到 NAS 的主機用 `--offline-days 0`(onboard 的 `field` 類別會自動帶，見 [機器類別](../onboard/README.md#機器類別))。其他主機維持 30 天。
+帶到場域、長時間連不到 NAS 的主機用 `--offline-days 0`(onboard 的 `--field` 或 `field` 類別會自動帶，見 [場域主機](../onboard/FIELD.md))。其他主機維持 30 天。
 
 - 連不到 NAS 時，之前在這台**連得到 NAS 時**登入過的 LDAP 使用者，離線多久都能登入(密碼與 SSH 公鑰)。沒登入過的人登不進去。
 - 離線期間收不到 NAS 的帳號變更。要撤銷權限的人，帶出去前先處理好。
 - 連回 NAS 後，刪除帳號與移出群組才生效。要撤銷權限就刪帳號或移出群組，不要只停用。刪帳號後再對這台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。只移出群組時，在這台連得到 NAS 時跑 `sudo sss_cache -u <帳號>` 和 `id <帳號>` 更新快取，確認後才能再帶出去。
-- 本機管理帳號不受期限影響，但 SSH 只接受 `SUBNET` 連入(見 [onboard 設定檔](../onboard/README.md#設定檔))。場域網段不同時，只能接螢幕鍵盤登入。
-- 重跑 `install-sssd-ldap.sh` 沒帶 `--offline-days 0` 會改回 30 天。`install-all.sh` 不帶這個參數，場域主機用 onboard 的 `field` 類別重跑。
+- 實驗室管理帳號不受期限影響，但 SSH 只接受 `SUBNET` 連入。場域網段不同時，用[場域管理帳號](../onboard/FIELD.md#管理帳號)登入。
+- 重跑 `install-sssd-ldap.sh` 沒帶 `--offline-days 0` 會改回 30 天。`install-all.sh` 不帶這個參數，場域主機用 onboard 的 `--field` 重跑。
 
 **帶出去前的檢查清單**(在實驗室、連得到 NAS 時做):
 
-1. 用 `field` 類別跑完 onboard,`verify` 通過。
+1. 加 `--field` 跑完 onboard,`verify` 通過。
 2. `sssd.conf` 的 `[pam]` 是 `offline_credentials_expiration = 0`,`/etc/sssd/conf.d/` 沒有覆寫它的片段。
 3. 每個要用的人用自己的帳號在這台登入一次。用公鑰的人先把公鑰放進這台的 `~/.ssh/authorized_keys`。離線時要用密碼或 `sudo` 的人，這次要用密碼登入(公鑰登入不會留下密碼快取)。
 4. 拔掉網路(或擋掉 NAS)實測一次：上面的人登得進去。
