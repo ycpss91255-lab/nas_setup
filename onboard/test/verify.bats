@@ -385,7 +385,7 @@ folders_here() {
     perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
     setfacl -m g:4242:rw /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,sysclean,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock
     echo "$output"
     [ "$status" -ne 0 ]
@@ -397,7 +397,7 @@ folders_here() {
     perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
     chown root:root /run/docker.sock; chmod 660 /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,sysclean,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock
     echo "$output"
     [ "$status" -ne 0 ]
@@ -412,7 +412,7 @@ folders_here() {
     useradd -M -u 1000009 vldap
     usermod -aG docker vldap
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,sysclean,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock; userdel vldap
     echo "$output"
     [ "$status" -ne 0 ]
@@ -425,7 +425,7 @@ folders_here() {
     chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
     stub getfacl 'exit 1'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,sysclean,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock
     echo "$output"
     [ "$status" -ne 0 ]
@@ -478,7 +478,7 @@ vdocker() {
 }
 vdocker_run() {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,sysclean,rootless,syslog,hostaudit,monitor,audit
     rm -f /run/docker.sock; cat "$T/group.orig" > /etc/group; rm -rf /etc/sssd
     echo "$output"
 }
@@ -499,7 +499,7 @@ add_ghost() {
     mkdir -p /etc/sssd
     printf '[domain/x]\nmin_id = 1000000\n' > /etc/sssd/sssd.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,sysclean,rootless,syslog,hostaudit,monitor,audit
     echo "$output"
     [ "$status" -eq 0 ]
     printf '[domain/x]\nmin_id = 1\n' > /etc/sssd/sssd.conf
@@ -513,7 +513,7 @@ add_ghost() {
     if getent group docker >/dev/null; then groupdel docker; fi
     rm -f /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,sysclean,rootless,syslog,hostaudit,monitor,audit
     cat "$T/group.orig" > /etc/group; [ ! -e "$T/gshadow.orig" ] || cat "$T/gshadow.orig" > /etc/gshadow
     echo "$output"
     [ "$status" -eq 0 ]
@@ -545,7 +545,7 @@ add_ghost() {
 
 @test "verify:dockergc 用 docker-gc.sh check 檢查，--skip dockergc 時不檢查" {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,sysclean,rootless,syslog,hostaudit,monitor,audit
     [[ "$output" == *"Docker，不需要清理"* ]]
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
         --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,sysclean,rootless,syslog,hostaudit,monitor,audit
