@@ -84,13 +84,13 @@
      - 選精簡配置時會跳出「不支援快照保證空間」的確認框,選「是」。
      - 權限只給管理員(建立精靈的預設就是只有管理員,不用改);不開資源回收筒;隱藏網路磁碟。
    - `monitor-data/zabbix`(資料庫)。
-   - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
+   - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`、`state/`(權限 `0700`,`setup` 和 `alert` 的狀態檔放這裡)。
 2. **上傳**。先準備實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA),見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
-   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
+   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix_state.py`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
    - **既有部署更新權限同步**。若網頁尚未驗證 LDAP 憑證，先完成下方的驗證步驟。
 
-     1. 停止 `zabbix-provision`，更新 NAS 上的 `zabbix-provision.py` 和 `zabbix-setup.py`，確認 `ldap-ca.pem` 可讀。
-     2. 在 Container Station 依 [compose.yaml](compose.yaml) 更新 `provision`，唯讀掛入 CA，填入與 `setup` 相同的 `LDAP_HOST`、`LDAP_PORT`，並依第 5 步設定 DNS。
+     1. 停止 `zabbix-provision`，建立 `Container/monitor/zabbix/state/`(權限 `0700`),更新 NAS 上的 `zabbix_state.py`、`zabbix-provision.py` 和 `zabbix-setup.py`，確認 `ldap-ca.pem` 可讀。
+     2. 在 Container Station 依 [compose.yaml](compose.yaml) 在 `setup` 加上 `zabbix_state.py` 和 `state/` 掛載,並更新 `provision`，唯讀掛入 CA，填入與 `setup` 相同的 `LDAP_HOST`、`LDAP_PORT`，並依第 5 步設定 DNS。
      3. 重建並執行 `setup`，確認 log 出現 `setup done`，讓網頁的更新週期改為每天。重建並啟動 `provision`，確認 log 有 `provisioned ...`，且沒有 `LDAP_HOST` 警告或 LDAP 連線錯誤。
 
    - **已經在跑的 Zabbix 改成驗證**請照以下順序操作。
@@ -249,13 +249,13 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只算一則) |
 | `cert` | 主機 `Lab certificates`(host group `Services`,和 DNS 共用 agent)。每個埠用 `web.certificate.get` 取得伺服器憑證，兩個 dependent item 分別取到期時間與驗證結果。到期前 60 天和 14 天、驗證結果不是 `valid`、連續 3 個檢查間隔取不到到期時間都會告警。另在 LDAP CA 到期前 180 天提醒。嚴重性 High，若 `ALERT_MIN_SEVERITY=disaster` 則用 Disaster |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
-| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink, certificates`(只納入有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`、`Lab certificates`，或事件標籤 `lab-mail` 等於 `host-down` 或 `disk-full`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
+| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink, certificates`(只納入有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`、`Lab certificates`，或事件標籤 `lab-mail` 等於 `host-down` 或 `disk-full`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。新舊名稱的 action 並存時會停用既有的舊 action。也會停用舊版的 `Lab mail` media type 與 action |
 | `all` | 上面五項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
 
 - 伺服器憑證的 trigger 名稱以 `Lab certificates: nas.example.test:636` 這樣的主機名稱和埠號開頭。正常跨過兩個門檻時，每個門檻各寄一次。`CERT_WARN_DAYS` 的 trigger 依賴 `CERT_CRIT_DAYS` 的 trigger，後者和驗證失敗的 trigger 都依賴同一埠的沒資料告警。沒資料用 `nodata()` 檢查 `cert.not_after[636]`，連不上或 JSONPath 取不到值都能發現。
 - `web.certificate.get` 只回傳伺服器憑證。`zabbix-alert` 跑 `cert` 時另外讀取公開 CA，把到期時間(Unix 秒數)寫入主機 macro `{$CA_NOT_AFTER}`，和 `{$CA_WARN_DAYS}` 一起用於 CA 告警。第一個埠至少要取得一次到期時間，CA trigger 才能判斷。換 CA 後要重跑 `cert` 才會更新。
 - 官方範本「Website certificate by Zabbix agent 2」的到期提醒是 Warning，低於這裡預設的 Average。主機不能改繼承來的 trigger 嚴重性，範本也沒有沒資料告警，所以另外建立 item 和 trigger。
-- 單獨跑 `syslog` 時，同名主機沒有管理 tag 會印出警告並排除。新舊 action 同時存在時保留新版、刪除舊版。
+- 單獨跑 `syslog` 時，同名主機沒有管理 tag 會印出警告並排除。只有舊名稱的 action 時會直接改名，移除時還原原名。
 - DNS 由 compose 裡的 `zabbix-agent`(Zabbix agent 2)去查，不用節點上的 agent，也不是 server 的 simple check:
   - Zabbix server 的 simple check 沒有 `net.dns`(8.0 實測回 `Unsupported item key.`),一定要經過 agent。
   - 節點沒有裝 Zabbix agent(只有 node-exporter);放在節點上還會跟著那台節點停機而誤報。
@@ -266,7 +266,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - `Services` host group 只有 Super admin 看得到。
 - `Lab DNS`、`NAS`、`Lab certificates` 建立時加 tag `managed-by=zabbix-alert`。已經有同名主機但沒有這個 tag 時，`zabbix-alert` 停止並報錯，不會接管別人建的主機;確定要交給它管，就在那台主機加上這個 tag。
 - `zabbix-alert` 開始前先檢查這次要管的主機(`dns` → `Lab DNS`、`nas` → `NAS`、`cert` → `Lab certificates`),有一台沒有 tag 就什麼都不做。
-- 有 tag 的主機由 `zabbix-alert` 全權管理：主機上不是從範本繼承的 item / trigger 都會同步成 `zabbix-alert` 的設定，**手動建在這台主機上的 item / trigger 會被刪掉**。手動連結的範本和它們的 item / trigger、其他介面，以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。要加自己的檢查，放在範本裡再連結。
+- 有 tag 的主機由 `zabbix-alert` 全權管理：主機上不是從範本繼承的 item / trigger 都會同步成 `zabbix-alert` 的設定，**套用前手動建立且不在設定中的 item / trigger 會被停用**。手動連結的範本和它們的 item / trigger、其他介面，以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。要加自己的檢查，放在範本裡再連結。
 
 ### 告警怎麼送(NAS Syslog)
 
@@ -365,15 +365,17 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 **已經在跑的 Zabbix 加上憑證告警**
 
 1. 把實驗室 LDAP CA 的 `ca.pem` 放到 `/share/Container/monitor/zabbix/ldap-ca.pem`(權限 0644)，確認 web、provision、agent、alert 都讀得到同一張公開憑證。不要上傳私鑰。
-2. 更新 `zabbix-alert.py`、`alertscripts/zabbix-syslog.sh`(權限 755)，在 `alert.env` 加上 `CERT_HOST` 等設定。在 Container Station 編輯應用程式，只更新 [compose.yaml](compose.yaml) 的 `agent`、`alert` 兩段，保留現場的 `setup` 設定。若整份替換，務必在套用前填回 `setup` 的 LDAP 設定和 `provision` 的 `LDAP_HOST`、`LDAP_PORT`，並先裝好 [HTTPS 入口](../zabbix-https/README.md#安裝)(8081 只聽 NAS 本機，沒裝就打不開網頁)。
+2. 確認 `state/` 可寫，更新 `zabbix_state.py`、`zabbix-alert.py`、`alertscripts/zabbix-syslog.sh`(權限 755)，在 `alert.env` 加上 `CERT_HOST` 等設定。在 Container Station 編輯應用程式，只更新 [compose.yaml](compose.yaml) 的 `agent`、`alert` 兩段，保留現場的 `setup` 設定。若整份替換，務必在套用前填回 `setup` 的 LDAP 設定和 `provision` 的 `LDAP_HOST`、`LDAP_PORT`，並先裝好 [HTTPS 入口](../zabbix-https/README.md#安裝)(8081 只聽 NAS 本機，沒裝就打不開網頁)。
 3. 在 Container Station 啟動 `zabbix-alert` 容器，預設跑 `all`(含 `cert` 和 `syslog`)。原本的 `Lab syslog: DNS, agent, uplink` 會改名、加入憑證主機。只跑 `cert` 不會更新 action。到「監測 → 最新資料」看 `Lab certificates`，確認到期時間和 NAS 上的一樣、驗證結果是 `valid`。
 4. 以後換 CA 時，更新 `ldap-ca.pem` 後強制重建 web、provision、agent，再用新容器跑 `cert`，確認 `zabbix-alert` 跑完並更新 `{$CA_NOT_AFTER}`。QNAP 的 docker 不在 PATH，SSH 到 NAS 後切到 Container Station 的應用程式資料夾，把 `<docker 路徑>` 換成 Container Station 的 docker 執行檔完整路徑，專案名稱以現場為準。執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml up -d --no-deps --force-recreate web provision agent`，等網頁可登入後執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps alert python -u /opt/zabbix/zabbix-alert.py cert`。若要從介面重跑，先重建掛入新檔案的容器，再啟動 `zabbix-alert`。
 
 **第一次部署告警**
 
-1. **先**上傳 `ldap-ca.pem`、`zabbix-alert.py`、`zabbix-setup.py`、`alertscripts/zabbix-syslog.sh`(權限 755)到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾,`zabbix-alert` 會警告 `is a directory` 並當成空設定;`secrets/admin_password` 變成資料夾時直接報錯),權限:
+1. **先**上傳 `ldap-ca.pem`、`zabbix_state.py`、`zabbix-alert.py`、`zabbix-setup.py`、`alertscripts/zabbix-syslog.sh`(權限 755)到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾,`zabbix-alert` 會警告 `is a directory` 並當成空設定;`secrets/admin_password` 變成資料夾時直接報錯),權限:
    ```sh
    cd /share/Container/monitor/zabbix
+   mkdir -p state
+   chmod 700 state
    chgrp administrators alert.env && chmod 640 alert.env
    ```
 2. NAS 沒有外網，映像檔先從管理電腦搬過去，再檢查(見 [`../../tools/README.md`](../../tools/README.md)):
@@ -382,7 +384,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
    tools/check-images.sh --nas <SSH 目標> monitor/zabbix/images.lock
    ```
    `alert`、`agent` 設了 `pull_policy: never`,NAS 上沒有映像檔時直接失敗，不會去拉。
-3. Container Station → 應用程式 `zabbix` → 編輯，依 [`compose.yaml`](compose.yaml) 更新告警相關段落，保留 `setup` 的 LDAP 設定(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, cert, self, syslog`。
+3. Container Station → 應用程式 `zabbix` → 編輯，依 [`compose.yaml`](compose.yaml) 更新告警相關段落，更新 `zabbix-setup.py` 時也要在 `setup` 服務加上 `/share/Container/monitor/zabbix/zabbix_state.py:/opt/zabbix/zabbix_state.py:ro` 和 `/share/Container/monitor/zabbix/state:/run/zabbix/state` 掛載，保留 `setup` 的 LDAP 設定(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, cert, self, syslog`。
 4. 確認:
    - DNS:Zabbix 網頁「監測 → 最新資料」主機 `Lab DNS`,`DNS UDP answer` / `DNS TCP answer` 是 1,`DNS A record` 有預期位址。是 0 就是 `zabbix-agent` 容器連不到 NAS 的 53 埠:SSH 到 NAS 執行 `<docker 路徑> exec zabbix-agent zabbix_agent2 -t 'net.dns[<NAS_IP>,<名稱>,A,2,2,tcp]'` 確認。
    - 告警：網頁「告警 → 媒體類型」→ `Lab syslog` → 測試(主旨填 `PROBLEM`,訊息填 `host=node-01`、`trigger=test`、`severity=High`、`event=1`、`trigger_id=1` 各一行),NAS 的 Syslog(`/share/syslog/messages`)要多一行 `zabbix-alert: Monitoring alert: node-01 has an unclassified problem (event 1), see the monitoring web page.`。
@@ -411,6 +413,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ## 限制
 
+- 若程式在 Zabbix 建立物件後、寫入狀態檔前中斷，狀態檔不會記錄該物件，`remove` 會留下它，請手動確認並清理。
 - Zabbix 的網頁和 API 依 host group 隔離。各節點的 node-exporter 只給內網使用，見 monitor/README.md 的[安全](../README.md#安全9100-只給內網使用)。
 - 退出 LDAP 群組後，權限在下次成功同步或重新登入時更新。LDAP 和同步服務正常時，通常一小時內生效。
 - LDAP 連不上時，只有內建 Admin 能登入。Zabbix 自行更新時不會先做連線檢查。若斷線超過 1 天，持續使用網頁或 API 的人仍會被移到 `Disabled` 並中斷工作階段。若斷線時剛好到更新時間，也可能提早發生。
@@ -422,6 +425,37 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 - `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
 
 ## 移除
+
+### 保留資料庫，移除腳本建立的設定
+
+**執行前先備份資料庫**，並確認內建 Admin 能登入。只有新版套用時才會記錄還原所需的物件 ID、首次修改前的值和範本連結異動。重跑會保留原值。請一併部署 `zabbix_state.py`、三支 `zabbix-*.py` 和新版 Compose，並保護好下列狀態檔（權限 `0600`），只搭配原本的資料庫使用。狀態檔會存修改前的一般巨集值與 SNMP 介面設定，內容可能含密碼。
+
+- setup 預設寫到 `/run/zabbix/state/setup.json`（NAS 上的 `state/setup.json`），可用 `SETUP_STATE` 指定檔案。setup 和 alert 容器掛同一個 `state/` 資料夾。
+- alert 預設寫到 `/run/zabbix/state/alert.json`，可用 `ALERT_STATE` 指定檔案。套用前先建立 NAS 上的 `/share/Container/monitor/zabbix/state`（權限 `0700`）。自訂路徑也要有可寫的持久掛載，移除時使用相同路徑。
+
+狀態檔寫入失敗時，腳本會停止套用。若一開始就無法寫入，腳本不會變更 Zabbix 設定。若原有物件已不存在，`remove` 會警告並列出類型與 ID，略過該物件後繼續還原。若為誤刪，請從備份手動還原。原有物件引用的群組、範本、媒體類型、使用者或主機若已被刪除，也會警告並略過該引用。若有物件還原失敗，會繼續還原其他物件，之後不再刪除新建物件、也不同步帳號(失敗前已刪除的不會復原)，最後以非 0 結束並保留狀態檔，排除原因後重跑即可。若原因是原值引用的物件已刪除且無法重建，請依錯誤訊息手動調整設定、刪除新建物件，再刪除狀態檔。狀態檔內容損壞時不會變更任何設定。缺少狀態檔時，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。
+
+**舊版環境升級前請先停止 provision。** 若偵測到舊版已套用但沒有狀態檔，腳本會警告並以新版第一次套用前的狀態為還原點。若既有 `LDAP` 目錄的 `bind_dn` 與設定不同，setup 會拒絕套用，因為 API 讀不回原密碼。請先手動調整 `bind_dn` 或將目錄改名。若既有 `LDAP` 目錄未開啟自動佈建，只有在已有帳號時才會拒絕套用。若已開啟自動佈建，只要使用群組成員屬性，或群組過濾條件缺少 `%{user}` 或含有 `%{ref}`，即使目前沒有帳號，setup 也會拒絕套用，因為 remove 也會重新同步套用後才首次登入的帳號。上述檢查未通過時，setup 不會建立或覆寫狀態檔。套用會改寫或移除既有的 secret 巨集時,setup 和 alert 會在那一步停止,因為 API 讀不回原值;先把該巨集改成文字巨集或刪除再重跑。這個保護只在套用時生效:套用之後才改成 secret 的巨集,`remove` 仍會改回套用前的值或刪除,需要保留的先另外記下。還原既有目錄時，setup 會使用 `secrets/ldap_bind_password`，請確認該密碼仍適用。
+
+套用時會停用並保留既有的過時監控項、觸發條件、舊郵件動作與媒體類型。需要替換的同名 token 也會停用並改名。`remove` 會恢復這些物件，並保留管理者在套用後新增的通知媒體、巨集與主機介面。套用前就有、之後才被修改的通知媒體與巨集會改回原值。觸發條件的相依也改回套用前的清單，套用後自行加的相依要再加一次。若修改過通知媒體的收件位址，新舊位址都會存在，請手動刪除不要的那一筆。
+
+保持 web 和資料庫運作，在 NAS 的 Compose 專案目錄依序執行，專案名稱以 Container Station 為準。確認每一步成功後再繼續。各腳本只在還原成功後刪除自己的狀態檔，失敗時可排除原因後重試。
+
+```sh
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml stop provision
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps alert python -u /opt/zabbix/zabbix-alert.py remove
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps provision python -u /opt/zabbix/zabbix-provision.py remove
+<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps setup python -u /opt/zabbix/zabbix-setup.py remove
+```
+
+`<docker 路徑>` 是 Container Station 的 docker 執行檔完整路徑。移除後不要從 Container Station 重新啟動整個應用程式，否則 `setup` 和 `alert` 可能再執行一次而重新套用。要重新套用時先只啟動 `setup`,log 出現 `setup done` 後再啟動 `alert`:兩個同時跑時,`alert` 可能先解除伺服器範本,讓 `setup` 記到少了欄位的儀表板,之後 `remove` 還原不回來。
+
+- alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。alert 解除範本時會清除該範本的監控項與歷史資料，`remove` 重新連結範本後無法還原歷史資料，儀表板會改指向新建立的監控項。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
+- provision 使用唯讀掛載，服務角色只能呼叫 `user.get` 和 `user.provision`。其 `remove` 只印說明，不呼叫 API。
+- setup 先還原驗證與資料保留設定，再還原儀表板頁面、元件、分享權限及其他既有物件。若儀表板引用找不到唯一對應，會暫時移除該欄位，完成其餘還原後回報失敗並保留狀態檔，供修正後重試。
+- setup 會保留既有主機，只撤銷套用造成的群組與範本變更。還原 LDAP 目錄後，setup 會刪除新建目錄下套用後才出現的 JIT 帳號，只對還原的既有目錄重新同步所有佈建帳號的角色與群組（含套用後才首次登入的帳號），再刪除新建目錄。同步前會對每個帳號查詢兩次 LDAP。任一帳號兩次取得的角色或群組不一致時，會停止同步，不停用帳號，並保留狀態檔供重試。連不到、查詢密碼不對，或沒有任何帳號查得到對應群組時，會停止、不動帳號、回報失敗並保留狀態檔。同步途中斷線也會回報失敗，LDAP 恢復後重跑就會還原。其他人查得到、只有某些帳號已不在對應群組時，那些帳號會被停用並列出 ID。若該目錄的帳號真的都已離開對應群組，請先在 LDAP 加回一人再重跑。若既有目錄原本沒有開啟自動佈建，則刪除套用後才首次登入的帳號。要刪除的帳號若擁有儀表板或地圖，Zabbix 會拒絕刪除，請先移轉或刪除這些項目再重跑。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
+
+### 刪除整個應用程式
 
 1. 先[移除 HTTPS 入口](../zabbix-https/README.md#移除),否則內部網路刪不掉。
 2. Container Station → 應用程式 `zabbix` → 停止 → 刪除。
@@ -435,10 +469,12 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 |---|---|
 | `compose.yaml` | Container Station 用:db、server、web、setup、provision、alert、agent |
 | `ldap.conf` | 掛進 zabbix-web:用 `ldap-ca.pem` 驗證 NAS 的 LDAP 憑證 |
+| `zabbix_state.py` | setup 與 alert 共用的狀態記錄與還原邏輯 |
 | `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽與群組儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
 | `zabbix-alert.py` | 一次性：依 `alert.env` 建立 DNS、NAS 與憑證檢查、自我監控與 Syslog 告警(見[告警與服務檢查](#告警與服務檢查zabbix-alert)) |
 | `alert.env.example` | `alert.env` 的範例(實際的 `alert.env` 只放在 NAS) |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
 | `nodes.yml.example` | `nodes.yml` 的範例(實際的 `nodes.yml` 只放在 NAS) |
+| `../test/zabbix-remove.bats` | 用假的 Zabbix API 測試重複套用、變更設定與移除還原 |
 | `../test/zabbix-setup.bats`、`../test/zabbix-fake.py` | 用假的 Zabbix API 跑 `zabbix-setup.py`,檢查 host group、權限、儀表板的呼叫(`test/run.sh monitor/test/zabbix-setup.bats`) |

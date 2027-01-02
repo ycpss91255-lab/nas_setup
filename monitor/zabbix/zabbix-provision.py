@@ -2,6 +2,7 @@ import json
 import os
 import socket
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -78,6 +79,10 @@ def provision_all(token):
 
 
 def main():
+    if sys.argv[1:] == ["remove"]:
+        log("Provision has a read-only mount and its role only allows user.get and user.provision. "
+            "setup remove resynchronizes LDAP roles and groups using the restored directory mappings.")
+        return
     log(f"start: every {INTERVAL}s, token file {TOKEN_FILE}")
     if not LDAP_HOST:
         log("warning: LDAP_HOST is not set, provisioning without LDAP reachability checks")

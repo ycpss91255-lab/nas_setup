@@ -67,10 +67,12 @@ services:
       ZBX_TRENDS: "365d"
     volumes:
       - /share/Container/monitor/zabbix/zabbix-setup.py:/opt/zabbix/zabbix-setup.py:ro
+      - /share/Container/monitor/zabbix/zabbix_state.py:/opt/zabbix/zabbix_state.py:ro
       - /share/Container/monitor/zabbix/access:/run/zabbix/access:ro
       - /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro
       - /share/Container/monitor/zabbix/secrets/ldap_bind_password:/run/zabbix/secrets/ldap_bind_password:ro
       - /share/Container/monitor/zabbix/secrets/provision:/run/zabbix/secrets/provision
+      - /share/Container/monitor/zabbix/state:/run/zabbix/state
       - /share/Container/monitor/zabbix/nodes.yml:/run/zabbix/nodes.yml:ro
     logging: *log
   provision:
@@ -106,6 +108,8 @@ services:
       ZBX_URL: http://web:8080/api_jsonrpc.php
     volumes:
       - /share/Container/monitor/zabbix/zabbix-alert.py:/opt/zabbix/zabbix-alert.py:ro
+      - /share/Container/monitor/zabbix/zabbix_state.py:/opt/zabbix/zabbix_state.py:ro
+      - /share/Container/monitor/zabbix/state:/run/zabbix/state
       - /share/Container/monitor/zabbix/alert.env:/run/zabbix/alert.env:ro
       - /share/Container/monitor/zabbix/ldap-ca.pem:/run/zabbix/ldap-ca.pem:ro
       - /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro

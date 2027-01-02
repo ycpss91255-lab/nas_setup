@@ -30,7 +30,7 @@ class CertificateConfig(unittest.TestCase):
     def test_certificate_plan(self):
         section = alert["section_cert"]
         mocks = {name: Mock() for name in ("ca_expiry", "ensure_host", "ensure_agent_interface",
-                                           "sync_items", "sync_triggers", "set_dependencies", "log")}
+                                           "sync_checks", "set_dependencies", "log")}
         mocks["ca_expiry"].return_value = 1900000000
         with patch.dict(section.__globals__, mocks):
             section(None, {"CERT_HOST": "nas.example.test", "CERT_PORTS": "443,636",
@@ -39,7 +39,7 @@ class CertificateConfig(unittest.TestCase):
         macros = mocks["ensure_host"].call_args.args[2]
         self.assertEqual(macros, {"{$CA_NOT_AFTER}": "1900000000", "{$CA_WARN_DAYS}": "90",
                                   "{$CERT_WARN_DAYS}": "60", "{$CERT_CRIT_DAYS}": "14"})
-        triggers = mocks["sync_triggers"].call_args.args[2]
+        triggers = mocks["sync_checks"].call_args.args[3]
         expr = {t["description"]: t["expression"] for t in triggers}
         self.assertEqual(len(expr), 9)
         self.assertEqual(expr["Lab certificates: CA expires in less than {$CA_WARN_DAYS} days"],
@@ -55,12 +55,12 @@ class CertificateConfig(unittest.TestCase):
     def test_sites(self):
         section = alert["section_cert"]
         mocks = {name: Mock() for name in ("ca_expiry", "ensure_host", "ensure_agent_interface",
-                                           "sync_items", "sync_triggers", "set_dependencies", "log")}
+                                           "sync_checks", "set_dependencies", "log")}
         mocks["ca_expiry"].return_value = 1900000000
         with patch.dict(section.__globals__, mocks):
             section(None, {"CERT_HOST": "nas.example.test", "CERT_ADDRESS": "192.0.2.2",
                            "CERT_SITES": "web.example.test"})
-        items = {i["key_"]: i for i in mocks["sync_items"].call_args.args[2]}
+        items = {i["key_"]: i for i in mocks["sync_checks"].call_args.args[2]}
         self.assertEqual(set(items), {
             "web.certificate.get[nas.example.test,636,192.0.2.2]", "cert.not_after[636]", "cert.result[636]",
             "web.certificate.get[web.example.test,443]", "cert.not_after[web.example.test,443]",
@@ -68,7 +68,7 @@ class CertificateConfig(unittest.TestCase):
         self.assertEqual(items["cert.result[web.example.test,443]"]["master_key"],
                          "web.certificate.get[web.example.test,443]")
         self.assertEqual(len({i["name"] for i in items.values()}), 6)
-        expr = {t["description"]: t["expression"] for t in mocks["sync_triggers"].call_args.args[2]}
+        expr = {t["description"]: t["expression"] for t in mocks["sync_checks"].call_args.args[3]}
         self.assertEqual(expr["Lab certificates: web.example.test:443 has no data"],
                          "nodata(/Lab certificates/cert.not_after[web.example.test,443],10800s)=1")
 
@@ -116,7 +116,7 @@ class SyslogConfig(unittest.TestCase):
                 return [{"hostid": "5", "tags": []}]
 
         section = alert["section_syslog"]
-        with (patch.dict(section.__globals__, call=api), redirect_stderr(io.StringIO()) as errors,
+        with (patch.dict(section.__globals__, call=api, state=Mock(write=api)), redirect_stderr(io.StringIO()) as errors,
               redirect_stdout(io.StringIO())):
             section(None, {"SYSLOG_HOST": "192.0.2.2"})
         self.assertEqual(deleted, ["2"])

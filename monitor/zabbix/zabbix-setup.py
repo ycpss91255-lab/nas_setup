@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -31,7 +32,9 @@ SERVICE_ROLE = "Provisioner"
 SERVICE_GROUP = "API service"
 SERVICE_USER = "zbx-provision"
 TOKEN_NAME = "provision"
+TOKEN_FILE = os.path.join(SECRETS, "provision", "token")
 DIRECTORY_NAME = "LDAP"
+BIND_DN = f"uid={LDAP_BIND_USER},ou=people,{LDAP_BASE_DN}"
 DASHBOARD_ID = "1"
 DASHBOARD_NAME = "Nodes overview"
 DASHBOARD_NAME_PREFIX = "Nodes: "
@@ -277,9 +280,9 @@ def sync_items(auth, tplid, wanted):
         "output": ["itemid", "key_"], "templateids": [tplid], "inherited": False}, auth)}
     for params in wanted:
         if params["key_"] in current:
-            call("item.update", dict(params, itemid=current[params["key_"]]), auth)
+            state.write("item.update", dict(params, itemid=current[params["key_"]]), auth)
         else:
-            current[params["key_"]] = call("item.create", dict(params, hostid=tplid), auth)["itemids"][0]
+            current[params["key_"]] = state.write("item.create", dict(params, hostid=tplid), auth)["itemids"][0]
     return current
 
 
@@ -293,9 +296,9 @@ def ensure_template_trigger(auth, tplid, desc, expression, priority, *old_names,
         if trig:
             break
     if trig:
-        call("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
+        state.write("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
     else:
-        call("trigger.create", params, auth)
+        state.write("trigger.create", params, auth)
 
 
 def ensure_gpu_templates(auth):
@@ -310,9 +313,9 @@ def ensure_gpu_templates(auth):
         found = call("template.get", {"output": ["templateid"], "filter": {"host": name}}, auth)
         if found:
             tplid = found[0]["templateid"]
-            call("template.update", {"templateid": tplid, "macros": macros}, auth)
+            state.write("template.update", {"templateid": tplid, "macros": macros}, auth)
         else:
-            tplid = call("template.create", {
+            tplid = state.write("template.create", {
                 "host": name, "groups": [{"groupid": group[0]["groupid"]}], "macros": macros,
                 "description": f"GPU metrics from the {kind} GPU exporter, managed by zabbix-setup.",
             }, auth)["templateids"][0]
@@ -325,16 +328,16 @@ def ensure_gpu_templates(auth):
                                        for label, key, units in GPU_ITEMS])
         stale = [i for k, i in ids.items() if k != GPU_MASTER_KEY and k not in keys]
         if stale:
-            call("item.delete", stale, auth)
+            state.write("item.delete", stale, auth)
         desc = "GPU exporter: no data for 5m"
         params = {"description": desc, "expression": f"nodata(/{name}/gpu.utilization,5m)=1",
                   "priority": "2"}
         trig = call("trigger.get", {"output": ["triggerid"], "templateids": [tplid], "inherited": False,
                                     "filter": {"description": desc}}, auth)
         if trig:
-            call("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
+            state.write("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
         else:
-            call("trigger.create", params, auth)
+            state.write("trigger.create", params, auth)
         tplids[kind] = tplid
     return tplids
 
@@ -348,18 +351,18 @@ def ensure_extra_template(auth):
     if found:
         tplid = found[0]["templateid"]
     else:
-        tplid = call("template.create", {
+        tplid = state.write("template.create", {
             "host": EXTRA_TEMPLATE, "groups": [{"groupid": group[0]["groupid"]}],
             "description": "Items calculated from Linux by Prom, managed by zabbix-setup.",
         }, auth)["templateids"][0]
         log(f"template created: {EXTRA_TEMPLATE}")
     if not found or not any(m["macro"] == "{$NODE_EXPORTER_PORT}" for m in found[0]["macros"]):
-        call("usermacro.create", {"hostid": tplid, "macro": "{$NODE_EXPORTER_PORT}", "value": "9100"}, auth)
+        state.write("usermacro.create", {"hostid": tplid, "macro": "{$NODE_EXPORTER_PORT}", "value": "9100"}, auth)
     keys = {i["key_"] for i in EXTRA_ITEMS}
     ids = sync_items(auth, tplid, EXTRA_ITEMS)
     stale = [i for k, i in ids.items() if k not in keys]
     if stale:
-        call("item.delete", stale, auth)
+        state.write("item.delete", stale, auth)
     ensure_template_trigger(auth, tplid, "Host down: no response for 3 checks",
                             f'count(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},#3,"eq",0)=3', "4",
                             "Host down: no response for 3m", tags=[HOST_DOWN_TAG])
@@ -375,7 +378,7 @@ def mail_disk_full(auth, tplid):
               file=sys.stderr, flush=True)
         return
     tags = [t for t in found[0]["tags"] if t["tag"] != DISK_FULL_TAG["tag"]]
-    call("triggerprototype.update", {
+    state.write("triggerprototype.update", {
         "triggerid": found[0]["triggerid"], "tags": tags + [DISK_FULL_TAG], "recovery_mode": "1",
         "recovery_expression": (f'max(/{TEMPLATE}/vfs.fs.pused[node_exporter,"{{#FSNAME}}"],15m)'
                                 '<{$VFS.FS.PUSED.MAX.CRIT:"{#FSNAME}"}-5'),
@@ -383,9 +386,9 @@ def mail_disk_full(auth, tplid):
     macro = call("usermacro.get", {"output": ["hostmacroid", "value"], "hostids": [tplid],
                                    "filter": {"macro": DISK_FULL_MACRO}}, auth)
     if not macro:
-        call("usermacro.create", {"hostid": tplid, "macro": DISK_FULL_MACRO, "value": DISK_FULL_PERCENT}, auth)
+        state.write("usermacro.create", {"hostid": tplid, "macro": DISK_FULL_MACRO, "value": DISK_FULL_PERCENT}, auth)
     elif macro[0]["value"] != DISK_FULL_PERCENT:
-        call("usermacro.update", {"hostmacroid": macro[0]["hostmacroid"], "value": DISK_FULL_PERCENT}, auth)
+        state.write("usermacro.update", {"hostmacroid": macro[0]["hostmacroid"], "value": DISK_FULL_PERCENT}, auth)
 
 
 def wait_api():
@@ -397,9 +400,9 @@ def wait_api():
     die(f"{URL} not reachable")
 
 
-def admin_login():
+def admin_login(change_password=True):
     password = read_secret("admin_password")
-    if len(password) < 16:
+    if change_password and len(password) < 16:
         die("admin_password must be at least 16 characters")
     auth = None
     for attempt in range(LOGIN_TRIES * 2):
@@ -408,7 +411,7 @@ def admin_login():
             time.sleep(LOGIN_RETRY_DELAY)
         if attempt % 2 == 0:
             try:
-                return call("user.login", {"username": "Admin", "password": password})
+                return call("user.login", {"username": "Admin", "password": password}), None
             except ApiError:
                 continue
         try:
@@ -418,6 +421,10 @@ def admin_login():
             pass
     if not auth:
         die("Admin login failed with admin_password and with the default password")
+    return auth, password
+
+
+def change_admin_password(auth, password):
     admin = call("user.get", {"output": ["userid"], "filter": {"username": "Admin"}}, auth)[0]
     call("user.update", {"userid": admin["userid"], "current_passwd": DEFAULT_ADMIN_PASSWORD,
                          "passwd": password}, auth)
@@ -430,7 +437,7 @@ def ensure_hostgroups(auth, names):
         "hostgroup.get", {"output": ["groupid", "name"], "filter": {"name": names}}, auth)}
     for name in names:
         if name not in existing:
-            existing[name] = call("hostgroup.create", {"name": name}, auth)["groupids"][0]
+            existing[name] = state.write("hostgroup.create", {"name": name}, auth)["groupids"][0]
             log(f"host group created: {name}")
     return existing
 
@@ -445,7 +452,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     managed = set(groupids.values())
     current = {h["host"]: h for h in call("host.get", {
         "output": ["hostid", "host"], "selectHostGroups": ["groupid"],
-        "selectParentTemplates": ["templateid"], "selectMacros": ["hostmacroid", "macro", "value"],
+        "selectParentTemplates": ["templateid"], "selectMacros": ["hostmacroid", "macro", "value", "type", "description"],
     }, auth)}
     seen = set()
     unassigned = []
@@ -467,7 +474,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
             macros["{$GPU_EXPORTER_PORT}"] = node["gpu_port"]
         host = current.get(name)
         if host is None:
-            call("host.create", {
+            state.write("host.create", {
                 "host": name,
                 "groups": [{"groupid": g} for g in wanted],
                 "templates": [{"templateid": t} for t in sorted(base | gpu_tpl)],
@@ -480,9 +487,11 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
         old_templates = {t["templateid"] for t in host["parentTemplates"]}
         templates = (old_templates - gpu_managed) | base | gpu_tpl
         clear = (old_templates & gpu_managed) - gpu_tpl
-        old_macros = {m["macro"]: m["value"] for m in host["macros"]}
+        old_macros = {m["macro"]: m for m in host["macros"]}
         new_macros = dict(old_macros)
-        new_macros.update(macros)
+        for key, value in macros.items():
+            if old_macros.get(key, {}).get("value") != value:
+                new_macros[key] = {"macro": key, "value": value}
         if node["port"] == "9100":
             new_macros.pop("{$NODE_EXPORTER_PORT}", None)
         if not custom_gpu_port:
@@ -494,11 +503,11 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
             "hostid": host["hostid"],
             "groups": [{"groupid": g} for g in groups],
             "templates": [{"templateid": t} for t in sorted(templates)],
-            "macros": [{"macro": k, "value": v} for k, v in new_macros.items()],
+            "macros": list(new_macros.values()),
         }
         if clear:
             params["templates_clear"] = [{"templateid": t} for t in sorted(clear)]
-        call("host.update", params, auth)
+        state.write("host.update", params, auth)
         log(f"host updated: {name}{gpu_note}")
     for name, host in current.items():
         if name not in seen and any(g["groupid"] in managed for g in host["hostgroups"]):
@@ -549,9 +558,9 @@ def ensure_role(auth, name, rtype, rules):
         roleid = found[0]["roleid"]
         if found[0]["type"] != rtype:
             die(f"role {name} exists with type {found[0]['type']}")
-        call("role.update", {"roleid": roleid, "rules": rules}, auth)
+        state.write("role.update", {"roleid": roleid, "rules": rules}, auth)
         return roleid
-    roleid = call("role.create", {"name": name, "type": rtype, "rules": rules}, auth)["roleids"][0]
+    roleid = state.write("role.create", {"name": name, "type": rtype, "rules": rules}, auth)["roleids"][0]
     log(f"role created: {name}")
     return roleid
 
@@ -559,14 +568,14 @@ def ensure_role(auth, name, rtype, rules):
 def ensure_usergroup(auth, name, params):
     found = call("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": name}}, auth)
     if found:
-        call("usergroup.update", dict(params, usrgrpid=found[0]["usrgrpid"]), auth)
+        state.write("usergroup.update", dict(params, usrgrpid=found[0]["usrgrpid"]), auth)
         return found[0]["usrgrpid"]
-    grpid = call("usergroup.create", dict(params, name=name), auth)["usrgrpids"][0]
+    grpid = state.write("usergroup.create", dict(params, name=name), auth)["usrgrpids"][0]
     log(f"user group created: {name}")
     return grpid
 
 
-def ensure_directory(auth, mappings):
+def ensure_directory(auth, mappings, found):
     for value, label in ((LDAP_HOST, "LDAP_HOST"), (LDAP_BASE_DN, "LDAP_BASE_DN"),
                          (LDAP_BIND_USER, "LDAP_BIND_USER")):
         if not value:
@@ -577,7 +586,7 @@ def ensure_directory(auth, mappings):
         "port": LDAP_PORT,
         "base_dn": "ou=people," + LDAP_BASE_DN,
         "search_attribute": "uid",
-        "bind_dn": f"uid={LDAP_BIND_USER},ou=people,{LDAP_BASE_DN}",
+        "bind_dn": BIND_DN,
         "bind_password": read_secret("ldap_bind_password"),
         "start_tls": "0",
         "group_basedn": "ou=group," + LDAP_BASE_DN,
@@ -588,13 +597,11 @@ def ensure_directory(auth, mappings):
         "provision_status": "1",
         "provision_groups": mappings,
     }
-    found = [d for d in call("userdirectory.get", {"output": ["userdirectoryid", "name"]}, auth)
-             if d["name"] == DIRECTORY_NAME]
     if found:
         dirid = found[0]["userdirectoryid"]
-        call("userdirectory.update", dict(params, userdirectoryid=dirid), auth)
+        state.write("userdirectory.update", dict(params, userdirectoryid=dirid), auth)
         return dirid
-    dirid = call("userdirectory.create", dict(params, name=DIRECTORY_NAME), auth)["userdirectoryids"][0]
+    dirid = state.write("userdirectory.create", dict(params, name=DIRECTORY_NAME), auth)["userdirectoryids"][0]
     log("LDAP user directory created")
     return dirid
 
@@ -608,15 +615,15 @@ def ensure_service_user(auth):
     found = call("user.get", {"output": ["userid"], "filter": {"username": SERVICE_USER}}, auth)
     if found:
         userid = found[0]["userid"]
-        call("user.update", {"userid": userid, "roleid": roleid,
+        state.write("user.update", {"userid": userid, "roleid": roleid,
                              "usrgrps": [{"usrgrpid": grpid}]}, auth)
     else:
-        userid = call("user.create", {
+        userid = state.write("user.create", {
             "username": SERVICE_USER, "passwd": secrets.token_urlsafe(32), "roleid": roleid,
             "usrgrps": [{"usrgrpid": grpid}],
         }, auth)["userids"][0]
         log(f"service user created: {SERVICE_USER}")
-    path = os.path.join(SECRETS, "provision", "token")
+    path = TOKEN_FILE
     try:
         with open(path) as f:
             token = f.read().strip()
@@ -631,9 +638,11 @@ def ensure_service_user(auth):
     old = call("token.get", {"output": ["tokenid"], "userids": [userid],
                              "filter": {"name": TOKEN_NAME}}, auth)
     if old:
-        call("token.delete", [t["tokenid"] for t in old], auth)
-    tokenid = call("token.create", {"name": TOKEN_NAME, "userid": userid}, auth)["tokenids"][0]
-    token = call("token.generate", [tokenid], auth)[0]["token"]
+        state.write("token.delete", [t["tokenid"] for t in old], auth)
+    tokenid = state.write("token.create", {"name": TOKEN_NAME, "userid": userid}, auth)["tokenids"][0]
+    token = state.write("token.generate", [tokenid], auth)[0]["token"]
+    state.data["token_digest"] = hashlib.sha256(token.encode()).hexdigest()
+    state.save()
     write_secret(path, token)
     log(f"provision token written to {path}")
 
@@ -697,7 +706,7 @@ def dashboard_pages(groupids, cols=OVERVIEW_COLUMNS):
 
 
 def sync_dashboard(auth, groupids):
-    call("dashboard.update", {
+    state.write("dashboard.update", {
         "dashboardid": DASHBOARD_ID,
         "name": DASHBOARD_NAME,
         "private": "0",
@@ -717,19 +726,88 @@ def sync_group_dashboard(auth, name, groupid, usrgrpid):
     }
     found = call("dashboard.get", {"output": ["dashboardid"], "filter": {"name": title}}, auth)
     if found:
-        call("dashboard.update", dict(params, dashboardid=found[0]["dashboardid"]), auth)
+        state.write("dashboard.update", dict(params, dashboardid=found[0]["dashboardid"]), auth)
         return
-    call("dashboard.create", dict(params, name=title), auth)
+    state.write("dashboard.create", dict(params, name=title), auth)
     log(f"dashboard created: {title}")
 
 
 def main():
+    from zabbix_state import StateError
+
+    try:
+        run()
+    except StateError as e:
+        die(str(e))
+
+
+def run():
+    from zabbix_state import State, read, restore
+
+    global state
+    path = os.environ.get("SETUP_STATE", "/run/zabbix/state/setup.json")
+    if sys.argv[1:] == ["remove"]:
+        data = read(path)
+        if data is None:
+            log(f"No setup state at {path}, nothing to remove")
+            return
+        log(f"Zabbix API {wait_api()}")
+        auth, _ = admin_login(change_password=False)
+        if data["before"].get("userdirectory"):
+            password = read_secret("ldap_bind_password", required=False)
+            if password:
+                for directory in data["before"]["userdirectory"].values():
+                    directory["bind_password"] = password
+        problems = restore(call, auth, data, ("dashboard", "token", "user", "userdirectory", "usergroup",
+                                              "role", "host", "triggerprototype", "trigger", "item", "usermacro",
+                                              "template", "hostgroup"), log)
+        if problems:
+            die("\n".join(problems))
+        if "token_digest" in data:
+            try:
+                with open(TOKEN_FILE, "rb") as f:
+                    digest = hashlib.sha256(f.read().strip()).hexdigest()
+                if digest == data["token_digest"]:
+                    os.unlink(TOKEN_FILE)
+            except FileNotFoundError:
+                pass
+        os.unlink(path)
+        log("setup remove done")
+        return
     entries = parse_access()
     nodes = parse_nodes()
     check_node_access(entries, nodes)
     version = wait_api()
     log(f"Zabbix API {version}")
-    auth = admin_login()
+    auth, password = admin_login()
+    state = State(path, call, log, lambda: call("user.get", {
+        "output": ["userid"], "filter": {"username": SERVICE_USER}}, auth), setup_auth=auth)
+    found = [d for d in call("userdirectory.get", {"output": [
+                 "userdirectoryid", "name", "bind_dn", "provision_status", "group_filter", "group_membership"]}, auth)
+             if d["name"] == DIRECTORY_NAME]
+    if (found and found[0]["userdirectoryid"] not in state.data["created"].get("userdirectory", [])
+            and found[0].get("bind_dn") != BIND_DN):
+        die("LDAP bind_dn differs. The API cannot read the old bind password and remove cannot restore it. "
+            "Set the existing bind_dn to the configured value or rename the directory first.")
+    if (found and found[0]["userdirectoryid"] not in state.data["created"].get("userdirectory", [])
+            and found[0]["userdirectoryid"] not in state.data["before"].get("userdirectory", {})):
+        if found[0].get("provision_status") == "0":
+            if any(u["userdirectoryid"] == found[0]["userdirectoryid"] for u in
+                   call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)):
+                die("Provisioning is off for the existing LDAP directory. remove cannot restore user roles and "
+                    "groups. Enable provisioning or rename the directory first.")
+        else:
+            group_filter = found[0].get("group_filter") or ""
+            if found[0].get("group_membership") or "%{ref}" in group_filter or "%{user}" not in group_filter:
+                die("remove cannot check LDAP before restoring roles and groups. Clear the group membership attribute "
+                    "and use a group filter containing %{user} but no %{ref}, or rename the directory first.")
+    titles = [DASHBOARD_NAME_PREFIX + e["name"] for e in entries if e["dashboard"]]
+    for board in call("dashboard.get", {"output": ["dashboardid", "name"]}, auth):
+        if board["dashboardid"] == DASHBOARD_ID or board["name"] in titles:
+            state.keep_dashboard(board["dashboardid"], auth)
+    state.save()
+    if password:
+        auth = change_admin_password(auth, password)
     names = [GROUP_PREFIX + e["name"] for e in entries if not e["super"]] + [UNASSIGNED]
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth), ensure_extra_template(auth))
@@ -755,11 +833,11 @@ def main():
         usrgrpids[e["name"]] = grpid
         for g in e["ldap"]:
             mappings.append({"name": g, "roleid": role, "user_groups": [{"usrgrpid": grpid}]})
-    dirid = ensure_directory(auth, mappings)
+    dirid = ensure_directory(auth, mappings, found)
     disabled = call("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": "Disabled"}}, auth)
     if not disabled:
         die("user group Disabled not found")
-    call("authentication.update", {
+    state.write("authentication.update", {
         "ldap_auth_enabled": "1",
         "ldap_userdirectoryid": dirid,
         "ldap_jit_status": "1",
@@ -767,7 +845,7 @@ def main():
         "disabled_usrgrpid": disabled[0]["usrgrpid"],
         "authentication_type": "1",
     }, auth)
-    call("housekeeping.update", {"hk_history_global": "1", "hk_history": HISTORY,
+    state.write("housekeeping.update", {"hk_history_global": "1", "hk_history": HISTORY,
                                  "hk_trends_global": "1", "hk_trends": TRENDS}, auth)
     ensure_service_user(auth)
     sync_dashboard(auth, [groupids[GROUP_PREFIX + e["name"]] for e in entries if not e["super"]])

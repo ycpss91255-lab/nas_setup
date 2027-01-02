@@ -77,7 +77,7 @@ def host(auth, name):
 
 
 def triggers(auth, hostid):
-    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority",
+    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority", "status",
                                            "recovery_mode", "recovery_expression"],
                                 "selectDependencies": ["triggerid", "description"],
                                 "expandExpression": True, "inherited": False, "hostids": [hostid]}, auth)
@@ -93,7 +93,7 @@ LEGACY_ACTION = "Lab syslog: DNS, agent, uplink"
 ACTION = LEGACY_ACTION + ", certificates"
 
 
-def snapshot(auth):
+def alert_snapshot(auth):
     out = {}
     for name in ("Lab DNS", "NAS", "Lab certificates"):
         h = host(auth, name)
@@ -115,6 +115,104 @@ def snapshot(auth):
                               "filter": {"username": "Admin"}}, auth)[0]
     out["admin medias"] = sorted((m["mediatypeid"], tuple(m["sendto"])) for m in admin["medias"])
     return out
+
+
+def seed():
+    for attempt in range(120):
+        try:
+            auth = call("user.login", {"username": "Admin", "password": "zabbix"})
+            break
+        except (urllib.error.URLError, ConnectionError, ApiError, ValueError):
+            if attempt == 119:
+                raise
+            time.sleep(3)
+    groups = [{"groupid": call("hostgroup.create", {"name": name}, auth)["groupids"][0]}
+              for name in ("Nodes/lab", "Other", "Services")]
+    hostid = call("host.create", {"host": "node-1", "groups": groups[:2]}, auth)["hostids"][0]
+    call("item.create", {"hostid": hostid, "name": "Seed", "key_": "seed", "type": "2", "value_type": "3"}, auth)
+    parent = call("trigger.create", {"description": "Seed dependency", "expression": "last(/node-1/seed)=1"},
+                  auth)["triggerids"][0]
+    call("trigger.create", {"description": "Seed host down", "expression": "last(/node-1/seed)=0",
+                            "tags": [HOST_DOWN_TAG], "dependencies": [{"triggerid": parent}]}, auth)
+    guest = call("user.get", {"output": ["userid"], "filter": {"username": "guest"}}, auth)[0]
+    group = call("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": "Guests"}}, auth)[0]
+    call("dashboard.update", {"dashboardid": "1", "name": "Custom view", "private": "1",
+                              "users": [dict(guest, permission="2")],
+                              "userGroups": [dict(group, permission="2")]}, auth)
+    return auth
+
+
+def snapshot(auth):
+    queries = {
+        "authentication": {"output": ["ldap_auth_enabled", "ldap_userdirectoryid", "ldap_jit_status",
+                                      "jit_provision_interval", "disabled_usrgrpid", "authentication_type"]},
+        "housekeeping": {"output": ["hk_history_global", "hk_history", "hk_trends_global", "hk_trends"]},
+        "hostgroup": {}, "template": {"output": ["templateid", "host"], "selectMacros": "extend"},
+        "host": {"output": ["hostid", "host", "description"], "selectHostGroups": ["groupid"],
+                 "selectParentTemplates": ["templateid"], "selectMacros": "extend", "selectTags": "extend",
+                 "selectInterfaces": ["type", "main", "useip", "ip", "dns", "port", "details"]},
+        "dashboard": {"selectPages": "extend", "selectUsers": "extend", "selectUserGroups": "extend"},
+        "userdirectory": {"selectProvisionGroups": "extend"},
+        "user": {"output": ["userid", "username", "userdirectoryid", "roleid"],
+                 "selectUsrgrps": ["usrgrpid"], "selectMedias": "extend"},
+        "usergroup": {"selectHostGroupRights": "extend"},
+        "role": {"selectRules": "extend"}, "token": {"output": ["name", "status", "userid"]},
+        "action": {"selectFilter": "extend", "selectOperations": "extend",
+                   "selectRecoveryOperations": "extend", "selectUpdateOperations": "extend"},
+        "mediatype": {"selectMessageTemplates": "extend"},
+    }
+
+    def normalize(value, field=""):
+        if isinstance(value, dict):
+            return {k: normalize(v, k) for k, v in value.items() if k not in (
+                "dashboard_pageid", "pageid", "widgetid", "widget_fieldid", "dashboard_userid",
+                "dashboard_usrgrpid", "hostmacroid")}
+        if isinstance(value, list):
+            items = [normalize(v) for v in value]
+            return items if field == "pages" else sorted(items, key=lambda v: json.dumps(v, sort_keys=True))
+        return value
+
+    refs = {"4": ("item", "itemids", "key_"), "5": ("itemprototype", "itemids", "key_"),
+            "6": ("graph", "graphids", "name"), "7": ("graphprototype", "graphids", "name")}
+
+    def reference(field):
+        obj, ids, key = refs[field["type"]]
+        rows = call(obj + ".get", {"output": [key], "selectHosts": ["host"], ids: [field["value"]]}, auth)
+        return [[h["host"] for h in r["hosts"]] + [r[key]] for r in rows]
+
+    data = {obj: call(obj + ".get", dict({"output": "extend"}, **query), auth) for obj, query in queries.items()}
+    users = {u["userid"]: u["username"] for u in data["user"]}
+    data["token"] = [{"name": t["name"], "status": t["status"], "userid": users[t["userid"]]}
+                     for t in data["token"]]
+    managed = {"GPU NVIDIA by Prom", "GPU Jetson by Prom", "Node extras by Prom",
+               "Zabbix server health", "Linux by Zabbix agent"}
+    owners = {h["hostid"]: h["host"] for h in data["host"]}
+    owners.update({t["templateid"]: t["host"] for t in data["template"] if t["host"] in managed})
+    for host in data["host"]:
+        for interface in host["interfaces"]:
+            interface.pop("interfaceid", None)
+            interface.pop("hostid", None)
+    items = call("item.get", {"hostids": list(owners), "output": ["hostid", "key_", "status"]}, auth)
+    data["item"] = [{"host": owners[i["hostid"]], "key_": i["key_"], "status": i["status"]} for i in items]
+    triggers = call("trigger.get", {"hostids": list(owners), "output": ["description", "status"],
+                                    "selectHosts": ["host"],
+                                    "selectDependencies": ["description"]}, auth)
+    data["trigger"] = [{"hosts": [h["host"] for h in t["hosts"]], "description": t["description"],
+                        "status": t["status"],
+                        "dependencies": sorted(d["description"] for d in t["dependencies"])} for t in triggers]
+    data["triggerprototype"] = call("triggerprototype.get", {
+        "output": ["description", "status", "recovery_mode", "recovery_expression"], "selectTags": ["tag", "value"],
+        "expandExpression": True, "inherited": False,
+        "filter": {"description": "Linux: FS [{#FSNAME}]: Space is critically low"}}, auth)
+    for prototype in data["triggerprototype"]:
+        prototype.pop("triggerid", None)
+    for dashboard in data["dashboard"]:
+        for page in dashboard["pages"]:
+            for widget in page["widgets"]:
+                for field in widget.get("fields", []):
+                    if field["type"] in refs:
+                        field["value"] = reference(field)
+    return {obj: normalize(rows) for obj, rows in data.items()}
 
 
 def check_config(auth):
@@ -147,8 +245,8 @@ def check_config(auth):
         if d not in trig or int(trig[d]["priority"]) < 3:
             errors.append(f"trigger {d} missing or below Average")
     for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP"):
-        if d in trig:
-            errors.append(f"trigger {d} still exists, UDP and TCP must share {no_answer}")
+        if d in trig and trig[d]["status"] == "0":
+            errors.append(f"trigger {d} still enabled, UDP and TCP must share {no_answer}")
     if no_answer in trig:
         part = r"max\(/Lab DNS/net\.dns\[[^\]]*,{0}\],#3\)=0 or \(nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],3m\)=1 and min\(/Lab DNS/zabbix\[host,agent,available\],3m\)>0\)"
         want = part.format("udp") + " or " + part.format("tcp")
@@ -173,7 +271,8 @@ def check_config(auth):
     if len(down) < 2:
         errors.append(f"host down triggers: {down}, want template and host")
     for t in down:
-        if [d["description"] for d in t["dependencies"]] != [unstable]:
+        seeded = ["Seed dependency"] if t["description"] == "Seed host down" else []
+        if sorted(d["description"] for d in t["dependencies"]) != sorted([unstable] + seeded):
             errors.append(f"host down trigger does not depend on {unstable}: {t}")
     nas = host(auth, "NAS")
     if not nas:
@@ -235,8 +334,8 @@ def check_config(auth):
             errors.append(f"media type Lab syslog message templates: {m['message_templates']}")
         if len(m["parameters"]) != 5:
             errors.append(f"media type Lab syslog must have 5 parameters without a rate limit: {m['parameters']}")
-    if call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail"}}, auth):
-        errors.append("old media type Lab mail still exists")
+    if call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail", "status": "0"}}, auth):
+        errors.append("old media type Lab mail is still enabled")
     act = call("action.get", {"output": ["status", "pause_symptoms", "pause_suppressed"], "selectFilter": "extend",
                               "selectOperations": "extend", "selectRecoveryOperations": "extend",
                               "filter": {"name": ACTION}}, auth)
@@ -401,12 +500,24 @@ def rename_group(auth, old, new):
 
 def main():
     cmd = sys.argv[1]
+    if cmd in ("seed", "snapshot"):
+        print(json.dumps(snapshot(seed() if cmd == "seed" else login()), sort_keys=True, indent=2))
+        return
     if cmd == "ldaps":
         return check_ldaps(*sys.argv[2:])
     if cmd == "lock":
         lock_admin()
         return
+    if cmd == "ldap-login":
+        for account in sys.argv[2:]:
+            username, password = account.split(":")
+            call("user.login", {"username": username, "password": password})
+        return
     auth = login()
+    if cmd == "provision-all":
+        users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+        call("user.provision", [u["userid"] for u in users if u["userdirectoryid"] != "0"], auth)
+        return
     if cmd in ("untag", "retag", "foreign-add"):
         {"untag": untag, "retag": retag, "foreign-add": foreign_add}[cmd](auth, sys.argv[2])
         return
@@ -450,8 +561,8 @@ def main():
         action = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION}}, auth)[0]
         call("action.update", {"actionid": action["actionid"], "name": LEGACY_ACTION}, auth)
         return
-    if cmd == "snapshot":
-        print(json.dumps(snapshot(auth), sort_keys=True))
+    if cmd == "alert-snapshot":
+        print(json.dumps(alert_snapshot(auth), sort_keys=True))
         return
     if cmd == "trigger":
         hostname, description, want, timeout = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])

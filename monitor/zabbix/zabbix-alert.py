@@ -31,6 +31,7 @@ SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVER
                   "since={EVENT.TIMESTAMP}\nrecovered={EVENT.RECOVERY.TIMESTAMP}")
 SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
 SECTIONS = ("dns", "nas", "cert", "self", "syslog")
+DEFAULT_ADMIN_PASSWORD = "zabbix"
 LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
 LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 AVAILABILITY_DELAY = 10
@@ -140,7 +141,7 @@ def ensure_group(auth):
     if found:
         return found[0]["groupid"]
     log(f"host group created: {GROUP}")
-    return call("hostgroup.create", {"name": GROUP}, auth)["groupids"][0]
+    return state.write("hostgroup.create", {"name": GROUP}, auth)["groupids"][0]
 
 
 def refuse_unmanaged(name, found):
@@ -164,21 +165,21 @@ def ensure_host(auth, name, macros, description):
     groupid = ensure_group(auth)
     if not found:
         log(f"host created: {name}")
-        return call("host.create", {
+        return state.write("host.create", {
             "host": name, "description": description, "groups": [{"groupid": groupid}],
             "tags": [MANAGED], "macros": [{"macro": k, "value": v} for k, v in macros.items()],
         }, auth)["hostids"][0]
     host = found[0]
     hostid = host["hostid"]
     groups = {g["groupid"] for g in host["hostgroups"]} | {groupid}
-    call("host.update", {"hostid": hostid, "description": description,
+    state.write("host.update", {"hostid": hostid, "description": description,
                          "groups": [{"groupid": g} for g in sorted(groups)]}, auth)
     current = {m["macro"]: m["hostmacroid"] for m in host["macros"]}
     for macro, value in macros.items():
         if macro in current:
-            call("usermacro.update", {"hostmacroid": current[macro], "value": value}, auth)
+            state.write("usermacro.update", {"hostmacroid": current[macro], "value": value}, auth)
         else:
-            call("usermacro.create", {"hostid": hostid, "macro": macro, "value": value}, auth)
+            state.write("usermacro.create", {"hostid": hostid, "macro": macro, "value": value}, auth)
     return hostid
 
 
@@ -186,7 +187,7 @@ def own(objects):
     return [o for o in objects if o.get("templateid", "0") == "0" and o.get("flags", "0") == "0"]
 
 
-def sync_items(auth, hostid, items):
+def sync_checks(auth, hostid, items, triggers):
     current = {i["key_"]: i["itemid"] for i in own(call("item.get", {
         "output": ["itemid", "key_", "templateid", "flags"], "hostids": [hostid],
         "inherited": False}, auth))}
@@ -196,12 +197,13 @@ def sync_items(auth, hostid, items):
             params = params.copy()
             params["master_itemid"] = current[params.pop("master_key")]
         if params["key_"] in current:
-            call("item.update", dict(params, itemid=current[params["key_"]]), auth)
+            state.write("item.update", dict(params, itemid=current[params["key_"]]), auth)
         else:
-            current[params["key_"]] = call("item.create", dict(params, hostid=hostid), auth)["itemids"][0]
+            current[params["key_"]] = state.write("item.create", dict(params, hostid=hostid), auth)["itemids"][0]
+    sync_triggers(auth, hostid, triggers)
     stale = [i for k, i in current.items() if k not in keys]
     if stale:
-        call("item.delete", stale, auth)
+        state.write("item.delete", stale, auth)
 
 
 def sync_triggers(auth, hostid, triggers):
@@ -211,12 +213,12 @@ def sync_triggers(auth, hostid, triggers):
     names = {t["description"] for t in triggers}
     for params in triggers:
         if params["description"] in current:
-            call("trigger.update", dict(params, triggerid=current[params["description"]]), auth)
+            state.write("trigger.update", dict(params, triggerid=current[params["description"]]), auth)
         else:
-            call("trigger.create", params, auth)
+            state.write("trigger.create", params, auth)
     stale = [i for d, i in current.items() if d not in names]
     if stale:
-        call("trigger.delete", stale, auth)
+        state.write("trigger.delete", stale, auth)
 
 
 def set_dependencies(auth, hostid, mapping):
@@ -226,7 +228,7 @@ def set_dependencies(auth, hostid, mapping):
         "output": ["triggerid", "description", "templateid", "flags"], "hostids": [hostid],
         "inherited": False}, auth))}
     for dependent, parent in mapping.items():
-        call("trigger.update", {"triggerid": ids[dependent],
+        state.write("trigger.update", {"triggerid": ids[dependent],
                                 "dependencies": [{"triggerid": ids[parent]}]}, auth)
 
 
@@ -238,8 +240,8 @@ def depend_host_down(auth, triggerid):
         print("warning: dns: no host down trigger, run zabbix-setup first", file=sys.stderr)
     for t in found:
         keep = {d["triggerid"] for d in t["dependencies"]} | {triggerid}
-        call("trigger.update", {"triggerid": t["triggerid"],
-                                "dependencies": [{"triggerid": i} for i in sorted(keep)]}, auth)
+        state.write("trigger.update", {"triggerid": t["triggerid"],
+                                       "dependencies": [{"triggerid": i} for i in sorted(keep)]}, auth)
 
 
 def simple(name, key, value_type, delay, units=""):
@@ -257,7 +259,7 @@ def ensure_agent_interface(auth, hostid, dns, port):
         params["interfaceid"] = ours[0]["interfaceid"]
     others = [{k: i[k] for k in fields} | ({"details": i["details"]} if i["type"] == "2" else {})
               for i in current if i not in ours]
-    call("host.update", {"hostid": hostid, "interfaces": others + [params]}, auth)
+    state.write("host.update", {"hostid": hostid, "interfaces": others + [params]}, auth)
     current = call("host.get", {"output": ["hostid"], "hostids": [hostid],
                                 "selectInterfaces": ["interfaceid", "type", "main"]}, auth)[0]["interfaces"]
     return [i["interfaceid"] for i in current if i["type"] == "1" and i["main"] == "1"][0]
@@ -292,11 +294,11 @@ def section_dns(auth, conf):
     keys = {p: f"net.dns[{{$LAB_DNS_SERVER}},{{$LAB_DNS_NAME}},A,2,2,{p}]" for p in ("udp", "tcp")}
     record = "net.dns.record[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]"
     available = "zabbix[host,agent,available]"
-    sync_items(auth, hostid, [dict(i, type="0", interfaceid=ifid, timeout=AGENT_ITEM_TIMEOUT) for i in (
+    items = [dict(i, type="0", interfaceid=ifid, timeout=AGENT_ITEM_TIMEOUT) for i in (
         simple("DNS UDP answer", keys["udp"], "3", delay),
         simple("DNS TCP answer", keys["tcp"], "3", delay),
         simple("DNS A record", record, "4", delay),
-    )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")])
+    )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")]
     h = f"/{DNS_HOST}/"
     agent_down = "Lab DNS: checker agent unavailable"
     no_answer = "Lab DNS: no answer"
@@ -327,7 +329,7 @@ def section_dns(auth, conf):
         "expression": f"min({h}{keys['udp']},{window})=0 and nodata({h}{keys['udp']},{window})=0",
         "priority": "0",
     })
-    sync_triggers(auth, hostid, triggers)
+    sync_checks(auth, hostid, items, triggers)
     set_dependencies(auth, hostid, {no_answer: agent_down})
     depend_host_down(auth, call("trigger.get", {"output": ["triggerid"], "hostids": [hostid],
                                                 "filter": {"description": unstable}}, auth)[0]["triggerid"])
@@ -353,8 +355,7 @@ def section_nas(auth, conf):
         items.append(simple(f"TCP {p}", key, "3", delay))
         triggers.append({"description": f"NAS: TCP {p} not answering",
                          "expression": f"max({h}{key},#3)=0", "priority": "3"})
-    sync_items(auth, hostid, items)
-    sync_triggers(auth, hostid, triggers)
+    sync_checks(auth, hostid, items, triggers)
     set_dependencies(auth, hostid, {f"NAS: TCP {p} not answering": "NAS: no ICMP reply" for p in ports})
     log(f"nas: {NAS_HOST} with ping and {len(ports)} tcp port(s)")
 
@@ -462,8 +463,7 @@ def section_cert(auth, conf):
         "priority": priority,
         "expression": f"{{$CA_NOT_AFTER}}-now()<{{$CA_WARN_DAYS}}*86400 and last({h}cert.not_after[{ports[0]}])>0",
     })
-    sync_items(auth, hostid, items)
-    sync_triggers(auth, hostid, triggers)
+    sync_checks(auth, hostid, items, triggers)
     set_dependencies(auth, hostid, dependencies)
     log(f"cert: {CERT_HOST} with {len(targets)} TLS endpoint(s)")
 
@@ -484,12 +484,12 @@ def section_self(auth, conf):
     if not health:
         die(f"template {SELF_TEMPLATE} not found")
     if health not in linked:
-        call("host.massadd", {"hosts": [{"hostid": hostid}], "templates": [{"templateid": health}]}, auth)
+        state.write("host.massadd", {"hosts": [{"hostid": hostid}], "templates": [{"templateid": health}]}, auth)
         log(f"self: linked {SELF_TEMPLATE}")
     unlink = conf.get("SELF_UNLINK", SELF_UNLINK)
     agent = template_id(auth, unlink) if unlink else None
     if agent and agent in linked:
-        call("host.massremove", {"hostids": [hostid], "templateids_clear": [agent]}, auth)
+        state.write("host.massremove", {"hostids": [hostid], "templateids_clear": [agent]}, auth)
         log(f"self: unlinked and cleared {unlink}")
     log(f"self: {SELF_HOST} has {SELF_TEMPLATE}")
 
@@ -518,11 +518,11 @@ def syslog_host(conf):
 
 def remove_old_mail(auth):
     for a in call("action.get", {"output": ["actionid"], "filter": {"name": OLD_ACTION_NAME}}, auth):
-        call("action.delete", [a["actionid"]], auth)
-        log(f"syslog: removed old action {OLD_ACTION_NAME}")
+        state.write("action.delete", [a["actionid"]], auth)
+        log(f"syslog: disabled old action {OLD_ACTION_NAME}")
     for m in call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": OLD_MEDIA_NAME}}, auth):
-        call("mediatype.delete", [m["mediatypeid"]], auth)
-        log(f"syslog: removed old media type {OLD_MEDIA_NAME}")
+        state.write("mediatype.delete", [m["mediatypeid"]], auth)
+        log(f"syslog: disabled old media type {OLD_MEDIA_NAME}")
 
 
 def section_syslog(auth, conf):
@@ -546,15 +546,15 @@ def section_syslog(auth, conf):
     found = call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": MEDIA_NAME}}, auth)
     if found:
         mtid = found[0]["mediatypeid"]
-        call("mediatype.update", dict(params, mediatypeid=mtid), auth)
+        state.write("mediatype.update", dict(params, mediatypeid=mtid), auth)
     else:
-        mtid = call("mediatype.create", dict(params, name=MEDIA_NAME), auth)["mediatypeids"][0]
+        mtid = state.write("mediatype.create", dict(params, name=MEDIA_NAME), auth)["mediatypeids"][0]
         log(f"syslog: media type created: {MEDIA_NAME}")
     admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     keep = [{k: m[k] for k in ("mediatypeid", "sendto", "active", "severity", "period")}
             for m in admin["medias"] if m["mediatypeid"] != mtid]
-    call("user.update", {"userid": admin["userid"], "medias": keep + [{
+    state.write("user.update", {"userid": admin["userid"], "medias": keep + [{
         "mediatypeid": mtid, "sendto": "syslog", "active": "0", "severity": "63",
         "period": "1-7,00:00-24:00",
     }]}, auth)
@@ -588,18 +588,77 @@ def section_syslog(auth, conf):
     found = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION_NAME}}, auth)
     legacy = call("action.get", {"output": ["actionid"], "filter": {"name": LEGACY_ACTION_NAME}}, auth)
     if found and legacy:
-        call("action.delete", [legacy[0]["actionid"]], auth)
+        state.write("action.delete", [legacy[0]["actionid"]], auth)
     found = found or legacy
     if found:
-        call("action.update", dict(action, name=ACTION_NAME, actionid=found[0]["actionid"]), auth)
+        state.write("action.update", dict(action, name=ACTION_NAME, actionid=found[0]["actionid"]), auth)
     else:
-        call("action.create", dict(action, name=ACTION_NAME), auth)
+        state.write("action.create", dict(action, name=ACTION_NAME), auth)
         log(f"syslog: action created: {ACTION_NAME}")
     log(f"syslog: {host}:{port} tcp, severity >= {severity}, "
         f"{', '.join(names)}")
 
 
+def remove_login():
+    path = os.path.join(SECRETS, "admin_password")
+    try:
+        with open(path) as f:
+            password = f.read().strip()
+    except FileNotFoundError:
+        password = ""
+    except IsADirectoryError:
+        die(f"{path} is a directory, not a file (docker creates one when the file is missing at "
+            f"container start); remove it and put the Admin password file there")
+    if not password:
+        die(f"{path} is missing or empty")
+    for attempt in range(LOGIN_TRIES):
+        if attempt:
+            time.sleep(LOGIN_RETRY_DELAY)
+        candidate = DEFAULT_ADMIN_PASSWORD if attempt % 2 else password
+        try:
+            return call("user.login", {"username": "Admin", "password": candidate})
+        except ApiError:
+            continue
+    die("Admin login failed with admin_password and with the default password")
+
+
+def previously_applied(auth):
+    actions = call("action.get", {"output": ["actionid"], "filter": {"name": [ACTION_NAME, LEGACY_ACTION_NAME]},
+                                  "selectFilter": "extend"}, auth)
+    if any(c.get("value") in ("Lab uplink down", HOST_DOWN_TAG["value"]) for a in actions for c in a.get("filter", {}).get("conditions", [])):
+        return True
+    hosts = call("host.get", {"output": ["hostid"], "filter": {"host": [DNS_HOST, NAS_HOST, CERT_HOST]},
+                              "selectTags": ["tag", "value"]}, auth)
+    return any(MANAGED in h["tags"] for h in hosts)
+
+
 def main():
+    from zabbix_state import StateError
+
+    try:
+        run()
+    except StateError as e:
+        die(str(e))
+
+
+def run():
+    from zabbix_state import State, read, restore
+
+    global state
+    path = os.environ.get("ALERT_STATE", "/run/zabbix/state/alert.json")
+    if sys.argv[1:] == ["remove"]:
+        data = read(path)
+        if data is None:
+            log(f"No alert state at {path}, nothing to remove")
+            return
+        log(f"Zabbix API {wait_api()}")
+        problems = restore(call, remove_login(), data, ("action", "user", "mediatype", "trigger", "item",
+                                                        "usermacro", "host", "hostgroup"))
+        if problems:
+            die("\n".join(problems))
+        os.unlink(path)
+        log("alert remove done")
+        return
     args = sys.argv[1:] or ["all"]
     wanted = SECTIONS if args == ["all"] else args
     for a in wanted:
@@ -608,6 +667,7 @@ def main():
     conf = read_config()
     log(f"Zabbix API {wait_api()}")
     auth = admin_login()
+    state = State(path, call, log, lambda: previously_applied(auth))
     check_takeover(auth, [h for n, h in (("dns", DNS_HOST), ("nas", NAS_HOST), ("cert", CERT_HOST))
                           if n in wanted and (n != "cert" or args != ["all"] or conf.get("CERT_HOST"))])
     handlers = {"dns": section_dns, "nas": section_nas, "cert": section_cert,

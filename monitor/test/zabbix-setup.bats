@@ -1,8 +1,9 @@
 #!/usr/bin/env bats
 
 setup() {
-    D="$BATS_TEST_TMPDIR"
-    mkdir -p "$D/secrets"
+    D="$(mktemp -d)"
+    mkdir -p "$D/secrets" "$D/state"
+    export SETUP_STATE="$D/state/setup.json"
     printf 'Quite-Long-Pw-98765' > "$D/secrets/admin_password"
     printf 'bind' > "$D/secrets/ldap_bind_password"
     export ACCESS_FILE="$D/access" NODES_FILE="$D/nodes.yml" SECRETS_DIR="$D/secrets"
@@ -10,7 +11,7 @@ setup() {
 }
 
 run_setup() {
-    run python3 /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py "$D/out.json"
+    run python3 /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py "$D/out.json" "$@"
 }
 
 q() {
@@ -230,6 +231,604 @@ assert u['hostgroup_rights']==[], u"
     [ -z "$found" ] || { echo "$found"; false; }
 }
 
+@test "setup 未套用時 remove 零寫入" {
+    run_setup remove
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and not calls"
+}
+
+@test "setup 重跑後還原完整設定，只刪新目錄的 JIT 帳號" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_JIT=1
+    export FAKE_OBJECTS='{
+      "hostgroup":[{"groupid":"11","name":"Nodes/lab"},{"groupid":"12","name":"Other"}],
+      "host":[{"hostid":"13","host":"node-1","hostgroups":[{"groupid":"11"},{"groupid":"12"}],
+               "parentTemplates":[{"templateid":"14"}],"macros":[{"macro":"{$NODE_EXPORTER_HOST}","value":"old"}]},
+              {"hostid":"15","host":"untouched","hostgroups":[{"groupid":"11"}],"parentTemplates":[],"macros":[]}],
+      "template":[{"templateid":"10","host":"Linux by Prom"},{"templateid":"14","host":"Other"}],
+      "userdirectory":[{"userdirectoryid":"16","name":"Other"}],
+      "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},{"userid":"17","username":"other","userdirectoryid":"16"}],
+      "authentication":{"ldap_auth_enabled":"1","ldap_userdirectoryid":"16","disabled_usrgrpid":"9","jit_provision_interval":"8h"},
+      "housekeeping":{"hk_history_global":"1","hk_history":"20d","hk_trends":"180d"},
+      "dashboard":[{"dashboardid":"1","name":"Custom","private":"1","users":[{"userid":"17","permission":"2"}],
+        "userGroups":[{"usrgrpid":"9","permission":"2"}],"pages":[{"name":"Original","widgets":[{"type":"clock","fields":[{"name":"time_type","type":"0","value":"1"}]}]}]},
+        {"dashboardid":"18","name":"Nodes: manual"},{"dashboardid":"19","name":"Nodes: team","pages":[{"widgets":[]}]}],
+      "usergroup":[{"usrgrpid":"9","name":"Disabled"},{"usrgrpid":"20","name":"LDAP manual"},
+        {"usrgrpid":"21","name":"LDAP team","gui_access":"2","users_status":"1","hostgroup_rights":[]}],
+      "role":[{"roleid":"22","name":"Read-only user","type":"1","rules":{"api.access":"1"}}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and len(find('authentication.update'))==3
+assert d['initial']==d['state'], d['state']
+assert d['applied']['dashboard'][0]['name']=='Nodes overview'
+assert d['applied']['token_exists']
+assert ['88'] in find('user.delete')
+methods=[c['method'] for c in calls[d['remove_start']:]]
+assert methods.index('authentication.update') < methods.index('userdirectory.delete')"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+@test "setup remove 將儀表板改指向同主機重建的監控項與圖形" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{
+      "item":[{"itemid":"21","hostid":"11","key_":"system.uptime"}],
+      "graph":[{"graphid":"22","hosts":[{"hostid":"11"}],"name":"CPU"}],
+      "dashboard":[{"dashboardid":"1","name":"Global view","pages":[{"name":"Original","widgets":[
+        {"type":"item","fields":[{"type":"4","name":"itemid.0","value":"21"},{"type":"0","name":"rf_rate","value":"60"}]},
+        {"type":"graph","fields":[{"type":"6","name":"graphid.0","value":"22"}]}]}]}]}'
+    export FAKE_REPLACE='{
+      "item":[{"itemid":"30","hostid":"12","key_":"system.uptime"},{"itemid":"31","hostid":"11","key_":"system.uptime"}],
+      "graph":[{"graphid":"32","hosts":[{"hostid":"11"}],"name":"CPU"},{"graphid":"33","hosts":[{"hostid":"12"}],"name":"CPU"}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "expected=d['initial']['dashboard']
+widgets=expected[0]['pages'][0]['widgets']
+widgets[0]['fields'][0]['value']='31'
+widgets[1]['fields'][0]['value']='32'
+assert d['exit']==0 and d['state']['dashboard']==expected, d['state']['dashboard']"
+}
+
+@test "setup 失敗後可以還原已寫入的部分" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_FAIL=dashboard.create
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['failure']=='injected failure' and d['applied']!=d['initial']
+assert d['state']==d['initial'] and d['exit']==0"
+}
+
+@test "setup 舊版已套用仍警告並建立基準，移除後還原服務帳號與同名 token" {
+    write_team
+    export FAKE_OBJECTS='{
+      "user":[{"username":"Admin","userid":"1","userdirectoryid":"0"},
+              {"username":"zbx-provision","userid":"7","userdirectoryid":"0","roleid":"1","usrgrps":[{"usrgrpid":"9"}]}],
+      "token":[{"tokenid":"8","userid":"7","name":"provision","status":"0"}]}'
+    export FAKE_ROUNDTRIP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: previous installation without"* ]]
+    q "assert d['exit']==0 and d['saved'] and d['initial']==d['state']
+tokens=d['applied']['token']
+assert len(tokens)==2 and tokens[0]['name']=='provision-disabled-8' and tokens[0]['status']=='1'
+assert tokens[1]['name']=='provision' and tokens[1]['status']=='0'
+assert all('8' not in ids for ids in find('token.delete'))"
+}
+
+@test "setup 未知參數照常套用並以 0600 記錄" {
+    write_team
+    run_setup unknown
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('dashboard.update')"
+    [ "$(stat -c %a "$SETUP_STATE")" = 600 ]
+}
+
+existing_directory() {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{
+      "userdirectory":[{"userdirectoryid":"16","name":"LDAP","idp_type":"1","host":"ldaps://example.test",
+        "port":"636","base_dn":"dc=example","search_attribute":"cn","bind_dn":"uid=reader,ou=people,dc=example,dc=com","bind_password":"bind",
+        "start_tls":"0","group_basedn":"dc=example","group_name":"cn","group_member":"member",
+        "group_filter":"(member=%{user})","user_username":"uid","provision_status":"1",
+        "provision_groups":[{"name":"example","roleid":"1","user_groups":[{"usrgrpid":"9"}]}]},
+        {"userdirectoryid":"18","name":"Other","idp_type":"1",
+         "provision_groups":[{"name":"elsewhere","roleid":"1","user_groups":[{"usrgrpid":"9"}]}]}],
+      "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},{"userid":"17","username":"other","userdirectoryid":"16","roleid":"1","usrgrps":[{"usrgrpid":"9"}]},
+        {"userid":"19","username":"external","userdirectoryid":"18","roleid":"1","usrgrps":[{"usrgrpid":"9"}]}]}'
+    export FAKE_MEMBERS='{"other":["example"],"external":["elsewhere"]}'
+}
+
+@test "setup 同名 LDAP 目錄 bind_dn 相同但主機不同，移除時還原主機與密碼" {
+    existing_directory
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and d['initial']==d['state']
+assert d['applied']['userdirectory'][0]['host']=='ldaps://192.0.2.10'
+assert not find('userdirectory.delete')
+assert find('userdirectory.update')[-1]['bind_password']=='bind'
+assert 'bind_password' not in d['saved']['before']['userdirectory']['16']"
+}
+
+@test "setup 同名 LDAP 目錄 bind_dn 不同時拒絕套用且零寫入" {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    export LDAP_BIND_USER=another
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *bind_dn* ]]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+@test "setup 移除時依還原後的 LDAP 目錄重新同步既有帳號的角色與群組" {
+    existing_directory
+    export FAKE_PROVISION=1 FAKE_MEMBERS='{"other":["example","lab-users","team-a"],"external":["elsewhere"]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and d['initial']==d['state']
+user=d['provisioned']['user'][1]
+assert user['roleid']!='1' and len(user['usrgrps'])==2 and {'usrgrpid':'9'} not in user['usrgrps']
+assert all('17' not in ids for ids in find('user.delete'))
+methods=[c['method'] for c in calls[d['remove_start']:]]
+assert methods.index('userdirectory.update') < methods.index('user.provision') < methods.index('usergroup.delete')"
+}
+
+@test "setup remove 失敗保留原始狀態檔" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_FAIL=token.delete SETUP_STATE="$D/custom.json"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1 and find('token.delete')"
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup 停用既有 GPU 範本的過時監控項，移除後還原" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{
+      "template":[{"templateid":"10","host":"Linux by Prom"},{"templateid":"11","host":"GPU NVIDIA by Prom","macros":[]}],
+      "item":[{"itemid":"12","hostid":"11","key_":"gpu.old","status":"0"}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and d['initial']==d['state']
+assert dict(d['initial']['item'][0],status='1') in d['applied']['item']
+assert all('12' not in ids for ids in find('item.delete'))"
+}
+
+@test "setup 移除後保留管理者新增的主機巨集與秘密巨集" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{"hostgroup":[{"groupid":"12","name":"Other"}],
+      "host":[{"hostid":"13","host":"node-1","hostgroups":[{"groupid":"12"}],
+        "parentTemplates":[],"macros":[{"macro":"{$NODE_EXPORTER_HOST}","value":"old"}]}]}'
+    export FAKE_EDIT='{"host":{"13":{"macros":[{"macro":"{$KEEP}","value":"manual"},
+        {"macro":"{$SECRET}","hostmacroid":"81","type":"1","value":"hidden"}]}}}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "import os
+expected=d['initial']
+expected['host'][0]['macros'].extend(json.loads(os.environ['FAKE_EDIT'])['host']['13']['macros'])
+assert d['exit']==0 and d['state']==expected, d['state']['host']"
+}
+
+@test "setup remove 依 key_ 對應同主機重建的同名監控項原型" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{
+      "itemprototype":[{"itemid":"21","hostid":"11","name":"Usage","key_":"disk.used"}],
+      "dashboard":[{"dashboardid":"1","name":"Global view","pages":[{"widgets":[
+        {"type":"graphprototype","fields":[{"type":"5","name":"itemid.0","value":"21"}]}]}]}]}'
+    export FAKE_REPLACE='{"itemprototype":[
+      {"itemid":"30","hostid":"11","name":"Usage","key_":"disk.free"},
+      {"itemid":"31","hostid":"11","name":"Usage","key_":"disk.used"}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "expected=d['initial']['dashboard']
+expected[0]['pages'][0]['widgets'][0]['fields'][0]['value']='31'
+assert d['exit']==0 and d['state']['dashboard']==expected"
+}
+
+@test "setup remove 找不到重建的儀表板引用時移除該欄位、回報失敗並保留狀態檔" {
+    write_team
+    export FAKE_ROUNDTRIP=1 SETUP_STATE="$D/custom.json"
+    export FAKE_OBJECTS='{
+      "item":[{"itemid":"21","hostid":"11","key_":"system.uptime"}],
+      "dashboard":[{"dashboardid":"1","name":"Global view","pages":[{"widgets":[
+        {"type":"item","fields":[{"type":"4","name":"itemid.0","value":"21"},{"type":"0","name":"rf_rate","value":"60"}]}]}]}]}'
+    export FAKE_REPLACE='{"item":[{"itemid":"31","hostid":"12","key_":"system.uptime"}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1
+expected=d['initial']['dashboard']
+expected[0]['pages'][0]['widgets'][0]['fields'].pop(0)
+assert d['state']['dashboard']==expected and find('host.delete')"
+    [[ "$output" == *error* ]]
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup 重跑後移除仍保留兩次套用之間新增的主機巨集" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{"hostgroup":[{"groupid":"12","name":"Nodes/team"}],
+      "host":[{"hostid":"13","host":"node-1","hostgroups":[],"parentTemplates":[],"macros":[]}]}'
+    export FAKE_EDIT_BETWEEN='{"host":{"13":{"hostgroups":[{"groupid":"12"}],
+      "macros":[{"macro":"{$KEEP}","value":"manual"}]}}}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "import os
+calls=calls[:d['remove_start']]
+updates=find('host.update',hostid='13')
+manual=json.loads(os.environ['FAKE_EDIT_BETWEEN'])['host']['13']['macros'][0]
+assert len(updates)==2 and manual in updates[1]['macros']
+expected=d['initial']
+expected['host'][0]['macros'].append(manual)
+assert d['exit']==0 and d['state']==expected, d['state']['host']"
+}
+
+@test "setup remove 的 user.provision 失敗時回傳 1 並保留狀態檔" {
+    existing_directory
+    export FAKE_REMOVE_FAIL=user.provision
+    run_setup
+    [ "$status" -eq 0 ]
+    q "calls=calls[d['remove_start']:]
+assert ['17'] in find('user.provision')
+assert d['exit']==1, d['exit']"
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup remove 還原後未開啟佈建的目錄不重新佈建，只刪套用後才登入的帳號" {
+    existing_directory
+    export FAKE_OBJECTS="$(python3 -c "import json,os
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['userdirectory'][0]['provision_status']='0'
+d['user']=[u for u in d['user'] if u['userid']!='17']
+print(json.dumps(d))")"
+    export FAKE_JIT=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+assert not find('user.provision')
+assert ['88'] in find('user.delete'), find('user.delete')
+assert d['state']==d['initial'], d['state']"
+}
+
+@test "setup 既有目錄未開啟佈建但已有帳號時拒絕套用且零寫入" {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    export FAKE_OBJECTS="${FAKE_OBJECTS/\"provision_status\":\"1\"/\"provision_status\":\"0\"}"
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *provisioning* ]]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+@test "setup remove 在 LDAP 查不到資料時不同步帳號、回報失敗並保留狀態檔" {
+    existing_directory
+    export FAKE_LDAP_DOWN=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *LDAP* ]]
+    q "assert d['exit']==1, d['exit']
+assert not [c for c in calls[d['remove_start']:] if c['method']=='user.provision']
+assert d['state']['user'][1]==d['initial']['user'][1]"
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup remove 同步途中 LDAP 斷線時回報失敗並保留狀態檔" {
+    existing_directory
+    export FAKE_LDAP_DROP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1, d['exit']
+assert not [c for c in calls[d['remove_start']:] if c['method']=='usergroup.delete']"
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup remove 同步途中 LDAP 斷線，恢復後重跑會還原帳號" {
+    existing_directory
+    export FAKE_LDAP_DROP=1 FAKE_RETRY=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"created objects were kept"*usergroup* ]]
+    q "assert d['first_exit']!=0 and d['first']['user'][1]['roleid']=='0' and d['first']['token_exists']
+assert d['exit']==0 and d['state']==d['initial'], d['state']"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+removed_mapping() {
+    existing_directory
+    export FAKE_OBJECTS="$(python3 -c "import json,os,sys
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['usergroup']=[{'usrgrpid':'9','name':'Disabled'},{'usrgrpid':'40','name':'Gone'}]
+gone={'name':'gone','roleid':'1','user_groups':[{'usrgrpid':'40'}]}
+d['userdirectory'][0]['provision_groups']=d['userdirectory'][0]['provision_groups']*int(sys.argv[1])+[gone]
+print(json.dumps(d))" "$1")"
+    export FAKE_REMOVE_ROWS='{"usergroup":["40"]}'
+}
+
+@test "setup remove 略過 LDAP 目錄中使用者群組已刪除的對應" {
+    removed_mapping 1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: userdirectory 16"*gone* ]]
+    q "assert d['exit']==0, d['exit']
+assert [g['name'] for g in d['state']['userdirectory'][0]['provision_groups']]==['example']
+assert d['state']['role']==d['initial']['role'] and d['state']['host']==d['initial']['host']"
+}
+
+@test "setup remove 的 LDAP 對應全部失效時不同步帳號，還原其餘並保留狀態檔" {
+    removed_mapping 0
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1, d['exit']
+after=[c['method'] for c in calls[d['remove_start']:]]
+assert 'user.provision' not in after
+assert after.index('userdirectory.get') < after.index('template.get')"
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup remove 的認證設定還原失敗時還原其餘並保留狀態檔" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_REMOVE_ROWS='{"usergroup":["40"]}'
+    export FAKE_OBJECTS='{"usergroup":[{"usrgrpid":"9","name":"Disabled"},{"usrgrpid":"40","name":"Gone"}],
+      "authentication":{"disabled_usrgrpid":"40"}}'
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"cannot restore authentication"* ]]
+    q "assert d['exit']==1 and d['state']['dashboard'][0]==d['initial']['dashboard'][0]
+assert not [c for c in calls[d['remove_start']:] if c['method'].endswith('.delete')]"
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup remove 能登入 LDAP 但查不到任何人的群組時不同步帳號，恢復後重跑會還原" {
+    existing_directory
+    export FAKE_LDAP_EMPTY=1 FAKE_RETRY=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no user"*group* ]]
+    q "assert d['first_exit']!=0
+assert not [c for c in calls[d['remove_start']:d['retry_start']] if c['method']=='user.provision']
+assert d['first']['user']==d['initial']['user']
+assert d['exit']==0 and d['state']==d['initial'], d['state']"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+@test "setup 既有目錄不是用群組過濾條件且已有帳號時拒絕套用且零寫入" {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    export FAKE_OBJECTS="${FAKE_OBJECTS/\"group_filter\":\"(member=%\{user\})\"/\"group_filter\":\"(member=%\{ref\})\"}"
+    [[ "$FAKE_OBJECTS" == *%{ref}* ]]
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"group filter"* ]]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+@test "setup 既有目錄的群組過濾條件缺少 %{user} 時拒絕套用且不留狀態檔" {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    export FAKE_OBJECTS="${FAKE_OBJECTS/(member=%\{user\})/(member=*)}"
+    [[ "$FAKE_OBJECTS" == *"(member=*)"* ]]
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+empty_directory() {
+    existing_directory
+    unset FAKE_ROUNDTRIP
+    FAKE_OBJECTS="$(python3 -c "
+import json, os, sys
+d=json.loads(os.environ['FAKE_OBJECTS'])
+directory=d['userdirectory'][0]
+directory.update(provision_status=sys.argv[1], group_filter=sys.argv[2])
+d['user']=[u for u in d['user'] if u['userdirectoryid']!=directory['userdirectoryid']]
+print(json.dumps(d))" "$1" "$2")"
+}
+
+@test "setup 既有目錄已開啟佈建且無帳號時，群組過濾條件為 (member=*) 仍拒絕套用且零寫入" {
+    empty_directory 1 '(member=*)'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [[ "$output" == *"group filter"* ]]
+    [[ "$output" != *"has users"* ]]
+    [ ! -e "$SETUP_STATE" ]
+}
+
+@test "setup 既有目錄已開啟佈建且無帳號時，過濾條件同時含 %{ref} 或使用群組成員屬性也拒絕套用" {
+    local valid
+    empty_directory 1 '(|(member=%{user})(member=%{ref}))'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SETUP_STATE" ]
+    empty_directory 1 '(member=%{user})'
+    valid='"provision_status": "1"'
+    [[ "$FAKE_OBJECTS" == *"$valid"* ]]
+    FAKE_OBJECTS="${FAKE_OBJECTS/"$valid"/"$valid, \"group_membership\": \"memberOf\""}"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls)"
+    [ ! -e "$SETUP_STATE" ]
+}
+
+@test "setup 自己建立的目錄被改成群組過濾條件不合格時，重跑不拒絕並改回設定" {
+    empty_directory 1 '(member=%{ref})'
+    echo '{"created":{"userdirectory":["16"]},"before":{},"links":{},"users":{"1":"0"}}' > "$SETUP_STATE"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0
+assert '%{user}' in find('userdirectory.update')[-1]['group_filter']"
+}
+
+@test "setup 既有目錄未開啟佈建且無帳號時，群組過濾條件為空字串仍可套用" {
+    empty_directory 0 ''
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('userdirectory.update')"
+    [ -s "$SETUP_STATE" ]
+}
+
+check_inconsistent_lookup() {
+    existing_directory
+    if [ "${3:-2}" -gt 2 ]; then
+        FAKE_OBJECTS="$(python3 -c "
+import json, os
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['user'].append(dict(d['user'][1],userid='20',username='second'))
+print(json.dumps(d))")"
+        export FAKE_MEMBERS="${FAKE_MEMBERS/\}/,\"second\":[\"example\"]\}}"
+    fi
+    run python3 -c "
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('fake', '/repo/monitor/test/zabbix-fake.py')
+fake = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fake)
+api = fake.api
+lookups = 0
+def query(method, params):
+    global lookups
+    result = api(method, params)
+    if method == 'userdirectory.test':
+        lookups += 1
+        if lookups == $1:
+            return dict(result, ${2:-roleid=0, usrgrps=[]})
+    return result
+fake.api = query
+fake.main()
+" /repo/monitor/zabbix/zabbix-setup.py "$D/out.json"
+    [ "$status" -eq 0 ]
+    q "calls=calls[d['remove_start']:]
+assert len(find('userdirectory.test'))==${3:-2}
+assert not find('user.provision')
+provisioned=lambda state: [u for u in state['user'] if u['userdirectoryid']=='16']
+assert provisioned(d['state'])==provisioned(d['applied']) and provisioned(d['state'])
+assert d['exit']==1"
+    [ -s "$SETUP_STATE" ]
+}
+
+@test "setup remove LDAP 預查先查無群組再查到時不同步也不停權" {
+    check_inconsistent_lookup 1
+}
+
+@test "setup remove LDAP 預查先查到群組再查無時不同步也不停權" {
+    check_inconsistent_lookup 2
+}
+
+@test "setup remove LDAP 兩次預查都查到群組但角色不同時不同步也不停權" {
+    check_inconsistent_lookup 2 "roleid='2'"
+}
+
+@test "setup remove LDAP 兩次預查都查到群組但群組不同時不同步也不停權" {
+    check_inconsistent_lookup 2 "usrgrps=[{'usrgrpid':'10'}]"
+}
+
+@test "setup remove 第一個帳號查詢一致、後面的帳號不一致時，一個都不同步" {
+    check_inconsistent_lookup 4 "roleid='2'" 4
+}
+
+@test "setup remove 假伺服器依萬用字元比對還原後的 LDAP 群組" {
+    existing_directory
+    export FAKE_OBJECTS="${FAKE_OBJECTS/\"name\":\"example\"/\"name\":\"ex*le\"}"
+    [[ "$FAKE_OBJECTS" == *'"name":"ex*le"'* ]]
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('user.provision')==[['17']]
+assert d['state']['user']==d['initial']['user']"
+}
+
+@test "setup remove 假伺服器在多個 LDAP 群組符合時選最高角色" {
+    existing_directory
+    export FAKE_OBJECTS="$(python3 -c "import json,os
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['role']=[dict(roleid='1',name='Low',type='1'),dict(roleid='3',name='High',type='3')]
+groups=d['userdirectory'][0]['provision_groups']
+groups.append(dict(groups[0],name='second',roleid='3'))
+print(json.dumps(d))")"
+    export FAKE_MEMBERS="${FAKE_MEMBERS/\"example\"/\"example\",\"second\"}"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('user.provision')==[['17']]
+assert d['state']['user'][1]['roleid']=='3'"
+}
+
+@test "setup remove 列出同步後被停權的帳號" {
+    existing_directory
+    export FAKE_OBJECTS="$(python3 -c "import json,os
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['user'].append(dict(d['user'][1],userid='20',username='active'))
+print(json.dumps(d))")"
+    export FAKE_MEMBERS='{"active":["example"],"external":["elsewhere"]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: users without an LDAP group"*17* ]]
+    q "assert d['exit']==0 and d['state']['user'][1]['roleid']=='0'"
+}
+
+@test "setup remove 略過原值引用的已刪除主機群組、使用者與主機" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{
+      "hostgroup":[{"groupid":"11","name":"Gone"},{"groupid":"12","name":"Kept"}],
+      "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},{"userid":"17","username":"gone","userdirectoryid":"0"}],
+      "host":[{"hostid":"13","host":"node-1","hostgroups":[{"groupid":"11"},{"groupid":"12"}],"parentTemplates":[],"macros":[]}],
+      "dashboard":[{"dashboardid":"1","name":"Global view","users":[{"userid":"17","permission":"2"}],"pages":[{"widgets":[
+        {"type":"problems","fields":[{"type":"2","name":"groupids.0","value":"11"},{"type":"2","name":"groupids.1","value":"12"},
+          {"type":"3","name":"hostids.0","value":"13"}]}]}]}]}'
+    export FAKE_REPLACE='{"user":[{"userid":"1","username":"Admin","userdirectoryid":"0","medias":[]}]}' FAKE_REMOVE_ROWS='{"hostgroup":["11"]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: dashboard 1"*"warning: host 13"* ]]
+    q "assert d['exit']==0, d['exit']
+board=d['state']['dashboard'][0]
+assert board['users']==[] and [f['value'] for f in board['pages'][0]['widgets'][0]['fields']]==['12','13'], board
+assert d['state']['host'][0]['hostgroups']==[{'groupid':'12'}]
+assert d['state']['hostgroup']==[{'groupid':'12','name':'Kept'}]"
+}
+
+@test "setup remove 保留儀表板引用的網頁監控項" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{"item":[{"itemid":"21","hostid":"99","key_":"web.test.fail[site]","type":"9"}],
+      "dashboard":[{"dashboardid":"1","name":"Global view","pages":[{"widgets":[
+        {"type":"item","fields":[{"type":"4","name":"itemid.0","value":"21"}]}]}]}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and d['state']==d['initial'], d['state']['dashboard']"
+}
+
+@test "setup 存下權杖摘要失敗時不留下權杖檔" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_SAVE_FAIL=token.generate
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['apply_exit']!=0 and d['exit']==0
+assert d['state']==d['initial'], d['state']['token_exists']"
+}
+
+@test "setup remove 只重新佈建還原目錄的原有與首次登入帳號" {
+    existing_directory
+    export FAKE_JIT=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0
+calls=calls[d['remove_start']:]
+assert find('user.provision')==[['17'], ['88']], find('user.provision')
+assert any(u['userid']=='88' for u in d['state']['user'])"
+}
+
 @test "access: team+other 把主機加入 Nodes/team 和 Nodes/other" {
     write_team
     echo 'other grp-b -' >> "$ACCESS_FILE"
@@ -256,6 +855,7 @@ assert not find('host.create')"
 
 @test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
     write_team
+    export FAKE_HOST_DOWN=0
     run_setup
     [ "$status" -eq 0 ]
     q 'items=find("item.create", hostid="11", key_="net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]")
@@ -266,6 +866,7 @@ assert item["name"]=="Node exporter TCP" and int(item["type"])==3 and item["dela
 
 @test "Node extras by Prom 預設 NODE_EXPORTER_PORT 為 9100" {
     write_team
+    export FAKE_HOST_DOWN=0
     run_setup
     [ "$status" -eq 0 ]
     q 'macros=[m for t in find("template.update", templateid="11") for m in t.get("macros", [])]
@@ -322,6 +923,25 @@ assert not any(t["description"].startswith("Host down:") for t in find("trigger.
     check_host_down_trigger "find('trigger.update', triggerid='83')"
 }
 
+@test "setup remove 還原舊 TCP item、下線 trigger 與標籤" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_HOST_DOWN=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert d["exit"]==0 and d["initial"]==d["state"]
+assert d["applied"]["trigger"][0]["tags"]==[{"tag":"lab-mail","value":"host-down"}]'
+}
+
+@test "setup 預設的狀態檔放在 state 掛載，沒有掛載就停止且零寫入" {
+    write_team
+    unset SETUP_STATE
+    run_setup
+    q "assert d['exit']!=0
+assert all(c['method'].endswith(('.get','.login','.version')) for c in calls), calls"
+    [[ "$output" == *"/run/zabbix/state/setup.json"* ]]
+    [ ! -e "$SECRETS_DIR/state" ]
+}
+
 @test "磁碟快滿的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
     write_team
     run_setup
@@ -370,4 +990,35 @@ assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
     [ "$status" -eq 0 ]
     [[ "$output" == *"warning: "*"Space is critically low"* ]]
     q 'assert d["exit"]==0 and not find("triggerprototype.update"), d["exit"]'
+}
+
+@test "setup remove 把磁碟 trigger prototype 的標籤與恢復條件改回套用前" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert d["exit"]==0, d["exit"]
+applied=d["applied"]["triggerprototype"][0]
+assert {"tag":"lab-mail","value":"disk-full"} in applied["tags"] and applied["recovery_mode"]=="1", applied
+first, last = d["initial"]["triggerprototype"][0], d["state"]["triggerprototype"][0]
+for field in ("tags", "recovery_mode", "recovery_expression"):
+    assert last[field]==first[field], (field, last[field], first[field])'
+}
+
+@test "setup remove 把磁碟寄信門檻 macro 還原成原值" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert d["exit"]==0 and d["initial"]==d["state"], d["state"]["usermacro"]
+assert [m["value"] for m in d["applied"]["usermacro"] if m["hostmacroid"]=="85"]==["80"], d["applied"]["usermacro"]'
+}
+
+@test "setup remove 刪掉自己建立的磁碟寄信門檻 macro" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_DISK_MACRO=
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert d["exit"]==0 and d["initial"]==d["state"], d["state"]["usermacro"]
+assert any(m["macro"]=="{$VFS.FS.PUSED.MAX.CRIT}" and m["value"]=="80" for m in d["applied"]["usermacro"]), d["applied"]["usermacro"]'
 }

@@ -55,6 +55,7 @@ for dns in (True, False):
         return results.get(method, [])
 
     alert.call = Mock(side_effect=fake)
+    alert.state = Mock(write=alert.call)
     alert.section_syslog(None, {"SYSLOG_HOST": "test"})
     calls = alert.call.call_args_list
     media, = [args[1] for args, kw in calls if args[0] == "mediatype.create"]
@@ -331,6 +332,7 @@ def fake(method, params, auth):
 
 
 alert.call = Mock(side_effect=fake)
+alert.state = Mock(write=alert.call)
 alert.section_syslog(None, {"SYSLOG_HOST": "test"})
 calls = [(args[0], args[1]) for args, kw in alert.call.call_args_list if args[0].startswith("action.")
          and args[0] != "action.get"]
@@ -349,7 +351,7 @@ PY
     replace_action legacy
 }
 
-@test "syslog:新舊名稱 action 並存時刪掉舊的，只留一個" {
+@test "syslog:新舊名稱 action 並存時要求移除舊的，只更新新名稱" {
     replace_action both
 }
 
@@ -366,8 +368,7 @@ got = []
 alert.ca_expiry = Mock(return_value=2000000000)
 alert.ensure_host = Mock(return_value="1")
 alert.ensure_agent_interface = Mock(return_value="2")
-alert.sync_items = Mock()
-alert.sync_triggers = Mock(side_effect=lambda auth, hostid, triggers: got.extend(triggers))
+alert.sync_checks = Mock(side_effect=lambda auth, hostid, items, triggers: got.extend(triggers))
 alert.set_dependencies = Mock()
 alert.log = Mock()
 alert.section_cert(None, {"CERT_HOST": "nas.example.test", "CERT_PORTS": "636"})
