@@ -39,6 +39,7 @@ Description=Let users read their own journal entries
 ListenStream=/run/lab-journal.sock
 SocketMode=0666
 Accept=yes
+RemoveOnStop=yes
 MaxConnections=32
 MaxConnectionsPerSource=4
 

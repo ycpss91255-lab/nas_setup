@@ -132,6 +132,7 @@ sys.stdout.write(out.decode())
     grep -qx 'ListenStream=/run/lab-journal.sock' "$SOCKET"
     grep -qx 'SocketMode=0666' "$SOCKET"
     grep -qx 'Accept=yes' "$SOCKET"
+    grep -qx 'RemoveOnStop=yes' "$SOCKET"
     grep -qx 'DynamicUser=yes' "$SERVICE"
     grep -qx 'SupplementaryGroups=systemd-journal' "$SERVICE"
     ! grep -q '^User=' "$SERVICE" || false
