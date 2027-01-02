@@ -223,7 +223,7 @@ rollup() {
     local direct
     direct="$(grep -vE '^ *flag ' "$workflow" | grep -oE '(test/in-docker\.sh +)?[A-Za-z0-9_./-]+\.sh\b' | grep -vE '^test/in-docker\.sh ' | sort -u)"
     echo "$direct"
-    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh login-watch/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh port-policy/test/run.sh syslog-watch/test/run.sh test/ci-changed.sh test/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
+    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh login-watch/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh port-policy/test/run.sh syslog-watch/test/run.sh test/ci-changed.sh test/run.sh test/vm/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
 }
 
 @test "in-docker.sh:沒給腳本或腳本不存在時失敗" {
@@ -255,6 +255,33 @@ STUB
     grep -F -- "--group-add $(stat -c %g docker.sock) " run-args
     grep -F -- '--user 1001:1001 ' run-args
     SECURITY='[name=seccomp]' RUN_RC=7 PATH="$PWD/bin:$PATH" run bash /repo/test/in-docker.sh test/run.sh
+    [ "$status" -eq 7 ]
+}
+
+@test "虛擬機測試:合併前一定跑，PR 只在相關檔案改動時跑" {
+    grep -qx "      - if: github.event_name == 'merge_group' || steps.diff.outputs.vm != 'false'" "$workflow"
+    run_diff onboard/apt-hold.sh
+    grep -qx 'vm=true' results
+    rm results
+    run_diff onboard/restore-state.sh
+    grep -qx 'vm=true' results
+    rm results
+    run_diff dns/Corefile.example
+    grep -qx 'vm=false' results
+}
+
+@test "虛擬機測試:沒有 KVM 時顯示警告，測試失敗時不會被當成成功" {
+    extract_run '  vm:' > vm.sh
+    mkdir -p test/vm
+    printf 'exit 7\n' > test/vm/run.sh
+    export UBUNTU=26.04 GITHUB_STEP_SUMMARY="$PWD/summary"
+    sed 's#/dev/kvm#/no/kvm#' vm.sh > none.sh
+    run bash none.sh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::"* ]]
+    grep -q '沒有跑' summary
+    sed 's#/dev/kvm#/dev/null#' vm.sh > has.sh
+    run bash has.sh
     [ "$status" -eq 7 ]
 }
 

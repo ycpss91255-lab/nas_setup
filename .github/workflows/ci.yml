@@ -212,9 +212,35 @@ jobs:
           }
           exit 0
 
+  vm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ${{ fromJSON(github.event_name == 'merge_group' && '["26.04","24.04","22.04"]' || '["26.04"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        run: bash test/ci-changed.sh
+      - if: github.event_name == 'merge_group' || steps.diff.outputs.vm != 'false'
+        env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+              echo "::warning::這台 runner 沒有 KVM,虛擬機測試沒有跑"
+              echo "虛擬機測試(Ubuntu $UBUNTU)沒有跑：這台 runner 沒有 KVM" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+          fi
+          bash test/vm/run.sh
+
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, monitor, services, radius-macos, radius-windows]
+    needs: [changes, harness, onboard, monitor, services, radius-macos, radius-windows, vm]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

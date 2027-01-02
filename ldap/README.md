@@ -980,7 +980,7 @@ sudo bash install-rootless-docker.sh remove
 | 掛載檔案的擁有者 | 容器內 root 對應到使用者本人，在掛載目錄建立的檔案由本人擁有。其他 UID（例如 `--user 1000:1000`）對應到 subuid，寫入只有本人可寫的目錄會遇到 `permission denied`。需要時用容器內 root 或調整目錄權限。 |
 | `--privileged` | 容器取得 user namespace 內的全部 capability，看得到主機的 `/dev` 裝置節點，也能修改容器自己的網路。存取主機檔案仍只有使用者本人的權限，讀不到 `/etc/shadow`、寫不進 `/etc`，不會變成主機 root。 |
 | 已實測 | 上述兩項於 2026-12-30 在 NUC 上以 LDAP 帳號實測。Jetson 的 arm64 與 GPU 也已[實測](../gpu/README.md#jetson)。 |
-| 未實測 | k3s 同機的互動、22.04、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
+| 未實測 | k3s 同機的互動、22.04 實機、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 
