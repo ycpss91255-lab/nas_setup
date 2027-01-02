@@ -444,7 +444,7 @@ check_folders() {
         else ok "沒有共用資料夾"; fi
     fi
     check_program /usr/local/sbin/nas-folders-login "登入時處理 NAS 資料夾的程式" \
-        bash -c 'source "$1"; HOOK="$(mktemp)"; write_hook >/dev/null; cat "$HOOK"; rm -f "$HOOK"' _ "$DIR/../ldap/install-nas-folders.sh"
+        bash -c 'source "$1"; HOOK=/dev/fd/3; write_hook 3>&1 >/dev/null' _ "$DIR/../ldap/install-nas-folders.sh"
 }
 
 docker_issues() {
