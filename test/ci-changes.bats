@@ -158,6 +158,7 @@ services|tools/test/run.sh|${{ !cancelled() && steps.diff.outputs.tools != 'fals
 services|welcome-mail/test/run.sh|${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
 services|syslog-watch/test/run.sh|${{ !cancelled() && steps.diff.outputs.syslog-watch != 'false' }}
 services|login-watch/test/run.sh|${{ !cancelled() && steps.diff.outputs.login-watch != 'false' }}
+services|port-policy/test/run.sh|${{ !cancelled() && steps.diff.outputs.port-policy != 'false' }}
 EOF
     diff expected actual
     job radius-macos | grep -qx "    if: needs.changes.outputs.radius-macos != 'false'"
@@ -222,7 +223,7 @@ rollup() {
     local direct
     direct="$(grep -vE '^ *flag ' "$workflow" | grep -oE '(test/in-docker\.sh +)?[A-Za-z0-9_./-]+\.sh\b' | grep -vE '^test/in-docker\.sh ' | sort -u)"
     echo "$direct"
-    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh login-watch/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh syslog-watch/test/run.sh test/ci-changed.sh test/run.sh test/vm/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
+    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh login-watch/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh port-policy/test/run.sh syslog-watch/test/run.sh test/ci-changed.sh test/run.sh test/vm/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
 }
 
 @test "in-docker.sh:沒給腳本或腳本不存在時失敗" {

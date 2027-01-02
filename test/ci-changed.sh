@@ -37,3 +37,4 @@ flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py too
 flag syslog-watch syslog-watch/test/run.sh syslog-watch
 flag login-watch login-watch/test/run.sh login-watch
 flag vm test/vm/run.sh test/vm onboard/apt-hold.sh onboard/docker-engine.sh ldap/install-sssd-ldap.sh ldap/install-rootless-docker.sh
+flag port-policy port-policy/test/run.sh port-policy
