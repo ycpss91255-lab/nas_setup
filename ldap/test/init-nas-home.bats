@@ -50,7 +50,7 @@ S
 teardown() { common_teardown; }
 nogrep() { if grep -q "$@"; then return 1; fi; }
 
-run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" "$@"; }
+run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-user reader --bind-pw-file "$T/pw" "$@"; }
 
 @test "init-nas-home:查到 uid 就在 NAS 用一次性容器建家目錄" {
     run run_init --user alice,bob
@@ -73,13 +73,12 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
     nogrep 'authLogin' "$T/log/ssh-args"
 }
 
-@test "init-nas-home:預設查詢帳號 ldap-reader,可用 --bind-user 改" {
-    run run_init --user alice
-    grep -q 'ldap-reader' "$T/log/ssh-args"
-    : > "$T/log/ssh-args"
-    run run_init --user alice --bind-user other-reader
-    [ "$status" -eq 0 ]
-    grep -q 'other-reader' "$T/log/ssh-args"
+@test "init-nas-home:--user 缺查詢帳號時提示兩種指定方式且不連 NAS" {
+    : > "$T/site.conf"
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" --config "$T/site.conf" --user alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--bind-user* && "$output" == *SCAN_USER* ]]
+    [ ! -s "$T/log/ssh-args" ]
 }
 
 @test "init-nas-home:LDAP 找不到的帳號列為失敗，其他照做" {
@@ -114,7 +113,7 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
 
 @test "init-nas-home:命令列參數優先於設定檔" {
     printf 'NAS_SSH=nas-from-conf\nSCAN_USER=cfg-reader\n' > "$T/site.conf"
-    run run_init --config "$T/site.conf" --bind-user cli-reader --user alice
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" --config "$T/site.conf" --bind-user cli-reader --user alice
     [ "$status" -eq 0 ]
     grep -q 'cli-reader' "$T/log/ssh-args"
     nogrep 'cfg-reader' "$T/log/ssh-args"
@@ -130,7 +129,8 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
 }
 
 @test "init-nas-home:--entry 直接給 uid/gid 時不查 LDAP、不要密碼(給 ldap-user.sh 用)" {
-    run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry alice:2001:1234 </dev/null
+    : > "$T/site.conf"
+    run bash /repo/ldap/init-nas-home.sh --config "$T/site.conf" --nas nas1 --entry alice:2001:1234 </dev/null
     echo "$output"
     [ "$status" -eq 0 ]
     nogrep ldapsearch "$T/log/ssh-args"
@@ -254,7 +254,7 @@ S
 }
 
 @test "init-nas-home:remove 查詢帳號並列出刪除、不存在和保留原因" {
-    run bash /repo/ldap/init-nas-home.sh remove --nas nas1 --bind-pw-file "$T/pw" --user alice,bob --entry carol:2003:1234
+    run bash /repo/ldap/init-nas-home.sh remove --nas nas1 --bind-user reader --bind-pw-file "$T/pw" --user alice,bob --entry carol:2003:1234
     [ "$status" -eq 1 ]
     grep -q -- '--entry bob:2002:1234' "$T/log/ssh-args"
     [[ "$output" == *"刪除    alice"* ]]

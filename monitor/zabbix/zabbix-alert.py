@@ -2,6 +2,7 @@ import ipaddress
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -13,24 +14,28 @@ CONFIG = os.environ.get("ALERT_CONFIG", "/run/zabbix/alert.env")
 GROUP = "Services"
 DNS_HOST = "Lab DNS"
 NAS_HOST = "NAS"
+CERT_HOST = "Lab certificates"
 SELF_HOST = "Zabbix server"
 SELF_TEMPLATE = "Zabbix server health"
 SELF_UNLINK = "Linux by Zabbix agent"
 MEDIA_NAME = "Lab syslog"
-ACTION_NAME = "Lab syslog: DNS, agent, uplink"
+LEGACY_ACTION_NAME = "Lab syslog: DNS, agent, uplink"
+ACTION_NAME = LEGACY_ACTION_NAME + ", certificates"
 OLD_MEDIA_NAME = "Lab mail"
 OLD_ACTION_NAME = "Lab mail: Average and above"
 SYSLOG_SCRIPT = "zabbix-syslog.sh"
-UPLINK_EVENT = "Lab uplink down"
+HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVERITY}\n"
-                  "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}")
+                  "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}\n"
+                  "since={EVENT.TIMESTAMP}\nrecovered={EVENT.RECOVERY.TIMESTAMP}")
 SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
-SECTIONS = ("dns", "nas", "self", "syslog")
+SECTIONS = ("dns", "nas", "cert", "self", "syslog")
 LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
 LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 AVAILABILITY_DELAY = 10
 AGENT_UNAVAILABLE_AFTER = 60
 NODATA_MARGIN = 50
+HOST_DOWN_HOLD = 180
 AGENT_ITEM_TIMEOUT = "6s"
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
@@ -186,10 +191,13 @@ def sync_items(auth, hostid, items):
         "inherited": False}, auth))}
     keys = {i["key_"] for i in items}
     for params in items:
+        if "master_key" in params:
+            params = params.copy()
+            params["master_itemid"] = current[params.pop("master_key")]
         if params["key_"] in current:
             call("item.update", dict(params, itemid=current[params["key_"]]), auth)
         else:
-            call("item.create", dict(params, hostid=hostid), auth)
+            current[params["key_"]] = call("item.create", dict(params, hostid=hostid), auth)["itemids"][0]
     stale = [i for k, i in current.items() if k not in keys]
     if stale:
         call("item.delete", stale, auth)
@@ -219,6 +227,18 @@ def set_dependencies(auth, hostid, mapping):
     for dependent, parent in mapping.items():
         call("trigger.update", {"triggerid": ids[dependent],
                                 "dependencies": [{"triggerid": ids[parent]}]}, auth)
+
+
+def depend_host_down(auth, triggerid):
+    found = own(call("trigger.get", {"output": ["triggerid", "templateid", "flags"],
+                                     "tags": [dict(HOST_DOWN_TAG, operator="1")], "inherited": False,
+                                     "selectDependencies": ["triggerid"]}, auth))
+    if not found:
+        print("warning: dns: no host down trigger, run zabbix-setup first", file=sys.stderr)
+    for t in found:
+        keep = {d["triggerid"] for d in t["dependencies"]} | {triggerid}
+        call("trigger.update", {"triggerid": t["triggerid"],
+                                "dependencies": [{"triggerid": i} for i in sorted(keep)]}, auth)
 
 
 def simple(name, key, value_type, delay, units=""):
@@ -278,11 +298,17 @@ def section_dns(auth, conf):
     )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")])
     h = f"/{DNS_HOST}/"
     agent_down = "Lab DNS: checker agent unavailable"
+    no_answer = "Lab DNS: no answer"
     triggers = [{
-        "description": f"Lab DNS: no answer over {p.upper()}",
-        "expression": f"max({h}{keys[p]},#3)=0 or nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1",
+        "description": no_answer,
+        "expression": " or ".join(
+            f"max({h}{keys[p]},#3)=0 or (nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1"
+            f" and min({h}{available},{{$LAB_DNS_NODATA}})>0)" for p in ("udp", "tcp")),
+        "recovery_mode": "1",
+        "recovery_expression": " and ".join(
+            f"nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=0" for p in ("udp", "tcp")),
         "priority": "4",
-    } for p in ("udp", "tcp")]
+    }]
     triggers.append({
         "description": agent_down,
         "expression": f"last({h}{available})=0",
@@ -293,8 +319,17 @@ def section_dns(auth, conf):
         "expression": f"find({h}{record},,\"regexp\",\"{{$LAB_DNS_EXPECT_RE}}\")=0",
         "priority": "4",
     })
+    unstable = "Lab DNS: recent query failure"
+    window = f"{seconds(delay, 'LAB_DNS_INTERVAL') + HOST_DOWN_HOLD}s"
+    triggers.append({
+        "description": unstable,
+        "expression": f"min({h}{keys['udp']},{window})=0 and nodata({h}{keys['udp']},{window})=0",
+        "priority": "0",
+    })
     sync_triggers(auth, hostid, triggers)
-    set_dependencies(auth, hostid, {f"Lab DNS: no answer over {p.upper()}": agent_down for p in ("udp", "tcp")})
+    set_dependencies(auth, hostid, {no_answer: agent_down})
+    depend_host_down(auth, call("trigger.get", {"output": ["triggerid"], "hostids": [hostid],
+                                                "filter": {"description": unstable}}, auth)[0]["triggerid"])
     log(f"dns: {DNS_HOST} with {len(triggers)} triggers")
 
 
@@ -321,6 +356,115 @@ def section_nas(auth, conf):
     sync_triggers(auth, hostid, triggers)
     set_dependencies(auth, hostid, {f"NAS: TCP {p} not answering": "NAS: no ICMP reply" for p in ports})
     log(f"nas: {NAS_HOST} with ping and {len(ports)} tcp port(s)")
+
+
+def dns_name(name):
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    return (len(name) <= 253 and not re.fullmatch(r"[0-9.]+", name)
+            and all(re.fullmatch(label, part) for part in name.split(".")))
+
+
+def cert_config(conf):
+    (host,) = need(conf, "CERT_HOST")
+    address = conf.get("CERT_ADDRESS", "")
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        if not dns_name(host):
+            die("CERT_HOST must be a DNS name or IPv4 address")
+    if address:
+        try:
+            ipaddress.IPv4Address(address)
+        except ValueError:
+            die("CERT_ADDRESS must be an IPv4 address")
+    ports = []
+    for value in conf.get("CERT_PORTS", "636").split(","):
+        value = value.strip()
+        if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535 or int(value) in ports:
+            die("CERT_PORTS must list distinct ports from 1 to 65535")
+        ports.append(int(value))
+    sites = [v.strip() for v in conf.get("CERT_SITES", "").split(",") if v.strip()]
+    if len(set(sites)) != len(sites) or not all(dns_name(site) for site in sites):
+        die("CERT_SITES must list distinct DNS names")
+    if 443 in ports and host in sites:
+        die("CERT_SITES must not repeat CERT_HOST when CERT_PORTS has 443")
+
+    def days(key, default):
+        value = conf.get(key, default)
+        if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+            die(f"{key} must be a positive integer")
+        return int(value)
+
+    warn = days("CERT_WARN_DAYS", "60")
+    crit = days("CERT_CRIT_DAYS", "14")
+    if crit >= warn:
+        die("CERT_CRIT_DAYS must be less than CERT_WARN_DAYS")
+    delay = conf.get("CERT_INTERVAL", "1h")
+    if seconds(delay, "CERT_INTERVAL") < 10:
+        die("CERT_INTERVAL must be at least 10s for nodata over three intervals")
+    return host, address, ports, sites, warn, crit, days("CA_WARN_DAYS", "180"), delay
+
+
+def ca_expiry(path):
+    try:
+        with open(path, "rb") as f:
+            if b"PRIVATE KEY" in f.read():
+                die(f"CERT_CA_FILE {path} contains a private key")
+        cert = ssl._ssl._test_decode_cert(path)
+        return ssl.cert_time_to_seconds(cert["notAfter"])
+    except (OSError, ValueError, KeyError) as exc:
+        die(f"cannot read notAfter from CERT_CA_FILE {path}: {exc}")
+
+
+def section_cert(auth, conf):
+    host, address, ports, sites, warn, crit, ca_warn, delay = cert_config(conf)
+    ca_end = ca_expiry(conf.get("CERT_CA_FILE", "/run/zabbix/ldap-ca.pem"))
+    nodata = 3 * seconds(delay, "CERT_INTERVAL")
+    priority = max("4", SEVERITY.get(conf.get("ALERT_MIN_SEVERITY", "average").lower(), "4"))
+    macros = {"{$CERT_WARN_DAYS}": str(warn), "{$CERT_CRIT_DAYS}": str(crit),
+              "{$CA_WARN_DAYS}": str(ca_warn), "{$CA_NOT_AFTER}": str(ca_end)}
+    hostid = ensure_host(auth, CERT_HOST, macros,
+                         "TLS certificates checked by the zabbix-agent container, managed by zabbix-alert.")
+    ifid = ensure_agent_interface(auth, hostid, conf.get("DNS_AGENT", "agent"), conf.get("DNS_AGENT_PORT", "10050"))
+    items, triggers, dependencies = [], [], {}
+    h = f"/{CERT_HOST}/"
+    targets = [(str(port), f"{host}:{port}", f"{host},{port}" + (f",{address}" if address else "")) for port in ports]
+    targets += [(f"{site},443", f"{site}:443", f"{site},443") for site in sites]
+    for port, endpoint, target in targets:
+        master = f"web.certificate.get[{target}]"
+        expiry = f"cert.not_after[{port}]"
+        result = f"cert.result[{port}]"
+        items.append(dict(simple(f"Certificate on {port}", master, "4", delay),
+                          type="0", interfaceid=ifid, timeout=AGENT_ITEM_TIMEOUT))
+        for key, label, kind, units, path in (
+                (expiry, "expiry", "3", "unixtime", "$.x509.not_after.timestamp"),
+                (result, "validation", "4", "", "$.result.value")):
+            items.append(dict(simple(f"Certificate {label} on {port}", key, kind, "0", units),
+                              type="18", master_key=master, preprocessing=[
+                                  {"type": "12", "params": path, "error_handler": "0", "error_handler_params": ""}]))
+        prefix = f"{CERT_HOST}: {endpoint}"
+        missing = f"{prefix} has no data"
+        expires = f"{prefix} expires in less than {{$CERT_WARN_DAYS}} days"
+        critical = f"{prefix} expires in less than {{$CERT_CRIT_DAYS}} days"
+        invalid = f"{prefix} not valid for the lab CA"
+        triggers.extend([
+            {"description": missing, "priority": priority, "expression": f"nodata({h}{expiry},{nodata}s)=1"},
+            {"description": critical, "priority": priority,
+             "expression": f"last({h}{expiry})-now()<{{$CERT_CRIT_DAYS}}*86400"},
+            {"description": expires, "priority": priority,
+             "expression": f"last({h}{expiry})-now()<{{$CERT_WARN_DAYS}}*86400"},
+            {"description": invalid, "priority": priority, "expression": f'last({h}{result})<>"valid"'},
+        ])
+        dependencies.update({expires: critical, critical: missing, invalid: missing})
+    triggers.append({
+        "description": "Lab certificates: CA expires in less than {$CA_WARN_DAYS} days",
+        "priority": priority,
+        "expression": f"{{$CA_NOT_AFTER}}-now()<{{$CA_WARN_DAYS}}*86400 and last({h}cert.not_after[{ports[0]}])>0",
+    })
+    sync_items(auth, hostid, items)
+    sync_triggers(auth, hostid, triggers)
+    set_dependencies(auth, hostid, dependencies)
+    log(f"cert: {CERT_HOST} with {len(targets)} TLS endpoint(s)")
 
 
 def template_id(auth, name):
@@ -385,9 +529,6 @@ def section_syslog(auth, conf):
     tz = conf.get("SYSLOG_TZ", "+00:00")
     if not re.fullmatch(r"[+-][0-9]{2}:[0-9]{2}", tz):
         die("SYSLOG_TZ must look like +08:00 (the NAS time zone; RFC 3164 has no offset)")
-    window = conf.get("SYSLOG_RATE_LIMIT", "600")
-    if not window.isdigit():
-        die("SYSLOG_RATE_LIMIT must be a number of seconds")
     severity = conf.get("ALERT_MIN_SEVERITY", "average").lower()
     if severity not in SEVERITY:
         die(f"ALERT_MIN_SEVERITY must be one of {', '.join(SEVERITY)}")
@@ -396,7 +537,7 @@ def section_syslog(auth, conf):
         "type": "1", "status": "0", "exec_path": SYSLOG_SCRIPT, "maxattempts": "3",
         "attempt_interval": "10s",
         "parameters": [{"sortorder": str(n), "value": v} for n, v in enumerate(
-            (host, port, window, tz, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
+            (host, port, tz, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
         "message_templates": [
             {"eventsource": "0", "recovery": r, "subject": subject, "message": SYSLOG_MESSAGE}
             for r, subject in (("0", "PROBLEM"), ("1", "RECOVERY"))],
@@ -416,15 +557,23 @@ def section_syslog(auth, conf):
         "mediatypeid": mtid, "sendto": "syslog", "active": "0", "severity": "63",
         "period": "1-7,00:00-24:00",
     }]}, auth)
-    dns = call("host.get", {"output": ["hostid"], "filter": {"host": DNS_HOST}}, auth)
-    scope = [{"conditiontype": "3", "operator": "2", "value": UPLINK_EVENT, "formulaid": "B"}]
-    if dns:
-        scope.append({"conditiontype": "1", "operator": "0", "value": dns[0]["hostid"], "formulaid": "A"})
+    scope = [{"conditiontype": "26", "operator": "0", "value": HOST_DOWN_TAG["value"],
+              "value2": HOST_DOWN_TAG["tag"], "formulaid": "F"}]
+    names = ["host down"]
+    for letter, name in (("A", DNS_HOST), ("E", CERT_HOST)):
+        found = call("host.get", {"output": ["hostid"], "selectTags": ["tag", "value"],
+                                  "filter": {"host": name}}, auth)
+        if found and MANAGED in found[0]["tags"]:
+            scope.append({"conditiontype": "1", "operator": "0", "value": found[0]["hostid"], "formulaid": letter})
+            names.append(name)
+        elif found:
+            print(f"warning: syslog: {name} excluded, missing tag managed-by=zabbix-alert", file=sys.stderr)
+    formula = " or ".join(c["formulaid"] for c in scope)
     action = {
         "eventsource": "0", "status": "0", "esc_period": "1h",
         "pause_symptoms": "1", "pause_suppressed": "1",
         "filter": {"evaltype": "3",
-                   "formula": ("(A or B)" if dns else "B") + " and C and D",
+                   "formula": f"({formula}) and C and D",
                    "conditions": scope + [
                        {"conditiontype": "4", "operator": "5", "value": SEVERITY[severity], "formulaid": "C"},
                        {"conditiontype": "16", "operator": "11", "formulaid": "D"},
@@ -435,13 +584,17 @@ def section_syslog(auth, conf):
         "recovery_operations": [{"operationtype": "11", "opmessage": {"default_msg": "1"}}],
     }
     found = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION_NAME}}, auth)
+    legacy = call("action.get", {"output": ["actionid"], "filter": {"name": LEGACY_ACTION_NAME}}, auth)
+    if found and legacy:
+        call("action.delete", [legacy[0]["actionid"]], auth)
+    found = found or legacy
     if found:
-        call("action.update", dict(action, actionid=found[0]["actionid"]), auth)
+        call("action.update", dict(action, name=ACTION_NAME, actionid=found[0]["actionid"]), auth)
     else:
         call("action.create", dict(action, name=ACTION_NAME), auth)
         log(f"syslog: action created: {ACTION_NAME}")
     log(f"syslog: {host}:{port} tcp, severity >= {severity}, "
-        f"{'Lab DNS and ' if dns else ''}uplink down, rate limit {window}s")
+        f"{', '.join(names)}")
 
 
 def main():
@@ -453,8 +606,10 @@ def main():
     conf = read_config()
     log(f"Zabbix API {wait_api()}")
     auth = admin_login()
-    check_takeover(auth, [h for n, h in (("dns", DNS_HOST), ("nas", NAS_HOST)) if n in wanted])
-    handlers = {"dns": section_dns, "nas": section_nas, "self": section_self, "syslog": section_syslog}
+    check_takeover(auth, [h for n, h in (("dns", DNS_HOST), ("nas", NAS_HOST), ("cert", CERT_HOST))
+                          if n in wanted and (n != "cert" or args != ["all"] or conf.get("CERT_HOST"))])
+    handlers = {"dns": section_dns, "nas": section_nas, "cert": section_cert,
+                "self": section_self, "syslog": section_syslog}
     skipped = []
     for name in wanted:
         try:

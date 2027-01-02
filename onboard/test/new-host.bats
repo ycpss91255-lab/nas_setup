@@ -6,6 +6,7 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     mkdir -p "$R/network" "$R/ldap" "$R/onboard" "$R/syslog" "$R/desktop" "$R/monitor/client"
+    mkdir -p "$R/tools"; cp /repo/tools/images-common.sh "$R/tools/"
     printf '#!/bin/bash\necho "add-host $*" >> %s/log/steps\n' "$T" > "$R/network/add-host.sh"
     printf '#!/bin/bash\necho "nfs $*" >> %s/log/steps\n' "$T" > "$R/ldap/nas-nfs-access.sh"
     cat > "$R/onboard/onboard.sh" <<STUB
@@ -40,12 +41,14 @@ CONF
 NAS_SSH=nas.lab
 DHCP_MODE=helper
 DHCP_IF=eth0
+DNS_SERVER=192.0.2.2
 DOMAIN=lab.example
 HOSTS_PREFIX=ip.lab
 SSH_PREFIX=lab
 NAS_USER=nasowner
 CONF
     printf '192.0.2.45 ip.lab.box-01\n192.0.2.46 ip.lab.box-02\n' > "$T/hosts"
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n' > "$T/nas-dns"
     printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.45"
     printf '02:00:00:00:00:02\n' > "$T/mac.192.0.2.46"
     touch "$T/up.192.0.2.45" "$T/up.192.0.2.46"
@@ -74,6 +77,11 @@ STUB
     cat > "$T/bin/ping" <<STUB
 #!/bin/bash
 [ ! -f $T/noping.\${!#} ] && [ -f $T/up.\${!#} ]
+STUB
+    cat > "$T/bin/dig" <<STUB
+#!/bin/bash
+[[ " \$* " == *" @192.0.2.2 "* ]] || exit 9
+for n in "\$@"; do awk -v n="\$n" '\$2==n{print \$1}' $T/nas-dns; done
 STUB
     cat > "$T/bin/getent" <<STUB
 #!/bin/bash
@@ -465,19 +473,20 @@ L
 @test "onboard info:列出步驟、資料夾、管理帳號、跳過的步驟" {
     run bash /repo/onboard/new-host.sh --help
     [ "$status" = 0 ]
+    [ "$(grep -c "timesync apthold uid" <<< "$output")" = 2 ]
     [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
-    [ "$(grep -c "syslog hostaudit noise mdns monitor" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog hostaudit noise sshdlog mdns monitor" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
     grep -qx 'rootless yes' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
-    grep -q '^steps .* ldap uid desktop homes folders engine' <<< "$output"
+    grep -q '^steps .* ldap uid desktop homes language folders engine' <<< "$output"
 }
 
 @test "onboard info:CLASS_<類別>_ROOTLESS=no 時顯示 rootless no" {
@@ -493,4 +502,42 @@ L
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'docker remove' <<< "$output"
+}
+
+@test "new-host:保留 IP 直接問 NAS DNS,不用這台電腦快取的舊 IP" {
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n' > "$T/nas-dns"
+    printf '192.0.2.60 ip.lab.box-01\n192.0.2.60 box-01.lab.example\n' > "$T/hosts"
+    run two
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    grep -q -- '--ip 192.0.2.45 --ip 192.0.2.46' "$T/log/steps"
+    ! grep -q '192.0.2.60' "$T/log/steps" || false
+}
+
+@test "new-host:NAS DNS 沒有答案或有多個 IP 時停下,不加進 NFS 名單" {
+    printf '192.0.2.45 box-01.lab.example\n' > "$T/nas-dns"
+    run two
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"box-02"* ]]
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n192.0.2.60 box-02.lab.example\n' > "$T/nas-dns"
+    run two
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"box-02"* ]]
+    ! grep -q '^nfs' "$T/log/steps" || false
+}
+
+@test "new-host:add-host 設定檔缺 DNS_SERVER 或 DOMAIN 時停下" {
+    for k in DNS_SERVER DOMAIN; do
+        cp "$T/add-host.conf" "$T/keep"
+        sed -i "/^$k=/d" "$T/add-host.conf"
+        run two --from nfs
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"缺少 $k"* ]]
+        cp "$T/keep" "$T/add-host.conf"
+    done
+    [ ! -s "$T/log/steps" ]
 }

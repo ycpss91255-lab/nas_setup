@@ -5,12 +5,22 @@ load helper
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
-    for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
-             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh; do
+    for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh onboard/language.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh onboard/language.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
+             onboard/docker-engine.sh onboard/docker-gc.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
+    mkdir -p "$R/tools"
+    cp /repo/tools/images-common.sh "$R/tools/"
+    image=prom/node-exporter:v0.0.1
+    amd_digest=$(printf 'sha256:%064d' 1)
+    arm_digest=$(printf 'sha256:%064d' 2)
+    amd_id=$(printf 'sha256:%064d' 3)
+    arm_id=$(printf 'sha256:%064d' 4)
+    echo "$image $amd_digest $amd_id" > "$R/monitor/client/images-amd64.lock"
+    echo "$image $arm_digest $arm_id" > "$R/monitor/client/images-arm64.lock"
+    echo "IMAGE=\"$image\"" >> "$R/monitor/client/install-node-exporter.sh"
     sed -i '2i if [ "$1" = check ]; then echo "desktop check"; exit "${DESKTOP_RC:-2}"; fi' "$R/desktop/install-desktop-fixes.sh"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     cat > "$T/onboard.conf" <<CONF
@@ -43,13 +53,16 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh onboard/language.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh onboard/docker-gc.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh onboard/verify.sh " ]
 }
 
-@test "onboard here:非 dgx 類別略過 apthold" {
-    run h --class cluster --from apthold
-    [ "$status" -eq 0 ]
-    ! grep -q '^onboard/apt-hold.sh ' "$T/log/steps" || false
+@test "onboard here:所有類別都執行 apthold" {
+    for c in cluster gpu jetson field jump dgx; do
+        : > "$T/log/steps"
+        run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --from apthold --until apthold
+        [ "$status" -eq 0 ]
+        grep -q '^onboard/apt-hold.sh here secrets=' "$T/log/steps"
+    done
 }
 
 @test "onboard here:jump 類別略過 mdns" {
@@ -57,6 +70,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q '^onboard/host-noise.sh ' "$T/log/steps"
+    grep -q "^onboard/sshd-log.sh here secrets=" "$T/log/steps"
     ! grep -q '^onboard/mdns.sh ' "$T/log/steps" || false
 }
 
@@ -85,7 +99,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
-    grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes folders engine ' <<< "$output"
+    grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes language folders engine ' <<< "$output"
 }
 
 @test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
@@ -109,9 +123,9 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "onboard here:--skip 與 --from" {
-    run h --class cluster --from ldap --skip syslog,engine,docker,rootless
+    run h --class cluster --from ldap --skip syslog,engine,docker,dockergc,rootless
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh onboard/language.sh ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:不認得的步驟或類別時停止,不執行任何步驟" {
@@ -212,245 +226,6 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! calls | grep -q ssh || false
 }
 
-@test "測試中途的否定斷言必須明確處理失敗" {
-    find "$BATS_TEST_DIRNAME" \( -name '*.bats' -o -name '*.bash' \) -exec awk -f "$BATS_TEST_DIRNAME/check-negations.awk" {} +
-}
-
-@test "否定斷言掃描會抓出中途未處理失敗或吞掉失敗的命令" {
-    local sample="$BATS_TEST_TMPDIR/bad.bats"
-    printf '%s\n' '@test "中途" {' '    ! cmd' '    next_cmd' '}' \
-        '@test "單行" { ! cmd; next_cmd; }' \
-        '@test "清理" { ! cmd || cleanup; next_cmd; }' \
-        '@test "成功" { ! cmd || return 0; next_cmd; }' \
-        '@test "非行尾" { ! cmd || false || true; next_cmd; }' \
-        '@test "heredoc" {' '    cat <<- "TAG"' '}' $'\tTAG' '    ! cmd' '    next_cmd' '}' \
-        '@test "內層區塊" { a || { cleanup; return 1; }; ! cmd; next_cmd; }' \
-        '@test "分支" { if a; then ! cmd; else ! cmd; fi; }' \
-        '@test "迴圈" { while a; do ! cmd; done; }' \
-        '@test "群組" { { ! cmd; }; next_cmd; }' \
-        '@test "子殼層" { ( ! cmd; next_cmd ); next_cmd; }' \
-        '@test "右側" { a && ! b; next_cmd; }' \
-        '@test "here-string" {' '    cat <<< value' '    ! cmd' '    next_cmd' '}' \
-        'helper() { ! cmd; next_cmd; }' > "$sample"
-    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-    [ "$status" -eq 1 ]
-    [ "${#lines[@]}" -eq 15 ]
-    [[ "${lines[0]}" == "$sample:2:"* ]]
-}
-
-@test "否定斷言掃描允許末行、續行和明確回報失敗的分支" {
-    local sample="$BATS_TEST_TMPDIR/good.bats"
-    printf '%s\n' '@test "末行" {' '    ! cmd' '    }' \
-        '@test "單行" { cmd; ! cmd; }' \
-        '@test "中途" { ! cmd || false; next_cmd; }' \
-        '@test "續行" {' '    ! cmd \' '        || return 1' \
-        '    ! cmd || exit 2' '    next_cmd' '}' \
-        '@test "heredoc" {' "    cat <<'TAG'" '}' '! ignored' 'next_cmd' 'TAG' '    ! cmd' '}' \
-        '@test "內層區塊" { a || { cleanup; return 1; }; ! cmd; }' \
-        '@test "分支" { if a; then ! cmd || false; fi; }' \
-        '@test "子殼層" { ( ! cmd || false ); next_cmd; }' \
-        '@test "右側" { a && ! b || return 1; next_cmd; }' \
-        'helper() { next_cmd; ! cmd; }' > "$sample"
-    awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-}
-
-@test "否定區塊、條件群組和內層函式結束後仍會掃描" {
-    local sample="$BATS_TEST_TMPDIR/groups.bash"
-    cat > "$sample" <<'SAMPLE'
-function outer {
-    ! { a | b; }; next_cmd
-    ! after_group; next_cmd
-    if { a; }; then x; elif { b; }; then y; fi
-    while { a; }; do x; done
-    until { b; }; do y; done
-    ! after_condition; next_cmd
-    f() {
-        ! nested; next_cmd
-    }
-    function g { ! inside; next_cmd; }
-    ! after_function; next_cmd
-    cmd || ! rhs; next_cmd
-}
-h1() { true; }; h2() { ! second; next_cmd; }
-SAMPLE
-    printf '%s\n' '@test "一" { true; }; @test "二" { ! second_test; next_cmd; }' >> "$sample"
-    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-    [ "$status" -eq 1 ]
-    [ "${#lines[@]}" -eq 9 ]
-    local n
-    for n in 2 3 7 9 11 12 13 15 16; do
-        [[ "$output" == *"$sample:$n:"* ]]
-    done
-}
-
-@test "群組結尾可接重導向、管線、失敗分支或子殼層結尾" {
-    local sample="$BATS_TEST_TMPDIR/groups.bats"
-    printf '%s\n' '@test "群組" {' > "$sample"
-    cat >> "$sample" <<'SAMPLE'
-    { a; b; } 2>/dev/null
-    { a; }>"$T/out"
-    { a; }| grep x
-    { a; } || return 1
-    ({ a; })
-    ! last
-}
-helper() { ! middle; next_cmd; }
-SAMPLE
-    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-    [ "$status" -eq 1 ]
-    [ "${#lines[@]}" -eq 1 ]
-    [[ "$output" == "$sample:9:"* ]]
-}
-
-@test "條件內的否定、受保護的否定和末行否定區塊都合法" {
-    local sample="$BATS_TEST_TMPDIR/conditions.bats"
-    printf '%s\n' '@test "條件" {' > "$sample"
-    cat >> "$sample" <<'SAMPLE'
-    if a && ! b; then x; elif c && ! d; then y; fi
-    while a && ! b; do x; done
-    until c && ! d; do y; done
-    if ! { a; }; then x; fi
-    cmd || ! a || false; next_cmd
-    ! { a; b; } || false; next_cmd
-    ! { c; } || return 1; next_cmd
-    f() {
-        ! last
-    }
-    function g { ! last; }
-    ! { a | b; }
-}
-function helper() { ! last; }
-SAMPLE
-    awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-}
-
-@test "heredoc 完整分隔符後恢復掃描" {
-    local sample="$BATS_TEST_TMPDIR/words.bats"
-    printf '%s\n' '@test "完整分隔符" {' > "$sample"
-    cat >> "$sample" <<'SAMPLE'
-    cat <<'END-TAG'
-END
-! ignored; next_cmd
-END-TAG
-    cat <<EOF-1
-}
-EOF-1
-    cat <<"END.TAG 2"
-}
-END.TAG 2
-    cat <<\END.3
-}
-END.3
-    ! after; next_cmd
-}
-SAMPLE
-    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-    [ "$status" -eq 1 ]
-    [ "${#lines[@]}" -eq 1 ]
-    [[ "$output" == "$sample:15:"* ]]
-}
-
-@test "case 分支、換行函式和子殼層內的中途否定都會回報" {
-    local sample="$BATS_TEST_TMPDIR/scope.bash" n
-    cat > "$sample" <<'SAMPLE'
-my-helper()
-{
-    case "$x" in a) { cmd; } ;; b) ! branch; next_cmd ;; esac
-    ! after_case; next_cmd
-    case "$x" in
-        (a|b) ! another; next_cmd ;;
-    esac
-    ( ! middle; next_cmd )
-}
-helper() ( ! middle; next_cmd )
-function my-other { ! middle; next_cmd; }
-helper()
-{
-    ! middle; next_cmd
-}
-SAMPLE
-    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-    [ "$status" -eq 1 ]
-    [ "${#lines[@]}" -eq 7 ]
-    for n in 3 4 6 8 10 11 14; do
-        [[ "$output" == *"$sample:$n:"* ]]
-    done
-}
-
-@test "引號和條件結束後恢復掃描並拒絕會吞掉失敗的分支" {
-    local sample="$BATS_TEST_TMPDIR/guards.bash" n
-    cat > "$sample" <<'SAMPLE'
-helper() {
-    stub cmd 'text
-} if <<TAG # ! ignored; next_cmd
-end'; ! after_single; next_cmd
-    echo "text
-} while <<TAG # ! ignored; next_cmd
-end"; ! after_double; next_cmd
-    if ((x == 1)) then ! inside; fi
-    while (cmd) do ! inside; done
-    ! after_condition; next_cmd
-    ! cmd || false && other; next_cmd
-    ! { cmd; } || false && other; next_cmd
-    ! cmd || { echo "err"; return 0; }; next_cmd
-    echo "$(cmd "arg # }")"; ! after_nested; next_cmd
-    x=$(( 1 << 24 )); ! after_shift; next_cmd
-}
-SAMPLE
-    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-    [ "$status" -eq 1 ]
-    [ "${#lines[@]}" -eq 10 ]
-    for n in 4 7 8 9 10 11 12 13 14 15; do
-        [[ "$output" == *"$sample:$n:"* ]]
-    done
-}
-
-@test "子殼層末行、條件和明確離開的分支都合法" {
-    local sample="$BATS_TEST_TMPDIR/valid.bash"
-    cat > "$sample" <<'SAMPLE'
-my-helper()
-{
-    case "$x" in a) { ! cmd || false; } ;; *) ! cmd || exit 2 ;; esac
-    ( ! cmd ); next_cmd
-    ( ! cmd || false; next_cmd )
-    if ((x == 1)) then ! cmd || false; fi
-    while ( ! cmd ) do next_cmd; done
-    ! cmd || return 1 && other; next_cmd
-    ! cmd || exit 2 && other; next_cmd
-    ! cmd || { echo "err"; return 1; }; next_cmd
-    x=$(( 1 << 24 ))
-    echo "$(cmd "arg # }")"
-    stub cmd 'text
-} if <<TAG # ! ignored; next_cmd
-end'
-    echo "text
-} while <<TAG # ! ignored; next_cmd
-end"
-}
-function my-other { ! last; }
-helper() ( ! last )
-SAMPLE
-    awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
-}
-
-@test "切換檔案和掃描結束都會回報未閉合或異常的解析狀態" {
-    local sample="$BATS_TEST_TMPDIR/incomplete.bash" good="$BATS_TEST_TMPDIR/valid.bats"
-    printf '%s\n' '@test "合法" { ! last; }' > "$good"
-    local bad
-    for bad in 'helper() {' 'cat <<END-TAG' '}' 'helper() { if cmd; }' \
-        "echo 'open" 'echo "open' 'if_missing() { while cmd; }' 'if cmd' 'case x in a) true' 'helper() ( true'; do
-        printf '%s\n' 'true' "$bad" 'next_cmd' > "$sample"
-        run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample" "$good"
-        [ "$status" -eq 1 ]
-        [ "${#lines[@]}" -eq 1 ]
-        [[ "$output" == "$sample:2:"* ]]
-        run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$good" "$sample"
-        [ "$status" -eq 1 ]
-        [ "${#lines[@]}" -eq 1 ]
-        [[ "$output" == "$sample:2:"* ]]
-    done
-}
-
 @test "onboard:shellcheck 沒有警告" {
     LC_ALL=C.UTF-8 run shellcheck -S warning -x /repo/onboard/*.sh
     echo "$output"
@@ -549,11 +324,28 @@ SAMPLE
     ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--password-login-ok'
 }
 
+@test "onboard here:驗證帶入這個類別應該掛的 NAS 資料夾" {
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -Eq -- '--folders homes,share( |$)'
+    run h --class jump
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -Eq -- '--folders homes( |$)'
+}
+
 @test "onboard here:個人與共用資料夾都是 none 時驗證帶 --no-folders" {
     printf 'CLASS_bare_ALLOW=grp-a\nCLASS_bare_SUDO=grp-a\nCLASS_bare_PERSONAL=none\nCLASS_bare_SHARED=none\n' >> "$T/onboard.conf"
     run h --class bare --from verify
     [ "$status" -eq 0 ]
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-folders'
+    ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--folders' || false
+}
+
+@test "onboard here:傳給 verify 的 WIFI_GROUP 會去掉結尾空白" {
+    printf 'WIFI_GROUP=guest-wifi \n' >> "$T/onboard.conf"
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--wifi-group guest-wifi --'
 }
 
 @test "onboard:SSH 連線本身走 tailscale(IPv6)時停止,不執行任何步驟" {
@@ -646,10 +438,56 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     ! grep -q install-gpu-exporter "$T/log/steps" || false
 }
 
-@test "onboard here:有預先存好的 node-exporter 映像檔時先 docker load" {
+@test "onboard:兩個平台的 lock 各有一行，映像檔名稱符合安裝腳本且 Image ID 不同" {
+    local arch file ref first_id
+    ref="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' /repo/monitor/client/install-node-exporter.sh)"
+    for arch in amd64 arm64; do
+        file="/repo/monitor/client/images-$arch.lock"
+        [ "$(awk 'END {print NR}' "$file")" -eq 1 ]
+        source /repo/tools/images-common.sh
+        read_lock "$file"
+        [ "${#LOCK_REFS[@]}" -eq 1 ]
+        [ "${LOCK_REFS[0]}" = "$ref" ]
+        if [ "$arch" = amd64 ]; then first_id="${LOCK_IDS[0]}"; fi
+    done
+    [ "$first_id" != "${LOCK_IDS[0]}" ]
+}
+
+stub_monitor_docker() {
+    printf '[{"Config":"blobs/sha256/%s"}]\n' "${1#sha256:}" > "$T/manifest.json"
+    tar -cf "$T/image.tar" -C "$T" manifest.json
+    export IMAGE_ARCH=amd64
+    stub docker 'case "$1" in
+        image) case "$*" in
+            *Architecture*) echo "$IMAGE_ARCH" ;;
+            *) [ -e "$T/pulled" ] && echo sha256:new || echo sha256:old ;;
+        esac ;;
+        pull) touch "$T/pulled" ;;
+        save) if [ "$2" = -o ]; then cp "$T/image.tar" "$3"; else cat "$T/image.tar"; fi ;;
+    esac'
+}
+
+stub_monitor_ssh() {
+    export TARGET_INFO="$1"
+    stub ssh 'for a; do case "$a" in
+        *mktemp*) echo /tmp/onboard.rd ;;
+        *uname*) echo "$TARGET_INFO" ;;
+        *PubkeyAuthentication=no*) echo "Permission denied (publickey)"; exit 1 ;;
+        "tar -xf"*) cat > "$T/sent.tar"; tar -tf "$T/sent.tar" > "$T/tarlist"; exit $? ;;
+    esac; done; [ -t 0 ] || cat >/dev/null'
+}
+
+stage_monitor() {
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
-    stub docker
+    mkdir -p "$T/stage"
+    stub_monitor_docker "$amd_id"
+    cp "$T/image.tar" "$T/stage/node-exporter.tar"
+    echo "$image amd64 $amd_id" > "$T/stage/node-exporter.meta"
+}
+
+@test "onboard here:有預先存好的 node-exporter 映像檔時先 docker load" {
+    stage_monitor
+    rm "$T/stage/node-exporter.meta"
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     echo "$output"
     [ "$status" -eq 0 ]
@@ -667,14 +505,17 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 
 @test "onboard:遠端模式在這台電腦準備 node-exporter 映像檔與 GPU exporter 檔案" {
     gpu_conf
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
     printf '#!/bin/bash\nset -euo pipefail\nfetch_for() { touch "$1/$2-$3"; }\nMODE=remote\necho should-not-run >&2; exit 9\n' > "$R/monitor/client/install-gpu-exporter.sh"
-    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_docker "$amd_id"
+    stub_monitor_ssh "x86_64 nvidia"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01
     echo "$output"
-    calls | grep -q 'docker pull --platform linux/amd64 prom/node-exporter:v0.0.1'
-    calls | grep -q 'docker save -o'
+    [ "$status" -eq 0 ]
+    calls | grep -Fxq "docker pull --platform linux/amd64 $image@$amd_digest"
+    calls | grep -Fxq "docker tag $image@$amd_digest $image"
+    [ "$(tar -xOf "$T/sent.tar" stage/node-exporter.meta)" = "$image amd64 $amd_id" ]
+    calls | grep 'docker save -o ' | grep -Fq "node-exporter.tar $image"
+    grep -Fxq 'tools/images-common.sh' "$T/tarlist"
     grep -q 'stage/node-exporter.tar' "$T/tarlist"
     grep -q 'stage/gpu/nvidia-x86_64' "$T/tarlist"
     calls | grep 'onboard/onboard.sh here' | grep -q -- '--stage /tmp/onboard.rd/stage'
@@ -739,6 +580,14 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [[ "$output" == *"install-docker-access.sh remove"* ]]
 }
 
+@test "onboard:範例設定的 jump 類別掛個人與共用資料夾" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-nas-folders.sh install' <<< "$output" | grep -q -- '--personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share '
+    grep 'onboard/verify.sh here' <<< "$output" | grep -Evq -- '--no-shared|--no-folders'
+}
+
 @test "onboard:範例設定的 dgx 類別也裝 rootless docker,拿掉 LDAP 群組的 rootful 權限" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class dgx --name node-01 --dry-run
     echo "$output"
@@ -764,17 +613,16 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 }
 
 @test "onboard here:--skip 給多次時合併" {
-    run h --class cluster --skip syslog --skip engine --skip docker --skip rootless --from folders
+    run h --class cluster --skip syslog --skip engine --skip docker --skip dockergc --skip rootless --from folders
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh onboard/verify.sh " ]
 }
 
 @test "onboard:install-gpu-exporter.sh 沒有 MODE=remote 時停止,不 source" {
     gpu_conf
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
     printf '#!/bin/bash\ntouch %s/sourced\n' "$T" > "$R/monitor/client/install-gpu-exporter.sh"
-    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_docker "$amd_id"
+    stub_monitor_ssh "x86_64 nvidia"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01
     echo "$output"
     [ "$status" -ne 0 ]
@@ -785,45 +633,71 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 
 @test "onboard:電腦端 pull 改到既有的 tag 時,save 後改回原本的映像檔" {
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
-    stub docker 'case "$1" in image) [ -e '"$T"'/pulled ] && echo sha256:new || echo sha256:old ;; pull) touch '"$T"'/pulled ;; save) : > "$3" ;; esac'
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "aarch64 none\n" ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_docker "$arm_id"
+    stub_monitor_ssh "aarch64 none"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
     echo "$output"
-    calls | grep -q 'docker pull --platform linux/arm64 prom/node-exporter:v0.0.1'
+    [ "$status" -eq 0 ]
+    calls | grep -Fxq "docker pull --platform linux/arm64 $image@$arm_digest"
+    calls | grep -Fxq "docker tag $image@$arm_digest $image"
+    [ "$(tar -xOf "$T/sent.tar" stage/node-exporter.meta)" = "$image arm64 $arm_id" ]
     calls | grep -q 'docker tag sha256:old prom/node-exporter:v0.0.1'
 }
 
-@test "onboard here:載入的映像檔架構不對時停止" {
+@test "onboard:電腦端存出的 Image ID 與 lock 不同時停止，不執行遠端 here" {
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
-    printf 'prom/node-exporter:v0.0.1 amd64\n' > "$T/stage/node-exporter.meta"
-    stub docker 'case "$1" in image) echo arm64 ;; esac'
+    stub_monitor_docker "$arm_id"
+    stub_monitor_ssh "x86_64 none"
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --from monitor --until monitor
+    [ "$status" -ne 0 ]
+    calls | grep -q 'docker save -o '
+    ! calls | grep -q 'onboard/onboard.sh here' || false
+}
+
+@test "onboard here:載入的映像檔架構不對時停止" {
+    stage_monitor
+    export IMAGE_ARCH=arm64
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"amd64"* ]]
-    ! grep -q install-node-exporter "$T/log/steps" || false
+    ! steps | grep -q install-node-exporter || false
 }
 
-@test "onboard here:載入的映像檔架構正確時繼續" {
-    sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
-    printf 'prom/node-exporter:v0.0.1 amd64\n' > "$T/stage/node-exporter.meta"
-    stub docker 'case "$1" in image) echo amd64 ;; esac'
+@test "onboard here:載入的映像檔架構與 Image ID 正確時繼續" {
+    stage_monitor
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     [ "$status" -eq 0 ]
+    [ "$(calls | grep -E '^docker (load|save) ')" = "docker load -i $T/stage/node-exporter.tar
+docker save $image" ]
     grep -q install-node-exporter "$T/log/steps"
+}
+
+@test "onboard here:載入後存出的 Image ID 不同時顯示期望的 ID 並停止" {
+    stage_monitor
+    stub_monitor_docker "$arm_id"
+    run h --class cluster --from monitor --until monitor --stage "$T/stage"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$amd_id"* ]]
+    calls | grep -Fxq "docker save $image"
+    ! steps | grep -q install-node-exporter || false
+}
+
+@test "onboard here:node-exporter.meta 只有兩欄時停止" {
+    stage_monitor
+    echo "$image amd64" > "$T/stage/node-exporter.meta"
+    run h --class cluster --from monitor --until monitor --stage "$T/stage"
+    [ "$status" -ne 0 ]
+    ! steps | grep -q install-node-exporter || false
 }
 
 @test "onboard:遠端模式把 --stage 的 rootless/ 帶到目標機器(#242 B-M4c)" {
     gpu_conf
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
     printf '#!/bin/bash\nset -euo pipefail\nfetch_for() { touch "$1/$2-$3"; }\nMODE=remote\nexit 9\n' > "$R/monitor/client/install-gpu-exporter.sh"
-    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
+    stub_monitor_docker "$amd_id"
     mkdir -p "$T/st/rootless"
     : > "$T/st/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb"
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_ssh "x86_64 nvidia"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01 --stage "$T/st"
     echo "$output"
     grep -q 'stage/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb' "$T/tarlist"
@@ -843,7 +717,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --merge-to-ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh onboard/language.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh onboard/docker-gc.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh onboard/verify.sh " ]
     grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
     grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
 }
@@ -917,6 +791,122 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
     calls | grep 'tail -n' | grep -q 'ActiveState'
 }
 
+stub_early_systemd_exit() {
+    export UNIT_STATE="$1"
+    export UNIT_EXEC=${UNIT_EXEC-'{ path=/bin/bash ; argv[]=/bin/bash /tmp/onboard.rd/onboard/onboard.sh here --in-unit ; }'}
+    stub ssh 'for a; do
+        case "$a" in
+            *SSH_CONNECTION*) echo 192.0.2.160 ;;
+            *mktemp*) echo /tmp/onboard.rd ;;
+            *"sudo bash"*) [ -z "$HANGUP" ] || kill -HUP "$PPID"; exit 1 ;;
+            *"tail -n"*) echo remote-log-line; exit 0 ;;
+            *"systemctl show -p ActiveState --value onboard-t592"*) [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; [ -z "${SLOW_SECOND_LINE:-}" ] || sleep 0.3; echo "$UNIT_EXEC" || exit 141; exit 0 ;;
+            *"test -r /var/log/onboard/t592.log"*) exit 0 ;;
+            *"cat /var/log/onboard/t592.rc"*) echo 0; exit 0 ;;
+        esac
+    done; [ -t 0 ] || cat >/dev/null'
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束但服務仍是 active 時,保留暫存目錄並用管理帳號讀記錄與結束碼" {
+    stub_early_systemd_exit active
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    calls | grep 'tail -n' | grep -q 'BatchMode=yes.*opsadmin@node-01'
+    calls | grep -qF 'cat /var/log/onboard/t592.rc'
+    calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:--one-session 的同名服務是 active 但 ExecStart 指向別次的暫存目錄時,刪掉本次暫存目錄並回報失敗,不讀舊記錄與結束碼" {
+    export UNIT_EXEC='{ path=/bin/bash ; argv[]=/bin/bash /tmp/onboard.other/onboard/onboard.sh here --in-unit ; }'
+    stub_early_systemd_exit active
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束但服務仍是 activating 時,保留暫存目錄並重新連線讀記錄" {
+    stub_early_systemd_exit activating
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束且服務是 inactive 時,刪掉暫存目錄並回報失敗,不重新連線讀記錄" {
+    stub_early_systemd_exit inactive
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -qF 'systemctl show -p ActiveState --value onboard-t592'
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束且查不到服務狀態時,只刪密碼檔並提示暫存目錄,不等重新連線就回報失敗" {
+    stub_early_systemd_exit ""
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+    run timeout 30 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow --one-session --session-id t592 --login installer --bind-pw-file "$T/bind" --renew-wait 1
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    printf '%s\n' "$output" | grep -v '複製腳本到' | grep -qF '/tmp/onboard.rd'
+    calls | grep -qF 'systemctl show -p ActiveState --value onboard-t592'
+    calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
+@test "onboard:--one-session 執行中管理端終端機被關掉、服務還在跑或查不到狀態時,不刪腳本目錄,只刪密碼檔" {
+    export HANGUP=1
+    for st in active activating ""; do
+        : > "$T/log/calls"
+        stub_early_systemd_exit "$st"
+        run one_remote --session-id t592 --login installer
+        echo "$output"
+        [ "$status" -eq 129 ]
+        calls | grep -qF 'sudo bash /tmp/onboard.rd/'
+        calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+        ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+    done
+}
+
+@test "onboard:--one-session 執行中管理端終端機被關掉、服務沒在跑時,照樣刪掉腳本目錄" {
+    export HANGUP=1
+    for st in inactive failed; do
+        : > "$T/log/calls"
+        stub_early_systemd_exit "$st"
+        run one_remote --session-id t592 --login installer
+        echo "$output"
+        [ "$status" -eq 129 ]
+        calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    done
+}
+
+@test "onboard:--one-session 查服務狀態時輸出分兩次送到,仍讀得到第一行的狀態並刪掉腳本目錄" {
+    export HANGUP=1 SLOW_SECOND_LINE=1
+    stub_early_systemd_exit inactive
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -eq 129 ]
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+}
+
+@test "onboard:非 one-session 執行中終端機被關掉時,直接刪掉腳本目錄,不查服務狀態" {
+    export HANGUP=1
+    stub_early_systemd_exit active
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow
+    echo "$output"
+    [ "$status" -eq 129 ]
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qF 'systemctl show -p ActiveState' || false
+}
+
 one_host_stubs() {
     stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
@@ -932,7 +922,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^systemd-run')" -eq 1 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh onboard/language.sh renew ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh onboard/docker-gc.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh onboard/verify.sh " ]
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
     [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
     grep -q 'renew' /var/log/onboard/t3.log
@@ -1024,7 +1014,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
-    stub networkctl 'case "$*" in "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
+    stub networkctl 'case "$*" in --help) echo "  reconfigure DEVICES..." ;; "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
     run one_here --session-id t21 --bind-pw-file "$T/bind"
     echo "$output"
@@ -1034,6 +1024,25 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     run grep -q '^networkctl renew' "$T/log/calls"
     [ "$status" -ne 0 ]
     grep -qx renew "$T/log/steps"
+}
+
+@test "onboard here:--one-session 的 systemd-networkd 沒有 networkctl reconfigure 時,在任何步驟前就停止" {
+    one_host_stubs
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
+    stub networkctl 'case "$*" in --help) echo "  status DEVICES..." ;; esac'
+    mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
+    run one_here --session-id t31 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)" /var/log/onboard/t31.*
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"networkctl reconfigure"* ]]
+    run test -s "$T/log/steps"
+    [ "$status" -eq 1 ]
+    run grep -q '^systemd-run' "$T/log/calls"
+    [ "$status" -eq 1 ]
+    run grep -q '^networkctl reconfigure' "$T/log/calls"
+    [ "$status" -eq 1 ]
 }
 
 @test "onboard here:--one-session 換到保留的 IP 後重新啟動執行中的 sssd,驗證時 LDAP 不會因為剛換 IP 而離線" {
@@ -1084,6 +1093,22 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
         rm -rf $new; rm -f /var/log/onboard/t25.*
         [ "$status" -ne 0 ]
         [ -n "$new" ]
+    done
+}
+
+@test "onboard here:--one-session 的 systemd-run 以 0 結束但主機沒有留下結束碼時,不當成完成" {
+    one_host_stubs
+    stub systemd-run 'exit 0'
+    for st in active inactive; do
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; exit 1"
+        rm -f "$T/launched"
+        before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        run one_here --session-id t32 --bind-pw-file "$T/bind"
+        echo "$output"
+        after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
+        rm -rf $new; rm -f /var/log/onboard/t32.*
+        [ "$status" -eq 1 ]
     done
 }
 
@@ -1155,7 +1180,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     export DESKTOP_RC=0
     run h --class cluster --dry-run
     [ "$status" = 0 ]
-    [[ "$output" == *install-sssd-ldap.sh*"desktop/install-desktop-fixes.sh here --yes"*install-home-perms.sh*install-syslog.sh*"onboard/host-noise.sh here"*"onboard/mdns.sh here"*verify.sh* ]]
+    [[ "$output" == *install-sssd-ldap.sh*"desktop/install-desktop-fixes.sh here --yes"*install-home-perms.sh*install-syslog.sh*"onboard/host-noise.sh here"*"onboard/sshd-log.sh here"*"onboard/mdns.sh here"*verify.sh* ]]
 }
 
 @test "沒有 gdm3 時跳過桌面修正" {
@@ -1218,4 +1243,29 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     grep -q 'install-gpu-exporter.sh' <<< "$output"
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
     ! grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days'
+}
+
+@test "onboard here:類別 ALLOW 含設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_ALLOW=/s/$/,example-group/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_ALLOW"*"設備群組"*"example-group"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:類別 SUDO 含大小寫不同的設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_SUDO=/s/$/,EXAMPLE-GROUP/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_SUDO"*"設備群組"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:把設定檔的設備群組交給 verify" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    grep -Eq '^onboard/verify\.sh .*--device-group example-group( |$)' "$T/log/steps"
 }

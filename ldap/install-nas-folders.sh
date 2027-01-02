@@ -348,18 +348,22 @@ release_mount() {
 }
 
 write_fstab() {
-    local i tmp m keep src old=()
+    local i tmp m keep src old=() target="$FSTAB"
+    if [ -L "$FSTAB" ]; then
+        target="$(readlink -f "$FSTAB")" && [ -f "$target" ] || die "無法解析 $FSTAB,沒有修改"
+    fi
     BUSY=()
     log "更新 $FSTAB(自動掛載到 ${MNT_BASE}/)"
     while read -r m; do old+=("$m"); done < <(
         {
-            awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/ {print $2}' "$FSTAB" \
+            awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/ {print $2}' "$target" \
                 | awk -v b="${MNT_BASE}/" 'index($1, b)==1'
             live_mounts | awk '{print $1}'
         } | sort -u)
-    [ -f "${FSTAB}.bak-nas-folders" ] || cp -a "$FSTAB" "${FSTAB}.bak-nas-folders"
-    tmp="$(mktemp)"
-    awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"
+    [ -f "${FSTAB}.bak-nas-folders" ] || cp -a "$target" "${FSTAB}.bak-nas-folders"
+    tmp="$(mktemp "${target}.new.XXXXXX")"
+    cp -a "$target" "$tmp"
+    awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$target" > "$tmp"
     {
         echo "$FSTAB_BEGIN"
         for i in "${!P_FOLDER[@]}"; do
@@ -371,8 +375,16 @@ write_fstab() {
     for i in "${!P_FOLDER[@]}"; do
         [ -d "${MNT_BASE}/${P_FOLDER[$i]}" ] || install -d -m0755 "${MNT_BASE}/${P_FOLDER[$i]}"
     done
-    findmnt --verify --tab-file "$tmp" >/dev/null 2>&1 || warn "findmnt --verify 對新的 fstab 有意見,請檢查"
-    cat "$tmp" > "$FSTAB"; rm -f "$tmp"
+    if ! findmnt --verify --tab-file "$tmp" >/dev/null 2>&1; then
+        if findmnt --verify --tab-file "$target" >/dev/null 2>&1; then
+            findmnt --verify --tab-file "$tmp" >&2 || true
+            rm -f "$tmp"
+            die "新的 fstab 沒有通過 findmnt --verify,沒有修改 $FSTAB"
+        fi
+        warn "$FSTAB 原本就沒有通過 findmnt --verify(不是這次造成的),請檢查"
+    fi
+    mv "$tmp" "$target"
+    write_conf
     # drop mounts that are not in the config any more or point to another NAS
     for m in "${old[@]}"; do
         keep=0; src="$(live_source "$m")"
@@ -512,7 +524,7 @@ Priority: -10
 Session-Type: Additional
 Session-Interactive-Only: yes
 Session:
-	optional	pam_exec.so quiet /usr/bin/timeout 20 ${HOOK}
+	optional	pam_exec.so quiet type=open_session /usr/bin/timeout 20 ${HOOK}
 EOF
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable nas-folders
     grep -q "$HOOK" /etc/pam.d/common-session || die "pam-auth-update 沒有加進 /etc/pam.d/common-session"
@@ -567,7 +579,6 @@ install_tool() {
     apt_q update
     apt_q install nfs-common
 
-    write_conf
     write_fstab
     write_hook
     write_pam
@@ -581,7 +592,7 @@ deploy_cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }

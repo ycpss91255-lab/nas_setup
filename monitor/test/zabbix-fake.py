@@ -8,13 +8,18 @@ IDS = {
     "hostgroup": "groupids", "host": "hostids", "template": "templateids", "item": "itemids",
     "trigger": "triggerids", "role": "roleids", "usergroup": "usrgrpids",
     "userdirectory": "userdirectoryids", "user": "userids", "token": "tokenids",
-    "dashboard": "dashboardids",
+    "dashboard": "dashboardids", "usermacro": "hostmacroids",
 }
 counter = itertools.count(100)
 calls = []
 state = {"hostgroup": {}, "usergroup": {"Disabled": "9"}, "dashboard": {}}
 existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
 state["dashboard"].update(existing)
+roles = json.loads(os.environ.get("FAKE_ROLES", "{}"))
+modules = [{"moduleid": str(i + 1), "id": m} for i, m in enumerate(
+    ("problems", "problemsbysv", "problemhosts", "trigover", "tophosts", "svggraph",
+     "toptriggers", "hostcard", "hostnavigator", "itemnavigator", "topitems", "itemcard",
+     "geomap", "navtree", "map", "gauge", "item", "piechart"))]
 
 
 def fake_call(method, params, auth=None):
@@ -26,12 +31,30 @@ def fake_call(method, params, auth=None):
         return "token"
     if method == "token.generate":
         return [{"token": "generated"}]
+    extra = "11"
+    macros = []
+    if os.environ.get("FAKE_HOST_DOWN"):
+        macros = [{"hostmacroid": "81", "hostid": extra, "macro": "{$NODE_EXPORTER_PORT}", "value": "9200"}]
+    if method == "template.get" and params.get("filter", {}).get("host") == "Node extras by Prom":
+        return [{"templateid": extra, "macros": macros}]
+    if method == "usermacro.get" and params.get("hostids") == [extra]:
+        return macros
+    if macros and method in ("item.get", "trigger.get") and params.get("templateids") == [extra]:
+        if method == "item.get":
+            return [{"itemid": "82", "key_": "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"}]
+        desc = "Host down: no response for 3m"
+        if method == "trigger.get" and params.get("filter", {}).get("description", desc) == desc:
+            return [{"triggerid": "83", "description": desc}]
     if method in ("template.get", "templategroup.get"):
         return [{"templateid": "10", "groupid": "1"}]
     if method == "role.get":
         if "roleids" in params:
-            return [{"roleid": params["roleids"][0], "rules": {"ui": [{"name": "monitoring.dashboard"}]}}]
-        return []
+            ui = [{"name": "monitoring." + name} for name in ("dashboard", "problems", "hosts", "latest_data", "maps")]
+            return [{"roleid": params["roleids"][0], "rules": {"ui": ui}}]
+        name = (params.get("filter") or {}).get("name")
+        return [{"roleid": roles[name], "type": "1"}] if name in roles else []
+    if method == "module.get":
+        return modules
     if verb == "get" and obj in ("hostgroup", "usergroup", "dashboard"):
         names = (params.get("filter") or {}).get("name")
         names = names if isinstance(names, list) else [names]

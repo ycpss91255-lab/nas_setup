@@ -58,3 +58,6 @@ ol[start="20"] { counter-reset: list-item 19; }
 img {
     max-width: 100%;
 }
+
+section.level2, section.level3 { break-inside: avoid; }
+h1, h2, h3 { break-after: avoid; }
