@@ -1,0 +1,10 @@
+HOSTS=hosts
+MAP=map
+FACTS=facts
+DOMAIN=example.org
+CLUSTER_HOST=control.example.org
+PASSWORD_FILE=password
+NAS=nas.example.org
+DEST=/share/example/guides
+GID_HOST=sssd.example.org
+ADMIN_GROUP=example-admins

@@ -9,13 +9,13 @@ usage() {
   bash ssh-guide.sh collect --hosts FILE [--password-file FILE]
   bash ssh-guide.sh hostkeys --hosts FILE --domain DOMAIN
   bash ssh-guide.sh build --template FILE --map FILE --access FILE --known-hosts FILE --out DIR [--pdf-cmd CMD] [--strict]
-  bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR --gid-host ADDR [--admin-group NAME] [--dry-run|--diff]
+  bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR --gid-host ADDR [--admin-group NAME] [--files 檔名,檔名] [--dry-run|--diff]
 
   collect  主機清單每行「主機名稱 ssh目的地」。輸出以 Tab 分隔的主機名稱與群組清單，有略過時回傳 3。
   hostkeys 使用相同主機清單，透過已驗證的 SSH 連線輸出 known_hosts，略過主機時回傳 3。
   build    對照檔每行「代號=群組」。每個代號產生 README.md、known_hosts 並複製 user-ssh-key.sh。轉檔指令從 stdin 讀 README.md 的 tar，從 stdout 回傳 README.pdf 的 tar。
            --strict 要求範本與主機清單的主機名稱完全一致。
-  publish  發布 README.md、README.pdf、known_hosts 和 user-ssh-key.sh 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。--diff 連線唯讀比對內容、擁有者及 ACL。
+  publish  發布 README.md、README.pdf、known_hosts 和 user-ssh-key.sh 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--files 改發布指定的檔名(逗號分隔)。--dry-run 只列出遠端指令。--diff 連線唯讀比對內容、擁有者及 ACL。
 TXT
     exit "${1:-1}"
 }
@@ -23,7 +23,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD="" STRICT=0
-NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0 DOMAIN="" KNOWN=""
+NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0 DOMAIN="" KNOWN="" FILES=""
 CODES=()
 declare -A GROUP_MAP=() GIDS=()
 
@@ -50,6 +50,7 @@ parse() {
             publish:--gid-host) GID_HOST=$2 ;;
             publish:--dest) DEST=$2 ;;
             publish:--admin-group) ADMIN=$2 ;;
+            publish:--files) FILES=$2 ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
         shift 2
@@ -426,6 +427,10 @@ publish() {
     [[ -n $NAS && -n $DEST ]] || die "要給 --nas 和 --dest"
     [[ $ADMIN != *[:,]* && $ADMIN != *$'\n'* ]] || die "管理群組格式不對"
     [[ -n $GID_HOST ]] || die "要給 --gid-host"
+    if [[ -n $FILES ]]; then
+        [[ $FILES =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*(,[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]] || die "檔名清單格式不對"
+        IFS=, read -r -a GUIDE_FILES <<< "$FILES"
+    fi
     for code in "${CODES[@]}"; do
         [[ ! -L $OUT/$code ]] || die "子資料夾是符號連結:$OUT/$code"
         ((DRY)) && continue

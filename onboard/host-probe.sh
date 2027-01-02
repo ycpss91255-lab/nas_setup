@@ -1,0 +1,50 @@
+set -eu
+p() { printf '%s\t%s\n' "$1" "$2"; }
+one() { "$@" 2>/dev/null || true; }
+. /etc/os-release
+p date "$(date +%F)"
+p os "$PRETTY_NAME"
+p arch "$(uname -m)"
+if [ -r /proc/device-tree/model ]; then
+    p model "$(tr -d '\0' < /proc/device-tree/model)"
+else
+    p model "$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | paste -sd' ')"
+fi
+LC_ALL=C lscpu | sed -n 's/^Model name: *//p' | sort -u | while read -r v; do p cpu "$v"; done
+p threads "$(nproc)"
+awk '/^MemTotal:/ { printf "mem_gib\t%.0f\n", $2 / 1048576 }' /proc/meminfo
+lsblk -bdno NAME,SIZE,ROTA,TRAN | awk '$1 !~ /^(loop|zram|ram|sr)|boot[0-9]$|rpmb$/ && $2 > 0 { printf "disk\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }'
+gpu=$(one timeout 20 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)
+if [ -z "$gpu" ]; then
+    gpu=$(one lspci | sed -n 's/^.* \(VGA compatible\|3D\|Display\) controller: //p')
+fi
+printf '%s\n' "$gpu" | while read -r v; do [ -z "$v" ] || p gpu "$v"; done
+cat /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf 2>/dev/null | awk '
+    /^[[:space:]]*simple_allow_groups[[:space:]]*=/ {
+        sub(/^[^=]*=[[:space:]]*/, "")
+        sub(/[[:space:]]+$/, "")
+        gsub(/[[:space:]]*,[[:space:]]*/, ",")
+        groups = $0
+    }
+    END { if (length(groups)) printf "allow\t%s\n", groups }
+'
+p sudo "$(one sed -n 's/^%\([^[:space:]]*\)[[:space:]].*ALL.*/\1/p' /etc/sudoers.d/* | sort -u | paste -sd,)"
+p user_mem "$(one systemctl show user.slice -p MemoryMax --value)"
+p user_cpu "$(one systemctl show user.slice -p CPUQuotaPerSecUSec --value)"
+p user_weight "$(one systemctl show user.slice -p CPUWeight --value)"
+if systemctl is-active --quiet k3s; then p k3s server
+elif systemctl is-active --quiet k3s-agent; then p k3s agent
+else p k3s none; fi
+range=$(one nft list set inet lab_ports tcp_ok | grep -oE '[0-9]+-[0-9]+' | paste -sd,)
+if [ -n "$range" ]; then p ports "$range"
+elif one nft list table inet lab_ports | grep -q .; then p ports lab_ports
+elif one ufw status | grep -q '^Status: active'; then p ports ufw
+else p ports open; fi
+p docker_system "$(one systemctl is-active docker)"
+if [ -f /etc/profile.d/rootless-docker.sh ]; then p rootless yes; else p rootless no; fi
+p auto_upgrade "$(one apt-config dump APT::Periodic::Unattended-Upgrade --format '%v')"
+p docker_gc "$(one systemctl is-enabled lab-docker-gc.timer)"
+p target "$(one systemctl get-default)"
+if [ -f /etc/nas-folders.conf ]; then
+    awk '$1 == "personal" || $1 == "shared" { printf "link\t%s\t%s\t%s\n", $1, $2, $3 }' /etc/nas-folders.conf
+fi

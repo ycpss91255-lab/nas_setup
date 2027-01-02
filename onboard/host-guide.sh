@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset CDPATH
+
+here=$(cd "$(dirname "$0")" && pwd)
+
+usage() {
+    cat <<'TXT'
+依各主機的實際設定產生機器說明，按群組分資料夾發佈到 NAS。
+
+用法:
+  bash host-guide.sh collect --hosts FILE --facts DIR [--password-file FILE] [--cluster-host DEST]
+  bash host-guide.sh build --hosts FILE --map FILE --facts DIR --domain DOMAIN --out DIR [--admin-code CODE] [--pdf-cmd CMD]
+  bash host-guide.sh publish --out DIR --map FILE --nas DEST --dest DIR --gid-host DEST [--admin-group NAME] [--dry-run|--diff]
+  bash host-guide.sh run --config FILE [--dry-run]
+
+  collect  主機清單每行「主機名稱 ssh目的地」，唯讀讀取後每台寫一個檔。連不上的保留舊檔，結束碼 3。
+           --cluster-host 指定 k3s 控制節點，另外讀取節點和 runner 狀態。
+  build    對照檔每行「代號=群組」。代號 admin(或 --admin-code)產生管理者文件，其他代號只列該群組能登入的主機。
+  publish  用 ssh-guide.sh 把各代號的 README.md 和 README.pdf 發佈到 NAS。
+  run      讀設定檔，依序 collect、build、publish。--dry-run 只比對，不寫入 NAS。
+TXT
+    exit "${1:-1}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 1; }
+quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+
+hosts="" facts="" password="" cluster="" map="" domain="" out="" admin_code=admin pdf=""
+nas="" dest="" gid_host="" admin_group=administrators config="" mode=()
+work=""
+
+cleanup() { [[ -z $work ]] || rm -rf -- "${work:?}"; }
+trap cleanup EXIT
+
+parse() {
+    while (($#)); do
+        case "$1" in
+            -h|--help) usage 0 ;;
+            --dry-run|--diff) mode=("$1"); shift; continue ;;
+        esac
+        [[ -n ${2:-} ]] || die "參數不完整:$1"
+        case "$1" in
+            --hosts) hosts=$2 ;;
+            --facts) facts=$2 ;;
+            --password-file) password=$2 ;;
+            --cluster-host) cluster=$2 ;;
+            --map) map=$2 ;;
+            --domain) domain=$2 ;;
+            --out) out=$2 ;;
+            --admin-code) admin_code=$2 ;;
+            --pdf-cmd) pdf=$2 ;;
+            --nas) nas=$2 ;;
+            --dest) dest=$2 ;;
+            --gid-host) gid_host=$2 ;;
+            --admin-group) admin_group=$2 ;;
+            --config) config=$2 ;;
+            *) die "不認得的參數:$1(請看 --help)" ;;
+        esac
+        shift 2
+    done
+}
+
+remote_root() {
+    local target=$1 script=$2
+    local ssh=(ssh -o BatchMode=yes -o ConnectTimeout=8 -- "$target")
+    if [[ -n $password ]]; then
+        { cat -- "$password" && echo; } | "${ssh[@]}" "sudo -S -p '' sh -c $(quote "$script")"
+    else
+        "${ssh[@]}" "sh -c $(quote "$script")" </dev/null
+    fi
+}
+
+cluster_probe='
+set -eu
+k3s kubectl get nodes -o jsonpath="{range .items[*]}node{\"\\t\"}{.metadata.name}{\"\\t\"}{.status.conditions[?(@.type==\"Ready\")].status}{\"\\t\"}{.status.allocatable.cpu}{\"\\t\"}{.status.allocatable.memory}{\"\\t\"}{.spec.unschedulable}{\"\\t\"}{.spec.taints[*].key}{\"\\n\"}{end}"
+k3s kubectl get autoscalingrunnersets -A -o jsonpath="{range .items[*]}runner{\"\\t\"}{.metadata.name}{\"\\t\"}{.spec.minRunners}{\"\\t\"}{.spec.maxRunners}{\"\\n\"}{end}"
+'
+
+collect() {
+    local name target extra status=0 probe result
+    [[ -f $hosts && -n $facts ]] || die "要給 --hosts 和 --facts"
+    [[ -z $password || -r $password ]] || die "讀不到密碼檔:$password"
+    mkdir -p -- "$facts"
+    probe=$(<"$here/host-probe.sh")
+    while read -r name target extra <&3 || [[ -n $name ]]; do
+        [[ -z $name || $name == '#'* ]] && continue
+        [[ $name =~ ^[a-z0-9-]+$ && -n $target && -z $extra ]] || die "主機清單格式不對:$name"
+        if result=$(remote_root "$target" "$probe") && [[ $result == *$'\nallow\t'* ]]; then
+            printf '%s\n' "$result" > "$facts/$name"
+        else
+            echo "略過 $name:連線失敗或讀不到可登入群組" >&2
+            status=3
+        fi
+    done 3< "$hosts"
+    if [[ -n $cluster ]]; then
+        if result=$(remote_root "$cluster" "$cluster_probe"); then
+            printf '%s\n' "$result" > "$facts/_cluster"
+        else
+            echo "略過 CI 叢集:讀取失敗" >&2
+            status=3
+        fi
+    fi
+    return "$status"
+}
+
+codes() { sed -n 's/^\([a-z0-9-]*\)=.*/\1/p' "$map"; }
+
+build() {
+    local code
+    [[ -f $map && -n $out ]] || die "要給 --map 和 --out"
+    [[ -n $work ]] || work=$(mktemp -d)
+    python3 "$here/host-guide.py" --hosts "$hosts" --map "$map" --facts "$facts" \
+        --domain "$domain" --out "$work/md" --admin-code "$admin_code"
+    if [[ -n $pdf ]]; then
+        mkdir "$work/pdf"
+        tar -C "$work/md" -cf - . | bash -c "$pdf" | tar -C "$work/pdf" --no-same-owner -xf -
+        for code in $(codes); do
+            [[ -f $work/pdf/$code/README.pdf && ! -L $work/pdf/$code/README.pdf ]] || die "轉檔缺少 $code/README.pdf"
+        done
+    fi
+    for code in $(codes); do
+        [[ ! -L $out/$code ]] || die "子資料夾是符號連結:$out/$code"
+        mkdir -p -- "$out/$code"
+        cp -- "$work/md/$code/README.md" "$out/$code/README.md"
+        if [[ -n $pdf ]]; then
+            cp -- "$work/pdf/$code/README.pdf" "$out/$code/README.pdf"
+        else
+            rm -f -- "${out:?}/${code:?}/README.pdf"
+        fi
+    done
+}
+
+publish() {
+    bash "$here/ssh-guide.sh" publish --out "$out" --map "$map" --nas "$nas" --dest "$dest" \
+        --gid-host "$gid_host" --admin-group "$admin_group" --files README.md,README.pdf "${mode[@]}"
+}
+
+run_all() {
+    local line key value base image=nas-setup-kit-pdf
+    [[ -f $config && -r $config ]] || die "讀不到設定檔:$config"
+    base=$(cd -- "$(dirname -- "$config")" && pwd)
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+        [[ $line =~ ^([A-Z_]+)=(.+)$ ]] || die "設定格式不對:$line"
+        key=${BASH_REMATCH[1]}
+        value=${BASH_REMATCH[2]}
+        case "$key" in
+            HOSTS|MAP|FACTS|PASSWORD_FILE) [[ $value == /* ]] || value=$base/$value ;;
+        esac
+        case "$key" in
+            HOSTS) hosts=$value ;;
+            MAP) map=$value ;;
+            FACTS) facts=$value ;;
+            PASSWORD_FILE) password=$value ;;
+            CLUSTER_HOST) cluster=$value ;;
+            DOMAIN) domain=$value ;;
+            NAS) nas=$value ;;
+            DEST) dest=$value ;;
+            GID_HOST) gid_host=$value ;;
+            ADMIN_GROUP) admin_group=$value ;;
+            *) die "不認得欄位:$key" ;;
+        esac
+    done < "$config"
+    for value in "$hosts" "$map" "$facts" "$domain" "$nas" "$dest" "$gid_host"; do
+        [[ -n $value ]] || die "設定檔缺少必要欄位"
+    done
+    [[ $dest == /*[!/]* ]] || die "DEST 必須是絕對路徑"
+    work=$(mktemp -d)
+    out=$work/out
+    collect || { [[ $? == 3 ]] || exit 1; echo "有主機沒讀到，沿用上次的資料" >&2; }
+    docker build -q -t "$image" "$here/../radius/client/pdf" >/dev/null
+    pdf="docker run --rm -i --network none $image"
+    build
+    if [[ ${mode[*]} == --dry-run ]]; then
+        mode=(--diff)
+    else
+        ssh -o BatchMode=yes -- "$nas" "[ -d $(quote "$dest") ] || mkdir $(quote "$dest")" </dev/null
+        mode=()
+    fi
+    publish
+}
+
+action=${1:-}
+case "$action" in
+    -h|--help) usage 0 ;;
+    collect|build|publish|run) shift ;;
+    *) usage ;;
+esac
+parse "$@"
+case "$action" in
+    run) run_all ;;
+    *) "$action" ;;
+esac
