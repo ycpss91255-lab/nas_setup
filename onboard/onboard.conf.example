@@ -8,6 +8,7 @@ SUBNET=192.0.2.0/24
 ADMIN_USER=opsadmin
 ADMIN_UID=5000
 ADMIN_PUBKEY=~/.ssh/key/admin.pub
+FIELD_DEPLOY_USER=opsdeploy
 SSH_IDENTITY=~/.ssh/key/admin
 TIMEZONE=Asia/Taipei
 PERSONAL=homes:nas-home

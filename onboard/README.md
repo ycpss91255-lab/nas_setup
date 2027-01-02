@@ -417,6 +417,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 |---|---|---|
 | `hostname` | 主機名稱、`/etc/hosts` 的本機對應;有 cloud-init 時避免重開機被改回 | [`hostname.sh`](hostname.sh) |
 | `admin` | 本機管理帳號：只能用 key、只接受實驗室網段，有 sudo | [`admin-account.sh`](admin-account.sh) |
+| `field-admin` | 只有場域主機:本機管理帳號，見[場域主機](FIELD.md) | [`field-account.sh`](field-account.sh) |
 | `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `apthold` | [停止自動更新](#停止自動更新)，保留 APT 套件清單更新 | [`apt-hold.sh`](apt-hold.sh) |
@@ -429,6 +430,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `folders` | 掛載類別指定的 NAS 資料夾 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
+| `field-deploy` | 只有場域主機:本機部署帳號，見[場域主機](FIELD.md#部署帳號) | [`field-account.sh`](field-account.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `dockergc` | 限制系統 Docker 的[建置快取與清理舊映像](#docker-空間清理)，不重啟 Docker | [`docker-gc.sh`](docker-gc.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
@@ -470,6 +472,9 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--config`、`--add-host-config` | 分別指定兩份設定檔。後者未給時先查 `ADD_HOST_CONF`，再用預設位置 |
 | `--bind-pw-file`、`--nas-pw-file` | LDAP 查詢、NAS 管理員密碼檔 |
 | `--from <步驟>` | 從指定步驟開始，也可指定 `add-host` 或 `nfs` |
+| `--field` | 場域主機，見[場域主機](FIELD.md) |
+| `--field-admin`、`--field-pubkey` | 場域主機必給:管理帳號名稱與公鑰 |
+| `--field-deploy-pubkey` | 部署帳號的公鑰，可省略 |
 | `--merge-to-ldap <清單>` | 逗號分隔同名帳號，不能包含管理帳號 |
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
@@ -486,6 +491,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--config`、`--class`、`--name` | 遠端與 `here` 必填設定檔、類別、主機名稱 |
 | `--host`、`--login` | 遠端必填目標位址或 SSH 別名，登入帳號預設為 `ADMIN_USER` |
 | `--bind-pw-file`、`--nas-pw-file` | LDAP 查詢、NAS 管理員密碼檔 |
+| `--field`、`--field-admin`、`--field-pubkey`、`--field-deploy-pubkey` | 場域主機，見[場域主機](FIELD.md) |
 | `--merge-to-ldap` | 要併入 LDAP 的同名本機帳號清單 |
 | `--dry-run` | 只列出預定步驟 |
 | `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
@@ -519,6 +525,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `SKIP` | 所有機器都跳過的步驟 |
 | `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號(可省略) |
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
+| `FIELD_DEPLOY_USER` | 場域主機共用的本機部署帳號名稱(只有場域主機需要) |
 | `WIFI_GROUP` | Wi-Fi 用的 LDAP 群組，與 RADIUS 設定一致。只給無線登入，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `DEVICE_GROUP` | 設備用的 LDAP 群組，可省略或留空，預設不檢查。使用時須與 `devices.conf` 的 `GROUP` 一致。設備群組不授予登入、sudo 或系統 Docker 權限，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `EVERYONE_GROUP` | 所有 LDAP 帳號都有的群組(NAS 新帳號自動加入)。只在 Wi-Fi 群組的人也有它，所以類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
@@ -551,7 +558,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 個人、共用 | 不裝 |
 | `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)），廠商本機帳號 `dgx` 留在 docker 群組 | 個人、共用 | node-exporter、GPU exporter |
 
-`field` 類別 = `jetson` 加 `OFFLINE_DAYS=0`(離線不過期)。風險與帶出去前的檢查清單見 [場域主機:離線不過期](../ldap/README.md#場域主機離線不過期)。
+`field` 類別 = `jetson` 加 `OFFLINE_DAYS=0`(離線不過期),並建立兩個場域帳號。其他類別的主機要帶到場域時加 `--field`,群組照原本的類別，見[場域主機](FIELD.md)。風險與帶出去前的檢查清單見 [場域主機:離線不過期](../ldap/README.md#場域主機離線不過期)。
 
 跳板機的 SSH 轉送由[分流腳本](../jump/README.md)關閉。先限制 `CLASS_jump_ALLOW` 只准管理者，兩份設定檔的 `ADMIN_USER` 要一致。直接在跳板機操作，於還原計時器到期前確認。
 

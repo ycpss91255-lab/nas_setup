@@ -11,7 +11,7 @@ usage() {
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
   3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language
-                folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify。
+                folders engine rootless field-deploy docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
@@ -31,6 +31,10 @@ usage() {
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
   --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 那一步當場輸入
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
+  --field                  場域主機(類別照原本的),帶給 onboard
+  --field-admin NAME       場域管理帳號名稱(場域主機必給)
+  --field-pubkey FILE      場域管理帳號的公鑰(場域主機必給)
+  --field-deploy-pubkey FILE  部署帳號的公鑰,可省略
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
                            不登入 NAS 網頁,也不登入主機;onboard 各步要用印出的 --from verify 指令確認
@@ -55,7 +59,7 @@ REPO="$(dirname "$(dirname "$SELF")")"
 ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
 CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; MERGE=""
-DRY=0; YES=0; WAIT=180
+DRY=0; YES=0; WAIT=180; FIELD=0; FIELD_ADMIN=""; FIELD_PUBKEY=""; FIELD_DEPLOY_PUBKEY=""
 NAMES=(); MACS=(); KEEP=()
 declare -A CUR=() RIP=() A=()
 
@@ -73,6 +77,10 @@ while [ $# -gt 0 ]; do
         --bind-pw-file)    BIND="${2:?--bind-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --nas-pw-file)     NAS_PW="${2:?--nas-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --merge-to-ldap)   MERGE="${2:?--merge-to-ldap 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --field)           FIELD=1; KEEP+=("$1"); shift ;;
+        --field-admin)     FIELD_ADMIN="${2:?--field-admin 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --field-pubkey)    FIELD_PUBKEY="${2:?--field-pubkey 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --field-deploy-pubkey) FIELD_DEPLOY_PUBKEY="${2:?--field-deploy-pubkey 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --renew-wait)      WAIT="${2:?--renew-wait 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --dry-run)         DRY=1; shift ;;
         --yes)             YES=1; shift ;;
@@ -129,6 +137,9 @@ SHARES="$(field shares)"; ADMIN="$(field admin)"; SKIPS=",$(field skip),"
 ROOTLESS="$(field rootless)"
 [ ${#OB[@]} -gt 0 ] && [ -n "$ADMIN" ] || die "onboard.sh info 的輸出不對"
 
+if { [ "$FIELD" -eq 1 ] || [ "$CLASS" = field ]; } && [[ "$SKIPS" != *",field-admin,"* ]]; then
+    [ -n "$FIELD_ADMIN" ] && [ -r "$FIELD_PUBKEY" ] || die "場域主機要給 --field-admin 名稱與 --field-pubkey 公鑰檔"
+fi
 ALL=(add-host nfs "${OB[@]}")
 idx() { local i; for i in "${!ALL[@]}"; do [ "${ALL[$i]}" != "$1" ] || { echo "$i"; return 0; }; done; echo -1; }
 FI=0
@@ -198,6 +209,10 @@ ob() {
     local a=(--config "$CONFIG" --host "$n" --class "$CLASS" --name "$n" --no-nfs-allow "$@")
     [ -z "$MERGE" ] || a+=(--merge-to-ldap "$MERGE")
     [ -z "$BIND" ] || a+=(--bind-pw-file "$BIND")
+    [ "$FIELD" -eq 0 ] || a+=(--field)
+    [ -z "$FIELD_ADMIN" ] || a+=(--field-admin "$FIELD_ADMIN")
+    [ -z "$FIELD_PUBKEY" ] || a+=(--field-pubkey "$FIELD_PUBKEY")
+    [ -z "$FIELD_DEPLOY_PUBKEY" ] || a+=(--field-deploy-pubkey "$FIELD_DEPLOY_PUBKEY")
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
 }
 

@@ -197,7 +197,7 @@ deploy_stubs() {
     stub loginctl 'mkdir -p /var/lib/systemd/linger; case "$1" in enable-linger) : > "/var/lib/systemd/linger/$2" ;; disable-linger) rm -f "/var/lib/systemd/linger/$2" ;; esac'
     stub dockerd-rootless.sh
     stub docker 'case "$*" in info*) echo "[name=rootless]" ;; esac'
-    stub runuser 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
+    chmod 755 "$T" "$T/bin"; chmod 777 "$T/log"; : > "$T/log/calls"; chmod 666 "$T/log/calls"
     export ROLE=deploy
 }
 

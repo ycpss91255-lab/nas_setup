@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify)
+STEPS=(hostname admin field-admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless field-deploy docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -28,6 +28,11 @@ usage() {
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --nas-pw-file FILE   NAS 管理員(NAS_NFS_ADMIN)的密碼檔(600);沒給就當場輸入
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 改在 uid 前面做)
+  --field              場域主機:類別照原本的(LDAP 群組不變),LDAP 離線登入不過期,另建場域管理帳號與部署帳號
+                       (--class field 一樣算場域主機)
+  --field-admin NAME   場域主機必給:場域管理帳號名稱
+  --field-pubkey FILE  場域主機必給:場域管理帳號的專用公鑰
+  --field-deploy-pubkey FILE  部署帳號(設定檔的 FIELD_DEPLOY_USER)的公鑰,可省略
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/、rootless/
@@ -49,7 +54,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
+步驟:hostname admin field-admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless field-deploy docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -65,6 +70,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
 BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0
+FIELD=0; FIELD_ADMIN=""; FIELD_PUBKEY=""; FIELD_DEPLOY_PUBKEY=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -78,7 +84,7 @@ parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --bind-pw-file|--one-session|--in-unit) ;;
-            --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
+            --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|--field|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
         esac
         case "$1" in
             --config)        CONFIG="${2:?}"; shift 2 ;;
@@ -93,6 +99,10 @@ parse() {
             --nas-pw-file)   NAS_PW_FILE="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
+            --field)         FIELD=1; shift ;;
+            --field-admin)   FIELD_ADMIN="${2:?}"; shift 2 ;;
+            --field-pubkey)  FIELD_PUBKEY="${2:?}"; shift 2 ;;
+            --field-deploy-pubkey) FIELD_DEPLOY_PUBKEY="${2:?}"; shift 2 ;;
             --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
             --stage)         STAGE="${2:?}"; shift 2 ;;
             --no-nfs-allow)  NO_NFS=1; shift ;;
@@ -168,6 +178,7 @@ check_wifi_group() {
 
 cfg() { printf '%s' "${C[$1]:-${2:-}}"; }
 cls() { local k="CLASS_${CLASS}_$1"; if [ -n "${C[$k]+x}" ]; then printf '%s' "${C[$k]}"; else printf '%s' "${2:-}"; fi; }
+is_field() { [ "$FIELD" -eq 1 ] || [ "$CLASS" = field ]; }
 home_path() { local p="$1"; [[ "$p" != \~/* ]] || p="$HOME/${p#\~/}"; printf '%s' "$p"; }
 
 skip_set() {
@@ -191,7 +202,7 @@ selected_steps() {
     for s in "${STEPS[@]}"; do
         [ "$s" = "$FROM" ] && started=1
         [ "$started" -eq 1 ] || continue
-        [[ "$skip" == *",$s,"* ]] || echo "$s"
+        [[ "$skip" == *",$s,"* ]] || { [[ "$s" == field-* ]] && ! is_field; } || echo "$s"
         [ "$s" != "$UNTIL" ] || break
     done
 }
@@ -206,6 +217,9 @@ step_cmd() {
         hostname)  CMD=(onboard/hostname.sh here --name "$NAME") ;;
         admin)     CMD=(onboard/admin-account.sh here --user "$(cfg ADMIN_USER)" --pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}" --subnet "$(cfg SUBNET)")
                    [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
+        field-admin) CMD=(onboard/field-account.sh add --role admin --user "$FIELD_ADMIN" --pubkey "$FIELD_PUBKEY") ;;
+        field-deploy) CMD=(onboard/field-account.sh add --role deploy --user "$(cfg FIELD_DEPLOY_USER)")
+                   [ -z "$FIELD_DEPLOY_PUBKEY" ] || CMD+=(--pubkey "$FIELD_DEPLOY_PUBKEY") ;;
         tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
         apthold)   CMD=(onboard/apt-hold.sh here) ;;
@@ -218,7 +232,9 @@ step_cmd() {
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
-                   [ -z "$(cls OFFLINE_DAYS)" ] || CMD+=(--offline-days "$(cls OFFLINE_DAYS)")
+                   local offline; offline="$(cls OFFLINE_DAYS)"
+                   [ "$FIELD" -eq 0 ] || offline=0
+                   [ -z "$offline" ] || CMD+=(--offline-days "$offline")
                    CMD+=(--yes) ;;
         desktop)   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
                    case "$rc" in
@@ -335,6 +351,23 @@ nfs_allow() {
     bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"
 }
 
+field_name_ok() {
+    [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$1" != "$(cfg ADMIN_USER)" ]
+}
+
+check_field() {
+    local deploy; deploy="$(cfg FIELD_DEPLOY_USER)"
+    if [[ " ${todo[*]} " == *" field-admin "* ]]; then
+        field_name_ok "$FIELD_ADMIN" && [ "$FIELD_ADMIN" != "$deploy" ] \
+            || die "場域主機要給 --field-admin 名稱(不能和管理帳號、部署帳號同名);這次不建就加 --skip field-admin"
+        [ -n "$FIELD_PUBKEY" ] && [ -r "$FIELD_PUBKEY" ] || die "場域主機要給 --field-pubkey 公鑰檔:${FIELD_PUBKEY:-<沒給>}"
+    fi
+    if [[ " ${todo[*]} " == *" field-deploy "* ]]; then
+        field_name_ok "$deploy" || die "設定檔要有 FIELD_DEPLOY_USER(部署帳號名稱,不能和管理帳號同名);這次不建就加 --skip field-deploy"
+        [ -z "$FIELD_DEPLOY_PUBKEY" ] || [ -r "$FIELD_DEPLOY_PUBKEY" ] || die "讀不到 --field-deploy-pubkey:$FIELD_DEPLOY_PUBKEY"
+    fi
+}
+
 plan_steps() {
     skip_set >/dev/null
     if [ -n "$FROM" ] && [ -n "$UNTIL" ] && [ "$(step_index "$FROM")" -gt "$(step_index "$UNTIL")" ]; then
@@ -342,6 +375,7 @@ plan_steps() {
     fi
     mapfile -t todo < <(selected_steps)
     [ ${#todo[@]} -gt 0 ] || die "沒有要執行的步驟(檢查 --from、--until、--skip)"
+    check_field
     DOCKER_STEP=""
     if [[ " ${todo[*]} " == *" rootless "* ]] && [ "$(cls ROOTLESS yes)" = yes ]; then
         DOCKER_STEP=rootless
@@ -486,11 +520,11 @@ here_main() {
         fi
     fi
     log "$(hostname) 上線:類別 ${CLASS},主機名稱 ${NAME},步驟 ${todo[*]}"
-    local i=0 s rc
+    local i=0 s rc fg_end; fg_end="$(step_index field-admin)"
     for s in "${todo[@]}"; do
         i=$((i+1))
-        if [ "$FG" -eq 1 ] && [ "$(step_index "$s")" -gt "$(step_index admin)" ]; then one_session_launch; fi
-        if [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -le "$(step_index admin)" ]; then continue; fi
+        if [ "$FG" -eq 1 ] && [ "$(step_index "$s")" -gt "$fg_end" ]; then one_session_launch; fi
+        if [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -le "$fg_end" ]; then continue; fi
         if [ -n "$RENEW_TO" ] && [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -ge "$(step_index folders)" ]; then renew_now; fi
         if [ "$STOP_NO_DOCKER" -eq 1 ] && [ "$s" = "$DOCKER_STEP" ] && ! command -v docker >/dev/null 2>&1; then
             echo "錯誤:這台還沒有 docker,${s} 需要它。裝好 docker 後從 ${s} 接著做(--from ${s})" >&2
@@ -654,6 +688,12 @@ run_phase() {
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
+    [ "$FIELD" -eq 0 ] || args+=(--field)
+    if is_field; then
+        [ -z "$FIELD_ADMIN" ] || args+=(--field-admin "$FIELD_ADMIN")
+        if [ -n "$FIELD_PUBKEY" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/field-admin.pub" < "$FIELD_PUBKEY"; args+=(--field-pubkey "$rd/field-admin.pub"); fi
+        if [ -n "$FIELD_DEPLOY_PUBKEY" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/field-deploy.pub" < "$FIELD_DEPLOY_PUBKEY"; args+=(--field-deploy-pubkey "$rd/field-deploy.pub"); fi
+    fi
     if [ -n "$(ldap_ca_file)" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/ldap-ca.pem" < "$(ldap_ca_file)"; args+=(--ldap-ca "$rd/ldap-ca.pem"); fi
     if [ "$bind" -eq 1 ]; then ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
     [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
@@ -792,7 +832,9 @@ remote_main() {
     trap 'phase_abort; cleanup' EXIT
     if [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
-        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"
+        local next=$((ai+1))
+        is_field || next=$((next+1))
+        run_phase "${admin}@${HOST}" "${STEPS[$next]}" "$UNTIL" "$key" "$has_ldap"
     else
         run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key" "$has_ldap"
     fi

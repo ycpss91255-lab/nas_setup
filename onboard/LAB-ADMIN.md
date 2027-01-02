@@ -102,7 +102,7 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 
 ## 場域主機
 
-場域類別（`field`）主機預計另設專用的本機管理帳號，SSH 只能用 key 登入（issue #371，尚未實作）。實驗室管理帳號仍只接受實驗室網段的連線。
+場域主機另外有一個本機管理帳號，SSH 只收它自己的專用 key、不限來源網段，做法見[場域主機](FIELD.md)。實驗室管理帳號仍只接受實驗室網段的連線。
 
 ## 跳板機的公司端 SSH 切換
 

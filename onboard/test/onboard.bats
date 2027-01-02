@@ -1234,12 +1234,12 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ ! -e "$T/log/steps" ]
 }
 
-@test "onboard:範例設定的 field 類別離線不過期，只讓管理群組與場域群組登入" {
+@test "onboard:範例設定的 field 類別離線不過期，和 jetson 一樣的群組與 GPU" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class field --name node-01 --dry-run --field-admin fieldop --field-pubkey "$T/key.pub"
     echo "$output"
     [ "$status" -eq 0 ]
     grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days 0'
-    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-field --sudo-groups group-admins '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
     grep -q 'install-gpu-exporter.sh' <<< "$output"
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
     ! grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days'
