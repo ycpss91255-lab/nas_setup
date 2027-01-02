@@ -330,3 +330,19 @@ chrony_box() {
         ! calls | grep -q '^systemctl restart' || false
     done
 }
+
+@test "time-sync:chrony 查不到服務狀態時不改任何設定" {
+    chrony_box
+    cp /etc/chrony/chrony.conf "$T/before"
+    for rc in 1 4; do
+        stub systemctl "case \"\$1\" in is-active) exit $rc ;; esac"
+        : > "$T/log/calls"
+        run s here --server 192.0.2.10
+        [ "$status" -ne 0 ]
+        [ ! -e "$STATE" ]
+        cmp "$T/before" /etc/chrony/chrony.conf
+        [ ! -e /etc/chrony/sources.d/nas.sources ]
+        [ -f /etc/chrony/sources.d/lab.sources ]
+        ! calls | grep -q '^systemctl restart' || false
+    done
+}
