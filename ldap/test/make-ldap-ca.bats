@@ -266,3 +266,11 @@ nc() { openssl x509 -in "$OUT/ca.pem" -noout -ext nameConstraints; }
     run mk --renew --permit-dns example.org
     [ "$status" -ne 0 ]
 }
+
+@test "make-ldap-ca:--permit-dns、--permit-ip 含換行時停止,不建出沒有限制的 CA" {
+    run mk --dns nas.example.org --permit-ip $'\n10.0.0.0/8'
+    [ "$status" -ne 0 ]
+    run mk --dns nas.example.org --permit-dns $'\nexample.org'
+    [ "$status" -ne 0 ]
+    [ ! -e "$OUT/ca.key" ]
+}
