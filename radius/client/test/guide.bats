@@ -730,7 +730,9 @@ PY
         quick="$(sed -n "/^## $head\$/,/^## 疑難雜症\$/p" "$doc")"
         case "$c" in
             macOS) grep -Fxq '憑證和連線設定都在描述檔裡，所以沒有手動設定。' <<< "$quick" ;;
-            *) ! grep -F -e '一鍵' -e '沒有手動設定' "$doc" ;;
+            *)
+                run grep -F -e '一鍵' -e '沒有手動設定' "$doc"
+                [ "$status" -eq 1 ] || { echo "$output"; false; } ;;
         esac
         [ "$(grep -cE '^[0-9]+\. ' <<< "$quick")" -eq "$n" ]
         grep -Fxq "$((n - 1)). 點「安裝 (Install)」。" <<< "$quick"
