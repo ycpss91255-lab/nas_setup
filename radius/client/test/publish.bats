@@ -625,3 +625,42 @@ old_system_guides=(
         done
     done
 }
+
+chmod_fails_for_linux() {
+    cat > "$T/bin/chmod" <<'SH'
+#!/bin/sh
+for last; do :; done
+case "$last" in Linux|*/Linux/wifi-setup-linux.sh) echo "chmod: Operation not permitted" >&2; exit 1 ;; esac
+exec /bin/chmod "$@"
+SH
+    /bin/chmod +x "$T/bin/chmod"
+}
+
+@test "權限改不了時照常發佈，列出改不了的檔案" {
+    chmod_fails_for_linux
+    PATH="$T/bin:$PATH" LC_ALL=C run bash "$P" "$KIT" "$T/b"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp "$KIT/Linux/wifi-setup-linux.sh" "$T/b/Linux/wifi-setup-linux.sh"
+    grep -qx '  Linux' <<< "$output"
+    grep -qx '  Linux/wifi-setup-linux.sh' <<< "$output"
+    ! grep -q '^  管理員用' <<< "$output" || false
+    [[ "$output" == *"could not change permissions"* ]]
+}
+
+@test "經 ssh 發佈時權限改不了也照常發佈並依系統語言列出" {
+    chmod_fails_for_linux
+    PATH="$T/bin:$PATH" LC_ALL= LC_MESSAGES= LANG=zh_TW.UTF-8 run bash "$P" "$KIT" "nas:$T/b"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp "$KIT/Linux/wifi-setup-linux.sh" "$T/b/Linux/wifi-setup-linux.sh"
+    grep -qx '  Linux/wifi-setup-linux.sh' <<< "$output"
+    [[ "$output" == *"權限改不了"* ]]
+}
+
+@test "權限都改得了時不列清單" {
+    run bash "$P" "$KIT" "$T/b"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"could not change permissions"* ]]
+    [[ "$output" != *"權限改不了"* ]]
+}
