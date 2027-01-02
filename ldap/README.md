@@ -190,7 +190,7 @@ sudo bash remove-sssd-ldap.sh here
 停用 sssd、拿掉安裝時在 nsswitch 加的 `sss`、恢復安裝時停用的 sssd socket、拿掉 sudo 設定、刪除 `sssd.conf`(含查詢帳號密碼，連同含密碼的備份)與 sssd 快取(含離線登入用的密碼雜湊)。套件與家目錄保留;PAM 裡的 `pam_sss` 屬於 `libpam-sss` 套件，一起保留，不影響本機帳號登入，`apt purge` 套件時會拿掉。
 
 - 安裝前就有別的 `sssd.conf`:移除時還原它，原本有啟用 sssd 就重新啟用，原本 nsswitch 就有的 `sss` 不動。
-- 沒有安裝紀錄，`sssd.conf` 也不是 `install-sssd-ldap.sh` 寫的:不動，直接結束。
+- 沒有安裝紀錄，`sssd.conf` 也不是 `install-sssd-ldap.sh` 寫的:不動 `sssd.conf` 與 sssd，只刪掉 `install-ldap-ca.sh` 與權限同步留下的 `sssd.conf` 備份(有的話)。
 - 安裝後管理員自己換掉 `sssd.conf`:只拿掉 sudo 設定、mkhomedir 等，`sssd.conf`、sssd 服務與 nsswitch 都保留。
 
 ## 清除已刪除的 LDAP 使用者
@@ -360,7 +360,7 @@ ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem
 
 - 先用這張 CA 檢查 NAS 的憑證(openssl 與 ldapsearch,名稱要和 `ldap_uri` 相符),沒通過就停下,不修改任何東西。
 - CA 放到 `/etc/ssl/nas-ldap-ca.pem`,**不加進系統的 CA 清單**(只給 LDAP 用;`ca.key` 外流時影響範圍只有 LDAP)。已有 `/etc/ldap/ldap.conf` 時 `TLS_CACERT` 指向這張 CA、`TLS_REQCERT demand`;沒有就不建立(避免和套件的設定檔衝突)。
-- `sssd.conf` 只改 `ldap_tls_cacert`、`ldap_tls_reqcert`(預設 `hard`),其他設定不動。清快取、重新啟動 sssd,確認查得到帳號、`sssctl domain-status` 是 Online、`sssd_be` 連著 NAS(連續兩次);沒有、重新啟動失敗或被中斷,就自動改回原本的設定。備份在 `/var/lib/install-ldap-ca/`。
+- `sssd.conf` 只改 `ldap_tls_cacert`、`ldap_tls_reqcert`(預設 `hard`),其他設定不動。清快取、重新啟動 sssd,確認查得到帳號、`sssctl domain-status` 是 Online、`sssd_be` 連著 NAS(連續兩次);沒有、重新啟動失敗或被中斷,就自動改回原本的設定。備份在 `/var/lib/install-ldap-ca/`;`remove-sssd-ldap.sh` 移除 LDAP 時會刪掉其中的 `sssd.conf` 備份(`ldap.conf.orig` 保留)。
 - 只處理一個 `[domain/...]` 的 `sssd.conf`;有多個,或 `/etc/sssd/conf.d/` 也設了 `ldap_uri`、`ldap_tls_*`,就停下不改。
 - `check`:唯讀檢查(要 root;有設 CA、是 hard/demand、Online、NAS 憑證用 openssl 與 ldapsearch 驗證通過、30 天內不會到期)。onboard 的驗證會跑它。
 - `remove`:改回 `allow`、拿掉 CA、`ldap.conf` 還原成第一次安裝前的內容,憑證出問題時的退路。
