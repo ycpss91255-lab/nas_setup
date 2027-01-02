@@ -51,3 +51,10 @@ teardown() {
     [ -L /home/u1/nas-share ]
     [ "$(readlink /home/u1/nas-share)" = /srv/other ]
 }
+
+@test "remove-nas-folders:群組對照檔一併刪除" {
+    echo "lab-share grp-a" > /etc/nas-folders-groups.conf
+    run bash /repo/ldap/remove-nas-folders.sh here
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/nas-folders-groups.conf ]
+}
