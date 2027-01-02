@@ -286,3 +286,38 @@ unchanged() { cmp /etc/sssd/sssd.conf "$T/sssd.orig" && cmp /etc/ldap/ldap.conf 
     run grep -nE '^\s*#([^!]|$)' /repo/ldap/install-ldap-ca.sh /repo/ldap/make-ldap-ca.sh
     [ "$status" -ne 0 ]
 }
+
+@test "install-ldap-ca:新舊兩張 CA 放在同一個檔案,兩張都安裝" {
+    cat "$T/other/ca.pem" "$T/ca/ca.pem" > "$T/both.pem"
+    run ica install --ca "$T/both.pem"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'BEGIN CERTIFICATE' "$DEST")" -eq 2 ]
+    cmp "$T/both.pem" "$DEST"
+    "$REAL_OPENSSL" verify -CAfile "$DEST" "$T/server.pem"
+}
+
+@test "install-ldap-ca:兩張之中有不是 CA 的憑證時不修改任何東西" {
+    cat "$T/ca/ca.pem" "$T/server.pem" > "$T/mix.pem"
+    run ica install --ca "$T/mix.pem"
+    [ "$status" -ne 0 ]
+    unchanged
+}
+
+@test "install-ldap-ca:超過兩張憑證時不修改任何東西" {
+    mkca "$T/third"
+    cat "$T/ca/ca.pem" "$T/other/ca.pem" "$T/third/ca.pem" > "$T/three.pem"
+    run ica install --ca "$T/three.pem"
+    [ "$status" -ne 0 ]
+    unchanged
+}
+
+@test "install-ldap-ca:check 檢查檔案裡每一張 CA 的到期日" {
+    "$REAL_OPENSSL" req -x509 -newkey rsa:2048 -nodes -days 10 -keyout "$T/short.key" -out "$T/short.pem" -subj /CN=short \
+        -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+    cat "$T/ca/ca.pem" "$T/short.pem" > "$T/both.pem"
+    ica install --ca "$T/both.pem"
+    run ica check
+    echo "$output"
+    [ "$status" -ne 0 ]
+}
