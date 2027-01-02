@@ -152,12 +152,12 @@ check_ldap_ca() {
     [ -r "$(ldap_ca_file)" ] || die "讀不到 LDAP_CA:$(ldap_ca_file)"
 }
 
-needs_lab_ca() { [ -z "$(ldap_ca_file)" ] && [[ " ${todo[*]} " == *" ldap "* ]]; }
+needs_lab_ca() { [[ " ${todo[*]} " == *" ldap "* ]] && { [ -z "$(ldap_ca_file)" ] || [[ " ${todo[*]} " != *" ldapca "* ]]; }; }
 
 no_lab_ca() {
     case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
-        zh*) printf '%s' "沒有設定 LDAP_CA,目標機器也沒有實驗室 LDAP CA($1);沒有修改任何東西" ;;
-        *) printf '%s' "LDAP_CA is not set and the target has no lab LDAP CA ($1), or it cannot be reached; nothing was changed" ;;
+        zh*) printf '%s' "這次不會安裝 LDAP CA,而目標機器沒有實驗室 LDAP CA($1)或連不到目標機器;沒有修改任何東西" ;;
+        *) printf '%s' "this run does not install the LDAP CA and the target has no lab LDAP CA ($1), or it cannot be reached; nothing was changed" ;;
     esac
 }
 

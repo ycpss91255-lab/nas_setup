@@ -131,3 +131,11 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     done
     ! calls | grep -qE 'tar -xf|mktemp|onboard.sh here' || false
 }
+
+@test "onboard ldapca:有 LDAP_CA 但跳過 ldapca 且目標沒有實驗室 CA 時第一步之前就停止" {
+    ONBOARD_LAB_CA="$T/none.pem" run h --skip ldapca
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/none.pem"* ]]
+    [ ! -e "$T/log/steps" ]
+}
