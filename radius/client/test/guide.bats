@@ -288,20 +288,31 @@ check_refs() {
     [ "$(sed -n 3p "$doc")" = "## 大綱" ]
     [ "$(awk 'NR > 4 && /^$/ { exit } NR > 4' "$doc")" = '- [登記裝置](#登記裝置)
 - [連線](#連線)
-- [Windows](#windows)：[一鍵設定](#windows一鍵設定)、[手動設定](#windows手動設定)、[疑難雜症](#windows疑難雜症)
-- [Linux](#linux)：[一鍵設定](#linux一鍵設定)、[手動設定](#linux手動設定)、[疑難雜症](#linux疑難雜症)
-- [macOS](#macos)：[一鍵設定](#macos一鍵設定)、[疑難雜症](#macos疑難雜症)
-- [Android](#android)：[手動設定](#android手動設定)、[疑難雜症](#android疑難雜症)
-- [iPhone](#iphone)：[手動設定](#iphone手動設定)、[疑難雜症](#iphone疑難雜症)' ]
+- [Windows](#windows)
+  - [一鍵設定](#windows一鍵設定)
+  - [手動設定](#windows手動設定)
+  - [疑難雜症](#windows疑難雜症)
+- [Linux](#linux)
+  - [一鍵設定](#linux一鍵設定)
+  - [手動設定](#linux手動設定)
+  - [疑難雜症](#linux疑難雜症)
+- [macOS](#macos)
+  - [一鍵設定](#macos一鍵設定)
+  - [疑難雜症](#macos疑難雜症)
+- [Android](#android)
+  - [手動設定](#android手動設定)
+  - [疑難雜症](#android疑難雜症)
+- [iPhone](#iphone)
+  - [手動設定](#iphone手動設定)
+  - [疑難雜症](#iphone疑難雜症)' ]
 }
 
-@test "大綱每個小節都連到該章的標題" {
+@test "大綱每個小節各自一行，連到該章的標題" {
     doc="$GUIDE/README.md"
     for os in Windows Linux macOS Android iPhone; do
-        line="$(grep "^- \[$os\](" "$doc")"
-        head="$(sed -n "/^## $os\$/,/^## /s/^### $os/$os/p" "$doc" | tr 'A-Z' 'a-z')"
-        linked="$(grep -oE '\(#[^)]*\)' <<< "$line" | tail -n +2 | tr -d '(#)')"
-        [ -n "$head" ] && [ "$linked" = "$head" ] || { echo "$os: $linked / $head"; false; }
+        lines="$(awk -v h="- [$os](#${os,,})" '$0 == h { on = 1; next } !/^  / { on = 0 } on' "$doc")"
+        want="$(sed -n "/^## $os\$/,/^## /s/^### $os//p" "$doc" | while read -r n; do echo "  - [$n](#${os,,}$n)"; done)"
+        [ -n "$want" ] && [ "$lines" = "$want" ] || { echo "$os: $lines / $want"; false; }
     done
 }
 
