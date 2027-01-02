@@ -148,8 +148,9 @@ CA_EXPIRES="$(expiry "$WORK/trusted.pem")"
 cat > "$WORK/tls/server.py" <<'TLS'
 import socket
 import ssl
+import sys
 
-with socket.create_server(("", 636)) as server:
+with socket.create_server(("", int(sys.argv[1]))) as server:
     while True:
         conn, _ = server.accept()
         with conn:
@@ -176,9 +177,18 @@ services:
   tls:
     image: $PY
     container_name: $P-tls
-    command: ["python", "-u", "/tls/server.py"]
+    command: ["python", "-u", "/tls/server.py", "636"]
     volumes:
       - $WORK/tls:/tls:ro
+  site:
+    image: $PY
+    container_name: $P-site
+    command: ["python", "-u", "/tls/server.py", "443"]
+    volumes:
+      - $WORK/tls:/tls:ro
+    networks:
+      default:
+        aliases: [nas.example.test]
   ldap:
     build: $REPO/radius/test
     command: ["sh", "/ldap.sh"]
@@ -284,6 +294,12 @@ CA_WARN='Lab certificates: CA expires in less than {$CA_WARN_DAYS} days'
 INVALID="$PREFIX not valid for the lab CA"
 MISSING="$PREFIX has no data"
 cert_trigger() { zcheck trigger "Lab certificates" "$1" "$2" 120; }
+write_env 192.0.2.10 $'CERT_WARN_DAYS=2\nCERT_CRIT_DAYS=1\nCA_WARN_DAYS=5\nCERT_SITES=nas.example.test'
+alert cert >/dev/null
+check "CERT_SITES 的網站也檢查到期時間與驗證結果" zcheck healthy "Lab certificates" 90 "cert.not_after[nas.example.test,443]=$EXPIRES" "cert.result[nas.example.test,443]=valid"
+write_env 192.0.2.10 $'CERT_WARN_DAYS=2\nCERT_CRIT_DAYS=1\nCA_WARN_DAYS=5'
+alert cert >/dev/null
+check "拿掉 CERT_SITES 後設定還原" zcheck config
 check "CA 到期時間正確" zcheck ca-expiry "$CA_EXPIRES"
 check "剩餘超過 2 天不提醒" cert_trigger "$WARN" 0
 check "剩餘超過 1 天不提醒" cert_trigger "$CRIT" 0
@@ -307,7 +323,7 @@ check "換回正確憑證後恢復" cert_trigger "$INVALID" 0
 serve_cert unrelated
 check "換成另一個 CA 簽發的憑證時觸發" cert_trigger "$INVALID" 1
 docker pause "$P-tls" >/dev/null
-check "TLS 伺服器沒有回應時觸發沒資料" cert_trigger "$MISSING" 1
+check "TLS 伺服器停掉後觸發沒資料" cert_trigger "$MISSING" 1
 check "憑證沒資料送到 syslog" wait_syslog "Certificate check failed: no data for nas.example.test:636 since " 90
 serve_cert trusted
 docker unpause "$P-tls" >/dev/null
@@ -366,14 +382,14 @@ check "改成預設間隔 1m 後 DNS item 有新值" zcheck healthy "Lab DNS" 24
 zcheck wait-poll "Lab DNS" "$UDP_KEY" 90 || true
 syslog_clear
 STOPPED=$SECONDS
-docker stop -t 1 "$P-agent" >/dev/null
+docker pause "$P-agent" >/dev/null
 check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'DNS checker offline: cannot check Lab DNS since ' 240
 while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
 check "agent 停掉後觸發憑證沒資料告警" cert_trigger "$MISSING" 1
 check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'Lab DNS down: no answer'
 
 RESTARTED="$(date +%s)"
-docker start "$P-agent" >/dev/null
+docker unpause "$P-agent" >/dev/null
 check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
 check "agent 回來後 DNS item 有新值(晚於重啟)" zcheck healthy "Lab DNS" 240 "--since=$RESTARTED" "$UDP_KEY=1" "$TCP_KEY=1"
 sleep 60
@@ -383,12 +399,12 @@ write_env 192.0.2.10
 alert dns >/dev/null
 
 syslog_clear
-docker stop -t 1 "$P-dns" >/dev/null
+docker pause "$P-dns" >/dev/null
 check "DNS 停掉時 no answer trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer" 1 120
 check "DNS 停掉時 syslog 收到 no answer 的 PROBLEM" wait_syslog 'Lab DNS down: no answer since ' 120
 sleep 90
 check "DNS 停掉一次只送一則 PROBLEM(UDP、TCP 合併)" test "$(syslog_count 'Lab DNS down: ')" = 1
-docker start "$P-dns" >/dev/null
+docker unpause "$P-dns" >/dev/null
 check "DNS 回來後 no answer trigger 恢復" zcheck trigger "Lab DNS" "Lab DNS: no answer" 0 240
 check "DNS 回來後 syslog 收到一則帶發生時間的 RECOVERY" wait_syslog 'Lab DNS up: answering again since [0-9]{2}:[0-9]{2} \(problem since ' 120
 sleep 90

@@ -298,7 +298,8 @@ check_messages() {
         "Lab certificates: CA expires in less than 90 days"; do
         for state in PROBLEM RECOVERY; do
             send_event "$state" 1704067200 1704067380
-            [[ "$output" == *"zabbix-alert: "* && ! "$output" =~ $forbidden ]]
+            [[ "$output" == *"zabbix-alert: "* ]]
+            [[ ! "$output" =~ $forbidden ]]
         done
     done
 }

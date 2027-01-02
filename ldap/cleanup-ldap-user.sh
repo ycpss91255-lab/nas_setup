@@ -11,19 +11,21 @@
 #   4. 逐台列出要清除的內容,輸入 y 後全部自動完成
 # 第 4 步確認之前,任何機器都不會被修改。
 #
-# 每台機器會清除(範圍同 userdel -r):
+# 每台機器會清除:
 #   - 這個使用者還在執行的程式(先 TERM,再 KILL)
 #   - 家目錄 /home/<使用者>
 #   - mail spool /var/mail/<使用者>
 #   - cron 排程 /var/spool/cron/crontabs/<使用者>、at 排程
 #   - systemd linger 設定
+#   - rootless docker 的 data-root、subuid/subgid 範圍、auto-linger 與 no-linger 清單中的名稱
 #   - 公鑰離線期限用的線上登入時間 /var/lib/ldap-offline-key/<使用者>
 #   - sssd 快取中這個使用者的資料
 # 其他地方屬於他的檔案不會動。
 #
 # 參數(每個參數會跳過對應的問題;密碼一律執行時輸入)
 #   --user NAME            要清除的 LDAP 使用者
-#   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱
+#   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱;
+#                          沒寫 SCAN_USER 會問,沒有預設值
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
 #   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
@@ -36,7 +38,7 @@ set -euo pipefail
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 # 要刪的帳號(--user)沒有預設值,每次都要指定。
 CFG_NAS=""            # --nas,NAS 位址,例如 192.168.1.10(可寫成 帳號@IP)
-CFG_SCAN_USER="ldap-reader"  # 查詢帳號;空白 = 每次問
+CFG_SCAN_USER=""      # 查詢帳號;空白 = 每次問
 CFG_DOMAIN=""         # --domain,例如 example.com
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 # =========================================================================
@@ -44,7 +46,6 @@ CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 MIN_ID="1000000"          # LDAP ids start here; never touch anything below
-DEFAULT_SCAN_USER="ldap-reader"
 LDAP_PORT="636"
 TLS_REQCERT="allow"
 TARGET_USER=""
@@ -53,7 +54,7 @@ BASE_DN=""; USER_BASE=""
 ASSUME_YES=0
 ARG_HOSTS=()
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_INFO=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_INFO=(); T_RDIR=()
 SO=()
 REASON=""
 
@@ -81,11 +82,58 @@ read_secret() {
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 NOTHING_MARK="cleanup-ldap-user: nothing-left"
 
+SUBID_FILES=(/etc/subuid /etc/subgid)
+MOUNTINFO="${MOUNTINFO:-/proc/self/mountinfo}"
+LINGER_FILES=(/etc/rootless-docker/auto-linger /etc/rootless-docker/no-linger)
+
+matching_lines() {
+    local f="$1" pattern="$2"
+    [ -e "$f" ] || [ -L "$f" ] || return 1
+    [ -f "$f" ] && [ ! -L "$f" ] || die "$f 不是一般檔案"
+    grep -H -- "$pattern" "$f" && return 0
+    [ "$?" -eq 1 ] || die "讀取 $f 失敗"
+    return 1
+}
+
+remove_lines() (
+    local dir=/run/rootless-docker lock="$1.lock" pattern="$2" f tmp found=0
+    shift 2
+    for f in "$@"; do
+        if matching_lines "$f" "$pattern" >/dev/null; then found=1; break; fi
+    done
+    [ "$found" -eq 1 ] || return 0
+    if [ -e "$dir" ] || [ -L "$dir" ]; then
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' "$dir")" = "0 700" ] || die "$dir 不是 root 0700 的目錄"
+    fi
+    install -d -m0700 -o root -g root "$dir" || die "無法建立 $dir"
+    exec 9>"$dir/$lock" && flock -w 10 9 || die "拿不到 $dir/$lock"
+    for f in "$@"; do
+        matching_lines "$f" "$pattern" >/dev/null || continue
+        tmp="$(mktemp "$f.XXXXXX")" || die "無法建立 $f 的暫存檔"
+        if ! cp -a -- "$f" "$tmp" || ! cat "$f" | sed "/$pattern/d" > "$tmp" || ! mv -fT -- "$tmp" "$f"; then
+            rm -f -- "$tmp"
+            die "更新 $f 失敗"
+        fi
+    done
+)
+
+check_uid_owner() {
+    local u="$1" uid="$2" ent owner rc=0
+    ent="$(getent passwd "$uid")" || rc=$?
+    case "$rc" in
+        0) owner="${ent%%:*}"
+           [ "$owner" = "$u" ] || { echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1; } ;;
+        2) systemctl is-active --quiet sssd || { echo "sssd 沒在執行,無法確認 uid ${uid} 的擁有者,不處理"; return 1; } ;;
+        *) echo "查詢 uid ${uid} 的帳號資料失敗(getent 結束碼 ${rc}),不處理"; return 1 ;;
+    esac
+}
+
 # --- on the target (root): survey / clean ------------------------------------
 # survey USER: prints "uid=N" plus what would be removed;
 # exit 1 = refuse, 2 = nothing left by that user
 survey_here() {
-    local u="$1" home uid owner
+    local u="$1" home uid f data
+    local linger_pattern="^${u//./[.]}$"
     valid_name "$u" || { echo "使用者名稱不正確"; return 1; }
     if is_local "$u"; then
         echo "這台有同名「本機帳號」${u},不是 LDAP 使用者,不處理"; return 1
@@ -102,30 +150,24 @@ survey_here() {
         local ent grc=0
         ent="$(getent passwd "$u")" || grc=$?
         case "$grc" in
-            0) uid="$(cut -d: -f3 <<< "$ent")" ;;
+            0) if [ "${ent%%:*}" = "$u" ]; then uid="$(cut -d: -f3 <<< "$ent")"; fi ;;
             2) systemctl is-active --quiet sssd || { echo "sssd 沒在執行,無法確認 ${u} 有沒有留下東西,不處理"; return 1; } ;;
             *) echo "查詢 ${u} 的帳號資料失敗(getent 結束碼 ${grc}),不處理"; return 1 ;;
         esac
     fi
     if [ -z "$uid" ]; then
-        local f left=()
+        local left=()
         for f in "/var/mail/${u}" "/var/spool/cron/crontabs/${u}" "/var/lib/systemd/linger/${u}" "/var/lib/ldap-offline-key/${u}"; do
             [ ! -e "$f" ] || left+=("$f")
+        done
+        for f in "${LINGER_FILES[@]}"; do
+            matching_lines "$f" "$linger_pattern" >/dev/null && left+=("$f")
         done
         [ ${#left[@]} -eq 0 ] || { echo "查不到 ${u} 的 uid,但還有 ${left[*]},請手動確認後處理"; return 1; }
         echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2
     fi
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
-    local uent urc=0
-    uent="$(getent passwd "$uid")" || urc=$?
-    case "$urc" in
-        0) owner="$(cut -d: -f1 <<< "$uent")" ;;
-        2) owner="" ;;
-        *) echo "查詢 uid ${uid} 的帳號資料失敗(getent 結束碼 ${urc}),不處理"; return 1 ;;
-    esac
-    if [ -n "$owner" ] && [ "$owner" != "$u" ]; then
-        echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1
-    fi
+    check_uid_owner "$u" "$uid" || return 1
     echo "uid=${uid}"
     [ -d "$home" ] && echo "  家目錄   ${home}($(du -sh "$home" 2>/dev/null | cut -f1))"
     local n; n="$(pgrep -u "$uid" 2>/dev/null | wc -l || true)"
@@ -136,6 +178,12 @@ survey_here() {
     [ "$n" -gt 0 ] && echo "  at       ${n} 個排程"
     [ -e "/var/lib/systemd/linger/${u}" ] && echo "  linger   /var/lib/systemd/linger/${u}"
     [ -e "/var/lib/ldap-offline-key/${u}" ] && echo "  公鑰時間 /var/lib/ldap-offline-key/${u}"
+    data="/var/lib/rootless-docker/$uid"
+    if [ -e "$data" ] || [ -L "$data" ]; then
+        echo "  rootless docker $data($(du -sh "$data" 2>/dev/null | cut -f1))"
+    fi
+    for f in "${SUBID_FILES[@]}"; do matching_lines "$f" "^$uid:" || true; done
+    for f in "${LINGER_FILES[@]}"; do matching_lines "$f" "$linger_pattern" || true; done
     echo "  sssd     快取中的 ${u}"
     return 0
 }
@@ -148,12 +196,43 @@ clean_here() {
     valid_name "$u" && [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$MIN_ID" ] || die "參數不正確:$u $uid"
     ! is_local "$u" || die "${u} 是本機帳號,不處理"
 
+    local data="/var/lib/rootless-docker/$uid" unit="user@$uid.service" reason state ent
+    if command -v sss_cache >/dev/null; then
+        sss_cache -u "$u" 2>/dev/null || true
+    fi
+    if ent="$(getent passwd "$uid")" && [ "${ent%%:*}" = "$u" ]; then
+        die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
+    fi
+    reason="$(check_uid_owner "$u" "$uid")" || die "$reason"
+    [ ! -L "$data" ] || die "$data 是連結,停止"
+    if [ -e "$data" ]; then
+        [ -d "$data" ] || die "$data 不是目錄,停止"
+        [ "$(stat -c %u "$data")" = "$uid" ] || die "$data 的擁有者不是 uid $uid,停止"
+    fi
+    awk -v data="$data" '$5 == data || index($5, data "/") == 1 { exit 1 }' "$MOUNTINFO" \
+        || die "$data 本身或底下有掛載點,或無法讀取 $MOUNTINFO,停止"
+    if [ -e "$home" ] || [ -L "$home" ]; then
+        [ -d "$home" ] && [ ! -L "$home" ] || die "${home} 不是一般目錄(可能是連結),停止"
+        [ "$(stat -c %u "$home")" = "$uid" ] || die "${home} 的擁有者不是 uid ${uid},停止"
+    fi
+    if [ -e "/var/lib/systemd/linger/${u}" ]; then
+        log "刪除 systemd linger"; rm -f -- "/var/lib/systemd/linger/${u}"
+    fi
+    systemctl stop "$unit" || true
+    state="$(systemctl show -p ActiveState --value "$unit")" || die "無法查詢 $unit 的狀態,停止"
+    [[ "$state" == inactive || "$state" == failed ]] || die "$unit 狀態為 $state,停止"
     if pgrep -u "$uid" >/dev/null 2>&1; then
         log "結束 ${u}(uid ${uid})的程式"
         pkill -TERM -u "$uid" || true
         sleep 3
         pkill -KILL -u "$uid" || true
     fi
+    if [ -d "$data" ]; then
+        log "刪除 $data"
+        rm -rf --one-file-system -- "$data"
+    fi
+    remove_lines subid "^$uid:" "${SUBID_FILES[@]}"
+    remove_lines linger "^${u//./[.]}$" "${LINGER_FILES[@]}"
     if [ -d "$home" ] && [ ! -L "$home" ]; then
         [ "$(stat -c %u "$home")" = "$uid" ] || die "${home} 的擁有者不是 uid ${uid},停止"
         log "刪除 ${home}"
@@ -169,18 +248,23 @@ clean_here() {
         find /var/spool/cron/atjobs -maxdepth 1 -type f -uid "$uid" -print -delete 2>/dev/null \
             | sed 's/^/==> 刪除 at 排程 /' || true
     fi
-    if [ -e "/var/lib/systemd/linger/${u}" ]; then
-        log "刪除 systemd linger"; rm -f -- "/var/lib/systemd/linger/${u}"
-    fi
     if [ -e "/var/lib/ldap-offline-key/${u}" ] || [ -L "/var/lib/ldap-offline-key/${u}" ]; then
         log "刪除公鑰登入時間"; rm -f -- "/var/lib/ldap-offline-key/${u}"
     fi
     if command -v sss_cache >/dev/null; then
         log "清除 sssd 快取中的 ${u}"
-        sss_cache -u "$u" 2>/dev/null || true
+        local rc=0
+        sss_cache -u "$u" 2>/dev/null || rc=$?
+        [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "sss_cache 失敗(結束碼 ${rc}),無法確認 ${u} 的快取已清除"
         # an online lookup lets sssd see the user is gone and drop the entry
-        ! getent passwd "$u" >/dev/null 2>&1 \
-            || die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
+        rc=0
+        ent="$(getent passwd "$u" 2>/dev/null)" || rc=$?
+        [ "$rc" -ne 0 ] || [ "${ent%%:*}" = "$u" ] || rc=2
+        case "$rc" in
+            0) die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次" ;;
+            2) systemctl is-active --quiet sssd || die "sssd 沒在執行,無法確認快取已清除" ;;
+            *) die "getent 結束碼 ${rc},無法確認快取已清除" ;;
+        esac
     fi
     log "$(hostname) 清除完成"
 }
@@ -233,17 +317,18 @@ confirm_deleted_on_nas() {
     [ -n "$NAS_USER" ] || NAS_USER="$CFG_SCAN_USER"
     nas_reachable || die "這台電腦連不到 ${LDAP_HOST}:${LDAP_PORT}"
 
-    local u="${NAS_USER:-$DEFAULT_SCAN_USER}" pw dn try rc out
+    local u="$NAS_USER" pw dn try rc out
     for try in 1 2 3; do
-        if [ "$try" -gt 1 ]; then
+        if [ -z "$u" ]; then
+            read -rp "查詢帳號:" u
+        elif [ "$try" -gt 1 ]; then
             read -rp "要修改 LDAP 網域或查詢帳號嗎?(Enter = 只重新輸入密碼)[y/N] " a
             if [[ "$a" =~ ^[Yy]$ ]]; then
                 until read -rp "LDAP 網域 [${LDAP_DOMAIN}]:" a && set_domain "${a:-$LDAP_DOMAIN}"; do :; done
                 read -rp "查詢帳號 [${u}]:" a; u="${a:-$u}"
             fi
-        elif [ -n "$NAS_USER" ]; then echo "查詢帳號:${u}"
-        else read -rp "查詢帳號 [${u}]:" a; u="${a:-$u}"; fi
-        valid_name "$u" || { warn "帳號名稱不正確:$u"; continue; }
+        else echo "查詢帳號:${u}"; fi
+        valid_name "$u" || { warn "帳號名稱不正確:$u"; u=""; continue; }
         dn="uid=${u},${USER_BASE}"
         read_secret pw "${u} 的密碼:"
         [ -n "$pw" ] || { warn "密碼是空的"; continue; }
@@ -274,6 +359,8 @@ cleanup() {
     trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
+    find "$WORK" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null || true
+    for s in "${!T_RDIR[@]}"; do drop_rdir "$s"; done
     for s in "$WORK"/cm-*; do [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true; done
     rm -rf "$WORK"
 }
@@ -288,7 +375,7 @@ check_ssh_version() {
 set_so() {
     SO=(-o "ControlPath=${WORK}/cm-$1")
     [ -z "${T_USER[$1]}" ] || SO+=(-o "User=${T_USER[$1]}")
-    SO+=(-o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new
+    SO+=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=accept-new
         -o "PreferredAuthentications=password,keyboard-interactive" -o NumberOfPasswordPrompts=1)
 }
 r_open() {
@@ -344,16 +431,23 @@ sudo_cmd() {
     else r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i"; fi
 }
 
+drop_rdir() {
+    r_ssh "$1" "rm -rf '${T_RDIR[$1]}'" || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}" || true
+    unset "T_RDIR[$1]"
+}
+
 # copy this script to a private temp dir on the host, run ARGS as root, remove
 run_self() {
     local i="$1"; shift
     local rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/ldap-user-rm.XXXXXX')" || return 1
-    r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
+    [[ "$rdir" =~ ^/tmp/ldap-user-rm\.[A-Za-z0-9]{6}$ ]] || { warn "遠端 mktemp 路徑不正確"; return 1; }
+    T_RDIR[$i]="$rdir"
+    r_scp "$i" "$rdir" "$SELF" || { drop_rdir "$i"; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")")"
     local x; for x in "$@"; do cmd+=" $(printf '%q' "$x")"; done
     sudo_cmd "$i" "$cmd" || rc=$?
-    r_ssh "$i" "rm -rf '$rdir'" || true
+    drop_rdir "$i"
     return "$rc"
 }
 
@@ -366,7 +460,8 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    out="$(run_self "$i" survey "$TARGET_USER" 2>&1)" || rc=$?
+    run_self "$i" survey "$TARGET_USER" > "$WORK/survey" 2>&1 || rc=$?
+    out="$(< "$WORK/survey")"
     if [ "$rc" -eq 0 ]; then
         T_INFO[i]="$out"
     else

@@ -29,8 +29,23 @@ case "$*" in
         if [ -e "$T/added" ]; then echo uuid-new
         elif [ -n "${EXIST_UUID:-}" ]; then echo "$EXIST_UUID"
         else exit 10; fi ;;
-    "connection add "*) touch "$T/added" ;;
-    "connection delete "*) [ -n "${NM_DOWN:-}" ] && exit 8; rm -f "$T/added"; unset EXIST_UUID ;;
+    "connection add "*)
+        if [ -n "${ADD_ERR:-}" ]; then
+            echo "Warning: ignored" >&2
+            echo "Error: $ADD_ERR" >&2
+            exit 4
+        fi
+        touch "$T/added" ;;
+    "device wifi rescan ifname "*) exit 0 ;;
+    "-t -e no -f SSID device wifi list ifname "*) printf '%s\n' "${FAKE_SSIDS-LabWiFi}" ;;
+    "connection delete "*)
+        [ -n "${NM_DOWN:-}" ] && exit 8
+        if [ -n "${DELETE_ERR:-}" ]; then
+            echo "Warning: ignored" >&2
+            echo "Error: $DELETE_ERR" >&2
+            exit 7
+        fi
+        rm -f "$T/added"; unset EXIST_UUID ;;
     "connection edit "*)
         printf '%s\n' "${XDG_CACHE_HOME:-}" > "$T/edit-cache"
         [ -n "${INTERRUPT:-}" ] && { kill -TERM "$PPID"; exit 1; }
@@ -88,7 +103,8 @@ exec /usr/bin/stat "$@"
 EOF
     chmod +x "$T/bin/stat"
     printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$T/restorecon"\n' > "$T/bin/restorecon"
-    chmod +x "$T/bin/restorecon"
+    printf '#!/bin/bash\nexit 0\n' > "$T/bin/sleep"
+    chmod +x "$T/bin/restorecon" "$T/bin/sleep"
 }
 teardown() { rm -rf "$T"; }
 
@@ -108,8 +124,8 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 }
 
 @test "範本沒有註解，也沒有寫死 SSID 或 CA" {
-    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$TPL"
-    ! grep -n 'BEGIN CERTIFICATE' "$TPL"
+    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$TPL" || false
+    ! grep -n 'BEGIN CERTIFICATE' "$TPL" || false
     grep -q '^SSID="__WIFI_SSID__"$' "$TPL"
 }
 
@@ -122,6 +138,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "建立連線:TTLS + PAP、匿名身分、CA、伺服器名稱、WPA2/WPA3 Enterprise、PMF" {
     run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -eq 0 ]
+    [[ "$(calls)" != *"device wifi"* ]]
     a="$(add_call)"
     for want in "type wifi" "con-name LabWiFi" "ssid LabWiFi" "wifi-sec.key-mgmt wpa-eap" "wifi-sec.pmf optional" \
         "802-1x.eap ttls" "802-1x.phase2-auth pap" "802-1x.identity alice" "802-1x.anonymous-identity anonymous" \
@@ -129,6 +146,47 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
         "connection.permissions user:$(id -un)"; do
         [[ "$a" == *"$want"* ]] || { echo "少了:$want"; echo "$a"; false; }
     done
+}
+
+@test "新增連線權限不足時提示桌面登入並清掉新建的 CA 和目錄" {
+    for lang in en zh; do
+        ADD_ERR="Failed to add connection: Insufficient privileges" run bash "$S" --lang "$lang" --user alice <<< pw
+        [ "$status" -eq 1 ]
+        if [ "$lang" = zh ]; then
+            [[ "$output" == *"沒有權限新增網路連線，請在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行。"* ]]
+        else
+            [[ "$output" == *"permission to add a network connection"*"desktop on this computer"*"terminal"*"without SSH"* ]]
+        fi
+        [[ "$output" != *"Insufficient privileges"* ]]
+        [ ! -e "$(ca_path)" ]
+        [ ! -e "$HOME/.cert" ]
+        [ ! -e "$XDG_DATA_HOME/lab-wifi" ]
+    done
+}
+
+@test "新增連線未授權時保留其他連線紀錄、原有 CA 和其他檔案" {
+    record other uuid-other
+    mkdir "$HOME/.cert"
+    cp "$KIT/Linux/wifi-ca.pem" "$(ca_path)"
+    echo manual > "$HOME/.cert/other.pem"
+    ADD_ERR="NOT AUTHORIZED" run bash "$S" --lang zh --user alice <<< pw
+    [ "$status" -eq 1 ]
+    [[ "$output" == *沒有權限新增網路連線* ]]
+    [ "$(cat "$XDG_DATA_HOME/lab-wifi/other.uuid")" = uuid-other ]
+    [ ! -e "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid" ]
+    cmp "$KIT/Linux/wifi-ca.pem" "$(ca_path)"
+    [ "$(cat "$HOME/.cert/other.pem")" = manual ]
+    [ "$(find "$HOME/.cert" -type f | wc -l)" -eq 2 ]
+}
+
+@test "新增連線的其他錯誤只附上 nmcli 的 Error 行，保留原有空目錄" {
+    mkdir -p "$HOME/.cert" "$XDG_DATA_HOME/lab-wifi"
+    ADD_ERR="Invalid property" run bash "$S" --lang zh --user alice <<< pw
+    [ "$status" -eq 1 ]
+    [[ "$output" == *建立連線失敗*"Error: Invalid property"* && "$output" != *Warning:* ]]
+    [ ! -e "$(ca_path)" ]
+    [ -d "$HOME/.cert" ]
+    [ -d "$XDG_DATA_HOME/lab-wifi" ]
 }
 
 @test "CA 寫到使用者目錄，內容和 repo 一樣" {
@@ -140,7 +198,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "密碼不出現在任何 nmcli 參數，從 stdin 交給 nmcli connection edit" {
     run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -eq 0 ]
-    ! grep -F pw-secret "$T/calls"
+    ! grep -F pw-secret "$T/calls" || false
     grep -qx 'connection edit uuid uuid-new' "$T/calls"
     n="$(grep -nx 'connection edit uuid uuid-new' "$T/calls" | cut -d: -f1)"
     grep -qx 'set 802-1x.password pw-secret' "$T/stdin.$n"
@@ -162,7 +220,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     BROKEN_STORE=1 run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -ne 0 ]
     grep -qx 'connection delete uuid-new' "$T/calls"
-    ! grep -q 'connection up' "$T/calls"
+    ! grep -q 'connection up' "$T/calls" || false
     [[ "$output" != *pw-secret* ]]
 }
 
@@ -171,7 +229,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     run bash "$S" --user alice <<< "$pw"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/stored")" = "$pw" ]
-    ! grep -q '^connection delete' "$T/calls"
+    ! grep -q '^connection delete' "$T/calls" || false
     grep -qx -- '--wait 60 connection up uuid uuid-new' "$T/calls"
 }
 
@@ -198,7 +256,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     FAKE_UID=0 run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
     [[ "$output" == *root* ]]
-    ! grep -q '^connection add' "$T/calls"
+    ! grep -q '^connection add' "$T/calls" || false
     FAKE_UID=0 run bash "$S" --remove
     [ "$status" -ne 0 ]
 }
@@ -209,7 +267,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
         FAKE_FSTYPE="$fs" run bash "$S" --user alice <<< 'pw'
         [ "$status" -ne 0 ] || { echo "沒擋:$fs"; false; }
         [[ "$output" == */etc* ]]
-        ! grep -q '^connection add' "$T/calls"
+        ! grep -q '^connection add' "$T/calls" || false
         [ ! -e "$(ca_path)" ]
     done
 }
@@ -255,8 +313,9 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "--ask-every-time 不存密碼，也不讀密碼" {
     run bash "$S" --user alice --ask-every-time --no-connect < /dev/null
     [ "$status" -eq 0 ]
+    [[ "$(calls)" != *"device wifi"* ]]
     [[ "$(add_call)" == *"802-1x.password-flags 2"* ]]
-    ! grep -q '^connection edit' "$T/calls"
+    ! grep -q '^connection edit' "$T/calls" || false
     ! grep -q 'connection up' "$T/calls"
 }
 
@@ -302,11 +361,61 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
 }
 
+check_delete_failure() {
+    record LabWiFi uuid-old
+    mkdir "$HOME/.cert"
+    echo old-ca > "$(ca_path)"
+    EXIST_UUID=uuid-old DELETE_ERR="$1" run bash "$S" --user alice "${@:2}" <<< pw
+    [ "$status" -ne 0 ]
+    grep -qx 'connection delete uuid-old' "$T/calls"
+    [[ "$(calls)" != *"connection add "* ]]
+    [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-old ]
+    [ "$(cat "$(ca_path)")" = old-ca ]
+    [ ! -e "$(ca_path).tmp" ]
+}
+
+@test "重跑時權限不足，提示舊連線未刪除並從桌面重跑" {
+    check_delete_failure "Failed to delete connection: Insufficient privileges"
+    [[ "$output" == *"old connection"*"not deleted"* || "$output" == *"could not delete the old connection"* ]]
+    [[ "$output" == *"Log in to the desktop on this computer"*"open a terminal"*"run this script again without SSH"* ]]
+}
+
+@test "重跑時權限不足，--lang zh 提示舊連線未刪除並從桌面重跑" {
+    check_delete_failure "Failed to delete connection: Insufficient privileges" --lang zh
+    [[ "$output" == *舊*連線*沒有刪除* || "$output" == *沒有刪除舊*連線* ]]
+    [[ "$output" == *"在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行"* ]]
+}
+
+@test "重跑時刪除舊連線遇到其他錯誤，顯示 nmcli 的 Error 行且不提 SSH" {
+    check_delete_failure "Failed to delete connection: Device busy"
+    [[ "$output" == *"Fix the problem and run this script again"*"Error: Failed to delete connection: Device busy"* && "$output" != *SSH* ]]
+}
+
+@test "重跑時刪除舊連線遇到其他錯誤，--lang zh 說明原因與下一步" {
+    check_delete_failure "Failed to delete connection: Device busy" --lang zh
+    [[ "$output" == *舊連線沒有刪除*請排除問題後重跑這個腳本*"Error: Failed to delete connection: Device busy"* && "$output" != *SSH* ]]
+}
+
+@test "重跑時舊連線已刪除但 CA 換不掉，清掉暫存檔和記錄並說明沒有建立連線" {
+    record LabWiFi uuid-old
+    mkdir "$HOME/.cert"
+    echo old-ca > "$(ca_path)"
+    printf '#!/bin/bash\nexit 1\n' > "$T/bin/mv"
+    chmod +x "$T/bin/mv"
+    EXIST_UUID=uuid-old run bash "$S" --lang zh --user alice <<< pw
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"已刪除舊的連線"*"無法寫入 CA 檔"*"沒有建立連線"* ]]
+    [[ "$(calls)" != *"connection add "* ]]
+    [ "$(cat "$(ca_path)")" = old-ca ]
+    [ ! -e "$(ca_path).tmp" ]
+    [ ! -e "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid" ]
+}
+
 @test "同名但不是這個腳本建立的連線不動，停止，也不寫 CA" {
     EXIST_UUID=someone-else run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
-    ! grep -q '^connection delete' "$T/calls"
-    ! grep -q '^connection add' "$T/calls"
+    ! grep -q '^connection delete' "$T/calls" || false
+    ! grep -q '^connection add' "$T/calls" || false
     [ ! -e "$(ca_path)" ]
 }
 
@@ -602,13 +711,58 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     run bash "$S" --user alice --no-connect <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"connection.autoconnect no"* ]]
-    ! grep -E 'connection (up|modify)' "$T/calls"
+    ! grep -E 'connection (up|modify)' "$T/calls" || false
     [[ "$output" == *"Not connected"*"without --no-connect"* ]]
 }
 
-@test "--ask-every-time 互動連線等待 120 秒" {
-    run bash "$S" --user alice --ask-every-time </dev/null
+@test "--ask-every-time 在選定網卡掃到 SSID 後直接連線，等待 120 秒" {
+    FAKE_DEVS=wlan1:wifi:disconnected run bash "$S" --ask-every-time <<< alice
     [ "$status" -eq 0 ]
+    grep -qx 'device wifi rescan ifname wlan1 ssid LabWiFi' "$T/calls"
+    grep -qx -- '-t -e no -f SSID device wifi list ifname wlan1 --rescan no' "$T/calls"
+    [[ "$output" != *"Could not find"* && "$output" != *"[y/N]"* ]]
+    grep -qx -- '--ask --wait 120 connection up uuid uuid-new' "$T/calls"
+}
+
+@test "SSID 只有部分相同時重試，非終端機提示後仍讀帳號並連線" {
+    FAKE_SSIDS=$'LabWiFi2\nOtherLabWiFi' run bash "$S" --ask-every-time --lang zh <<< bob
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'device wifi list' "$T/calls")" -eq 8 ]
+    [[ "$output" == *"找不到 Wi-Fi「LabWiFi」，可能不在訊號範圍內。"* && "$output" != *"[y/N]"* ]]
+    [[ "$(add_call)" == *"802-1x.identity bob"* ]]
+    grep -qx -- '--ask --wait 120 connection up uuid uuid-new' "$T/calls"
+}
+
+ask_in_tty() {
+    export FAKE_SSIDS=''
+    if command -v script >/dev/null; then
+        run script -qec "bash '$S' --ask-every-time --lang zh" /dev/null <<< "$1"
+    else
+        run python3 -c '
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+os.write(master, (sys.argv[2] + "\n").encode())
+sys.exit(subprocess.call(["bash", sys.argv[1], "--ask-every-time", "--lang", "zh"], stdin=slave))
+' "$S" "$1"
+    fi
+}
+
+@test "終端機掃不到時輸入 n 或直接 Enter 都在問帳號前停止" {
+    for answer in n ''; do
+        ask_in_tty "$answer"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"找不到 Wi-Fi「LabWiFi」，可能不在訊號範圍內。"*"如果這個 Wi-Fi 沒有廣播名稱，仍要繼續嗎？[y/N]"* ]]
+        [[ "$output" != *"LDAP 帳號"* && "$(calls)" != *"connection add"* ]]
+        [ ! -e "$HOME/.cert" ]
+        [ ! -e "$XDG_DATA_HOME/lab-wifi" ]
+    done
+}
+
+@test "終端機掃不到時輸入 y 繼續問帳號並連線" {
+    ask_in_tty $'y\nalice'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[y/N]"*"LDAP 帳號："* ]]
+    [[ "$(add_call)" == *"802-1x.identity alice"* ]]
     grep -qx -- '--ask --wait 120 connection up uuid uuid-new' "$T/calls"
 }
 

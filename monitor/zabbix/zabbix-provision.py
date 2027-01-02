@@ -1,5 +1,7 @@
 import json
 import os
+import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -8,7 +10,10 @@ import urllib.request
 URL = os.environ.get("ZBX_URL", "http://web:8080/api_jsonrpc.php")
 TOKEN_FILE = os.environ.get("TOKEN_FILE", "/run/zabbix/provision/token")
 INTERVAL = int(os.environ.get("PROVISION_INTERVAL", "3600"))
-RETRY = 60
+RETRY = int(os.environ.get("PROVISION_RETRY", "60"))
+LDAP_HOST = os.environ.get("LDAP_HOST", "")
+LDAP_PORT = os.environ.get("LDAP_PORT", "636")
+LDAP_CA_FILE = os.environ.get("LDAP_CA_FILE", "/run/zabbix/ldap-ca.pem")
 
 
 class ApiError(Exception):
@@ -39,11 +44,25 @@ def read_token():
         return ""
 
 
+def check_ldap():
+    context = ssl.create_default_context(cafile=LDAP_CA_FILE)
+    context.verify_flags &= ~(ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN)
+    with socket.create_connection((LDAP_HOST, LDAP_PORT), timeout=10) as sock:
+        with context.wrap_socket(sock, server_hostname=LDAP_HOST):
+            pass
+
+
 def provision_all(token):
     users = call("user.get", {"output": ["userid", "username", "userdirectoryid"]}, token)
     ldap_users = [u for u in users if u["userdirectoryid"] != "0"]
     ok = 0
     for u in ldap_users:
+        if LDAP_HOST:
+            try:
+                check_ldap()
+            except (OSError, ValueError) as e:
+                log(f"LDAP not reachable, provisioning skipped: {e}")
+                return RETRY
         try:
             call("user.provision", [u["userid"]], token)
             ok += 1
@@ -56,7 +75,7 @@ def provision_all(token):
         f"[{'|'.join(g['name'] for g in u['usrgrps'])}]"
         for u in after if u["userdirectoryid"] != "0")
     log(f"provisioned {ok}/{len(ldap_users)} LDAP users: {summary}")
-    return ok == len(ldap_users)
+    return INTERVAL
 
 
 def main():
@@ -65,6 +84,8 @@ def main():
             "setup remove resynchronizes LDAP roles and groups using the restored directory mappings.")
         return
     log(f"start: every {INTERVAL}s, token file {TOKEN_FILE}")
+    if not LDAP_HOST:
+        log("warning: LDAP_HOST is not set, provisioning without LDAP reachability checks")
     while True:
         token = read_token()
         if not token:
@@ -72,11 +93,11 @@ def main():
             time.sleep(RETRY)
             continue
         try:
-            provision_all(token)
-            time.sleep(INTERVAL)
+            delay = provision_all(token)
         except (ApiError, urllib.error.URLError, ConnectionError, TimeoutError, ValueError) as e:
             log(f"error: {e}")
-            time.sleep(RETRY)
+            delay = RETRY
+        time.sleep(delay)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@
 #      IP 也可以寫 ~/.ssh/config 的名稱)
 #      LDAP 網域(NAS「LDAP 伺服器」頁的「完整網域名稱」,例如 example.com;
 #      只打 example 會自動補成 example.com)
-#   2. 查詢用的 LDAP 帳號(第 1 步沒寫就問,預設 ldap-reader)與密碼;
+#   2. 查詢用的 LDAP 帳號(第 1 步沒寫就問,沒有預設值)與密碼;
 #      不是登入目標機器的帳號,登入時大家用自己的 LDAP 帳號
 #   3. 勾選可登入的群組(複選),再勾選其中哪些可以 sudo
 #   4. 目標機器 [SSH_USER@]IP(SSH_USER 可省略,省略就用 ssh 設定;
@@ -34,7 +34,7 @@
 # 沒給的參數先用腳本最上面「預設值」區塊的值,那裡也空白才會問。
 # 密碼沒有參數可以給,一律執行時輸入。
 #   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱(只取 HostName,
-#                          不取 ssh 的 User);沒寫 SCAN_USER 會問,預設 ldap-reader
+#                          不取 ssh 的 User);沒寫 SCAN_USER 會問，沒有預設值
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
 #                          沒寫 SSH_USER 時用 ssh 設定的 User(再沒有就是你的使用者名稱)
@@ -62,7 +62,7 @@ set -euo pipefail
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_NAS=""            # --nas,NAS 位址,例如 192.168.1.10(可寫成 帳號@IP)
-CFG_SCAN_USER="ldap-reader"  # 查詢帳號;空白 = 每次問
+CFG_SCAN_USER=""      # 查詢帳號;空白 = 每次問
 CFG_DOMAIN=""         # --domain,例如 example.com
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_ALLOW_GROUPS=""   # --allow-groups,例如 lab-admins,lab-users
@@ -91,7 +91,6 @@ FORCE=0
 # Never offered in the menus: "Domain Users" contains every LDAP account,
 # including the bind account, and names with spaces break sudoers.
 EXCLUDED_GROUPS=("Domain Users")
-DEFAULT_SCAN_USER="ldap-reader"
 BIND_DN=""
 BIND_PW_FILE=""          # internal (deploy -> host)
 BIND_PW=""
@@ -324,23 +323,22 @@ check_nas() {
 nas_login() {
     [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機(不支援自動登入)"
     printf '\n%s\n' "【查詢帳號】目標機器用它向 NAS 查詢使用者,密碼會存在每台目標機器"
-    local u="${NAS_USER:-$DEFAULT_SCAN_USER}" a try rc
+    local u="$NAS_USER" a try rc
     for try in 1 2 3; do
-        if [ "$try" -gt 1 ]; then
+        if [ -z "$u" ]; then
+            read -rp "查詢帳號:" u
+        elif [ "$try" -gt 1 ]; then
             # a wrong domain/account also gives "invalid credentials"
             read -rp "要修改 LDAP 網域或查詢帳號嗎?(Enter = 只重新輸入密碼)[y/N] " a
             if [[ "$a" =~ ^[Yy]$ ]]; then
                 until read -rp "LDAP 網域 [${LDAP_DOMAIN}]:" a && set_domain "${a:-$LDAP_DOMAIN}"; do :; done
                 read -rp "查詢帳號 [${u}]:" a; u="${a:-$u}"
             fi
-        elif [ -n "$NAS_USER" ]; then
-            echo "查詢帳號:${u}"
         else
-            read -rp "查詢帳號 [${u}]:" a
-            u="${a:-$u}"
+            echo "查詢帳號:${u}"
         fi
-        if ! valid_name "$u"; then warn "帳號名稱不正確:$u"; u="$DEFAULT_SCAN_USER"; continue; fi
-        if [ "${u,,}" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
+        if ! valid_name "$u"; then warn "帳號名稱不正確:$u"; u=""; continue; fi
+        if [ "${u,,}" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u=""; continue; fi
         BIND_DN="uid=${u},${USER_BASE}"
         if [ "$try" -eq 1 ] && preset_secret bind BIND_PW; then :; else read_secret BIND_PW "${u} 的密碼:"; fi
         [ -n "$BIND_PW" ] || { warn "密碼是空的"; continue; }
@@ -357,19 +355,21 @@ nas_login() {
 
 # The bind account's password sits on every host: it must not be able to log in.
 refuse_privileged() {
-    local u="$1" users groups line cn="" gid="" hit=0 x bad=()
+    local u="$1" users groups line cn="" gid="" hit=0 x="" bad=()
     local -A ids=(["${u,,}"]=1)
     users="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$BIND_DN" -s base "(objectClass=*)" uid gidNumber 2>/dev/null)" \
         || die "查不到 ${u} 自己的資料,無法確認它沒有加入群組"
     while IFS= read -r line; do
         case "$line" in
-            "uid: "*)       x="${line#uid: }"; ids["${x,,}"]=1 ;;
+            "uid: "*)       x="${line#uid: }"; [ -z "$x" ] || ids["${x,,}"]=1 ;;
             "gidNumber: "*) gid="${line#gidNumber: }" ;;
         esac
     done <<< "$users"
+    [ -n "$x" ] || die "查不到 ${u} 的 uid,無法確認它沒有加入群組"
     [ -n "$gid" ] || die "查不到 ${u} 的主要群組,無法確認它沒有加入群組"
     groups="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" "(objectClass=posixGroup)" cn gidNumber memberUid 2>/dev/null)" \
         || die "查不到群組成員,無法確認 ${u} 沒有加入群組"
+    grep -q '^dn:' <<< "$groups" || die "查不到任何群組,無法確認 ${u} 沒有加入群組"
     while IFS= read -r line; do
         case "$line" in
             "dn:"*)         cn=""; hit=0 ;;
@@ -384,7 +384,7 @@ refuse_privileged() {
                 fi ;;
         esac
     done <<< "${groups}"$'\n'
-    [ ${#bad[@]} -eq 0 ] || die "${u} 屬於群組:${bad[*]}。這個帳號的密碼會存在每台機器上,不能加入任何群組。請在 NAS 另建專用帳號(例如 ${DEFAULT_SCAN_USER})。"
+    [ ${#bad[@]} -eq 0 ] || die "${u} 屬於群組:${bad[*]}。這個帳號的密碼會存在每台機器上,不能加入任何群組。請在 NAS 另建專用帳號。"
 }
 
 # install from deploy: bind password comes in a 600 file from the PC
@@ -452,6 +452,13 @@ require_group() {
     ! is_excluded "$g" || die "群組 $g 不能使用(Domain Users 或名稱含空白)"
 }
 
+require_login_group() {
+    local g x
+    g="$(echo "$1" | xargs)"; shift
+    for x in "$@"; do [ "$(echo "$x" | xargs)" != "$g" ] || return 0; done
+    die "sudo 群組 $g 不在可登入的群組($ALLOW_GROUPS)裡,沒有寫入任何設定。請把它加進 --allow-groups,或從 --sudo-groups 拿掉"
+}
+
 # Menus (unless given by options) + every chosen group must exist on the NAS.
 choose_groups() {
     local target="$1" all=() offer=() g
@@ -477,7 +484,10 @@ choose_groups() {
         SUDO_GROUPS_SET=1
     fi
     IFS=',' read -ra sreq <<< "$SUDO_GROUPS"
-    for g in "${sreq[@]}"; do require_group "$g" "${all[@]}"; done
+    for g in "${sreq[@]}"; do
+        require_group "$g" "${all[@]}"
+        require_login_group "$g" "${req[@]}"
+    done
 }
 
 # --- install on THIS machine -------------------------------------------------
@@ -1013,7 +1023,7 @@ check_ssh_version() {
 set_so() {
     SO=(-o "ControlPath=${WORK}/cm-$1")
     [ -z "${T_USER[$1]}" ] || SO+=(-o "User=${T_USER[$1]}")
-    SO+=(-o ConnectTimeout=8
+    SO+=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
         -o StrictHostKeyChecking=accept-new
         -o "PreferredAuthentications=password,keyboard-interactive"
         -o NumberOfPasswordPrompts=1)
@@ -1157,7 +1167,7 @@ check_conflicts() {
 
 drop_rdir() {
     r_ssh "$1" "rm -rf '${T_RDIR[$1]}'" \
-        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)"
+        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)" || true
     unset "T_RDIR[$1]"
 }
 
@@ -1166,6 +1176,7 @@ run_on() {
     local i="$1" rdir cmd rc=0 base
     base="$(basename "$SELF")"
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX')" || return 1
+    [[ "$rdir" =~ ^/tmp/sssd-ldap\.[A-Za-z0-9]{6}$ ]] || { warn "遠端 mktemp 路徑不正確"; return 1; }
     T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" "${WORK}/bindpw" || { drop_rdir "$i"; return 1; }
 

@@ -20,6 +20,12 @@ remove_started = False
 members = json.loads(os.environ.get("FAKE_MEMBERS", "{}"))
 existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
 seed = json.loads(os.environ.get("FAKE_OBJECTS", "{}"))
+seed.setdefault("role", []).extend(
+    {"roleid": i, "name": name, "type": "1"} for name, i in json.loads(os.environ.get("FAKE_ROLES", "{}")).items())
+modules = [{"moduleid": str(i + 1), "id": m} for i, m in enumerate(
+    ("problems", "problemsbysv", "problemhosts", "trigover", "tophosts", "svggraph",
+     "toptriggers", "hostcard", "hostnavigator", "itemnavigator", "topitems", "itemcard",
+     "geomap", "navtree", "map", "gauge", "item", "piechart"))]
 seed.setdefault("usergroup", [{"name": "Disabled", "usrgrpid": "9"}])
 seed.setdefault("user", [{"username": "Admin", "userid": "1", "userdirectoryid": "0"}])
 seed.setdefault("template", [{"templateid": "10", "host": os.environ.get("ZBX_TEMPLATE", "Linux by Prom")}])
@@ -260,7 +266,10 @@ def api(method, params):
     if obj in settings and verb == "get":
         return {k: settings[obj][k] for k in params["output"]}
     if method == "role.get" and params.get("roleids") in (["1"], ["3"]):
-        return [{"roleid": params["roleids"][0], "rules": {"ui": [{"name": "monitoring.dashboard"}]}}]
+        ui = [{"name": "monitoring." + name} for name in ("dashboard", "problems", "hosts", "latest_data", "maps")]
+        return [{"roleid": params["roleids"][0], "rules": {"ui": ui}}]
+    if method == "module.get":
+        return modules
     if method == "templategroup.get":
         return [{"groupid": "1"}]
     if method == "token.generate":

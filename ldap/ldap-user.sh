@@ -5,7 +5,7 @@ usage() {
     cat <<'EOF'
 用法:bash ldap-user.sh [共用選項] <子命令> [參數]
 
-管理 NAS 上的 LDAP 帳號與群組成員。在自己的電腦上執行(要有 ldap-utils、python3),
+管理 NAS 上的 LDAP 帳號與群組。在自己的電腦上執行(要有 ldap-utils、python3),
 用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號，需要腳本化
 或批次處理時用這支。
 
@@ -18,6 +18,7 @@ usage() {
             不存在就跳過。NAS 家目錄與節點上的資料不動。
   passwd    --user 帳號 [--password-file 檔案]
             重設密碼(節點登入、NAS、SMB、Wi-Fi 用同一組)。
+  group-create --group 名稱   建立空群組，搭配 --dry-run 預覽 GID 與 SID
   group-add --group 群組 --user 帳號[,帳號...]   加進群組;已經在群組的人跳過
   group-del --group 群組 --user 帳號[,帳號...]   移出群組;不在群組的人跳過
   list      [--group 群組]   沒給群組：列出所有帳號與群組;有給：列出群組成員
@@ -31,8 +32,8 @@ usage() {
   --everyone-group NAME 所有帳號都在的主要群組，預設 Domain Users
   --backup-dir DIR      del 的備份位置，預設 ~/.local/share/nas_setup/ldap-backup
   --home-ssh HOST       建家目錄時 SSH 到 NAS 用的名稱，預設同 --nas
-  --bind-user NAME      查詢用的 LDAP 帳號,預設 ldap-reader。add 這個帳號時只放主要群組、
-                        不建家目錄、不能加群組，已經存在就不動;del 不能刪它
+  --bind-user NAME      查詢用的 LDAP 帳號，沒有預設值，由參數或站點設定檔的 SCAN_USER 指定。
+                        add 這個帳號時只放主要群組、不建家目錄、不能加群組，已經存在就不動;del 不能刪它
   --bind-pw-file FILE   查詢帳號的密碼檔(600);沒給就由家目錄步驟詢問
   --no-home             add 之後不建立 NAS 家目錄
   --port PORT           LDAPS 埠，預設 636
@@ -52,7 +53,7 @@ log()  { echo "==> $*"; }
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ACTION=""; NAS=""; DOMAIN=""; GROUP=""; USERS=(); GROUPS_ARG=(); ADMIN_DN=""; PW_FILE=""; UPW_FILE=""
 EVERYONE="Domain Users"; BACKUP_DIR="${HOME}/.local/share/nas_setup/ldap-backup"
-HOME_SSH=""; BIND_USER="ldap-reader"; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
+HOME_SSH=""; BIND_USER=""; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
 PORT=636; TLS=allow; DRY=0; YES=0; WORK=""
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
@@ -62,15 +63,18 @@ valid_user()  { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 valid_group() { [[ "$1" =~ ^[A-Za-z0-9_]([A-Za-z0-9._\ -]*[A-Za-z0-9._-])?$ ]]; }
 split_add() { local -n _arr="$1"; local _x; IFS=, read -ra _x <<< "$2"; _arr+=("${_x[@]}"); }
 
+conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r'; }
+
 parse() {
+    local group_arg=""
     while [ $# -gt 0 ]; do
         case "$1" in
-            add|del|passwd|group-add|group-del|list)
+            add|del|passwd|group-create|group-add|group-del|list)
                 [ -z "$ACTION" ] || die "只能指定一個子命令"; ACTION="$1"; shift ;;
             --nas)            NAS="${2:?--nas 要給值}"; shift 2 ;;
             --domain)         DOMAIN="${2:?--domain 要給值}"; shift 2 ;;
             --user)           split_add USERS "${2:?--user 要給值}"; shift 2 ;;
-            --group)          split_add GROUPS_ARG "${2:?--group 要給值}"; shift 2 ;;
+            --group)          group_arg="${2:?--group 要給值}"; split_add GROUPS_ARG "$group_arg"; shift 2 ;;
             --admin-dn)       ADMIN_DN="${2:?--admin-dn 要給值}"; shift 2 ;;
             --admin-pw-file)  PW_FILE="${2:?--admin-pw-file 要給值}"; shift 2 ;;
             --password-file)  UPW_FILE="${2:?--password-file 要給值}"; shift 2 ;;
@@ -98,6 +102,9 @@ parse() {
     for g in "${GROUPS_ARG[@]}"; do valid_group "$g" || die "群組名稱不合法:$g"; done
     case "$ACTION" in
         add|del|passwd) [ ${#USERS[@]} -eq 1 ] || die "${ACTION} 要給一個 --user" ;;
+        group-create)
+            [ ${#GROUPS_ARG[@]} -eq 1 ] || die "group-create 要給一個 --group"
+            (LC_ALL=C; valid_group "$group_arg") || die "群組名稱不合法" ;;
         group-add|group-del)
             [ ${#GROUPS_ARG[@]} -eq 1 ] || die "${ACTION} 要給一個 --group"
             [ ${#USERS[@]} -gt 0 ] || die "${ACTION} 要給 --user" ;;
@@ -110,7 +117,12 @@ parse() {
     [ -n "$ADMIN_DN" ] || ADMIN_DN="cn=admin,${BASE}"
     [ -n "$HOME_SSH" ] || HOME_SSH="$NAS"
     valid_group "$EVERYONE" || die "--everyone-group 不合法:$EVERYONE"
-    valid_user "$BIND_USER" || die "--bind-user 不合法:$BIND_USER"
+    local CONFIG="$SELF_DIR/../onboard/onboard.conf"
+    if [ -z "$BIND_USER" ] && [ -f "$CONFIG" ]; then
+        [ -r "$CONFIG" ] || die "讀不到設定檔 $CONFIG"
+        BIND_USER="$(conf_get SCAN_USER)"
+    fi
+    [ -z "$BIND_USER" ] || valid_user "$BIND_USER" || die "--bind-user 或 SCAN_USER 不合法:$BIND_USER"
     if [ "$ACTION" = add ] || [ "$ACTION" = del ]; then
         local r; for r in root admin administrator guest nobody; do
             [ "${USERS[0],,}" != "${r,,}" ] || die "${USERS[0]} 是保留名稱，不能用 ${ACTION}"
@@ -282,7 +294,65 @@ next_free() {
 cas() {
     local dn="$1" a="$2" old="$3" new="$4"
     printf 'dn: %s\nchangetype: modify\ndelete: %s\n%s: %s\n-\nadd: %s\n%s: %s\n' "$dn" "$a" "$a" "$old" "$a" "$a" "$new" \
-        | modify || die "更新 ${dn} 的 ${a} 失敗(可能同時有人在建帳號，也可能是權限或連線問題),沒有建立帳號，請重跑"
+        | modify || die "更新 ${dn} 的 ${a} 失敗${5:-(可能同時有人在建帳號，也可能是權限或連線問題),沒有建立帳號，請重跑}"
+}
+
+pool_gid() {
+    local o gid
+    o="$(q -b "cn=$1,ou=idpoolconf,$BASE" -s base "(objectClass=*)" gidNumber)" || exit 1
+    gid="$(vals gidNumber <<< "$o")"
+    [[ "$gid" =~ ^(0|[1-9][0-9]*)$ ]] || die "讀不到 $1 的 gidNumber"
+    echo "$gid"
+}
+
+do_group_create() {
+    local gid min_gid max_gid dom dom_dn sid rid used dn filter result
+    local pool="ou=idpoolconf,${BASE,,}" cas_error="(可能同時有人取號，也可能是權限或連線問題)，請重新確認編號"
+    gid="$(pool_gid curid)"
+    min_gid="$(pool_gid minid)"
+    max_gid="$(pool_gid maxid)"
+    (( min_gid <= gid && gid <= max_gid )) || die "GID $gid 超出範圍"
+
+    dom="$(q -b "$BASE" "(objectClass=sambaDomain)" sambaSID sambaNextUserRid)"
+    dom_dn="$(vals dn <<< "$dom")"
+    [[ -n "$dom_dn" && "$dom_dn" != *$'\n'* ]] || die "LDAP 必須恰有一筆 sambaDomain"
+    sid="$(vals sambaSID <<< "$dom")"
+    rid="$(vals sambaNextUserRid <<< "$dom")"
+    [[ "$sid" =~ ^S-[0-9]+(-[0-9]+)+$ && "$rid" =~ ^(0|[1-9][0-9]*)$ ]] || die "讀不到 sambaDomain 的 SID 與 sambaNextUserRid"
+    sid="$sid-$rid"
+    used="$(q -b "$BASE" "(|(cn=$GROUP)(uid=$GROUP)(sambaSID=$sid))" dn)"
+    [ -z "$used" ] || die "名稱 $GROUP、GID $gid 或 SID $sid 已被使用"
+    used="$(q -b "$BASE" "(gidNumber=$gid)" dn)"
+    used="$(vals dn <<< "$used")"
+    while IFS= read -r dn; do
+        case "${dn,,}" in
+            ""|"cn=curid,$pool"|"cn=minid,$pool"|"cn=maxid,$pool") continue ;;
+            *) die "名稱 $GROUP、GID $gid 或 SID $sid 已被使用" ;;
+        esac
+    done <<< "$used"
+
+    confirm "將建立空群組 $GROUP（GID $gid、SID $sid）"
+    cas "cn=curid,ou=idpoolconf,$BASE" gidNumber "$gid" "$((gid + 1))" "$cas_error"
+    cas "$dom_dn" sambaNextUserRid "$rid" "$((rid + 1))" "(可能同時有人取號，也可能是權限或連線問題)，GID $gid 已取用，沒有建立群組，請重跑"
+    dn="cn=$GROUP,$GROUPS_OU"
+    ld ldapadd >/dev/null <<EOF || die "建立群組失敗，GID $gid 與 RID $rid 已取用"
+dn: $dn
+objectClass: top
+objectClass: posixGroup
+objectClass: sambaGroupMapping
+objectClass: sambaIdmapEntry
+objectClass: apple-group
+cn: $GROUP
+gidNumber: $gid
+sambaGroupType: 2
+sambaSID: $sid
+displayName: $GROUP
+EOF
+    filter="(&(objectClass=top)(objectClass=posixGroup)(objectClass=sambaGroupMapping)(objectClass=sambaIdmapEntry)(objectClass=apple-group)"
+    filter+="(cn=$GROUP)(gidNumber=$gid)(sambaGroupType=2)(sambaSID=$sid)(displayName=$GROUP)(!(memberUid=*)))"
+    result="$(ld ldapsearch -LLL -b "$dn" -s base "$filter" dn)" || die "建立後無法確認群組 $GROUP"
+    [ -n "$result" ] || die "建立後查不到符合預期的群組 $GROUP"
+    log "已建立空群組 $GROUP"
 }
 
 pw_ldif() {
@@ -308,7 +378,8 @@ run_home() {
     if grep -q -- '--entry' <<< "$help"; then
         args+=(--entry "${u}:${uidn}:${gid}")
     elif grep -q -- '--bind-user' <<< "$help"; then
-        args+=(--user "$u" --bind-user "$BIND_USER")
+        args+=(--user "$u")
+        [ -z "$BIND_USER" ] || args+=(--bind-user "$BIND_USER")
         [ -z "$BIND_PW_FILE" ] || args+=(--bind-pw-file "$BIND_PW_FILE")
     else
         args+=(--user "$u")
@@ -405,7 +476,7 @@ do_del() {
     [ -z "$(vals dn <<< "$ge")" ] || die "${name} 還在某些群組裡(可能同時有人加入),沒有刪除帳號;重跑 del"
     ld ldapdelete "$dn" || die "刪除帳號失敗(已移出群組，備份在 ${f})"
     log "完成：已刪除 ${name}(uid ${uidn})。NAS 家目錄沒有動"
-    log "節點上的家目錄、linger 等請用 cleanup-ldap-user.sh 清除;rootless docker 的 /etc/subuid、/etc/subgid 那一行與 /var/lib/rootless-docker/${uidn} 目前要手動刪除"
+    log "節點上的家目錄、linger、rootless docker 等殘留請用 cleanup-ldap-user.sh 清除"
 }
 
 do_passwd() {
@@ -463,6 +534,7 @@ main() {
         add) do_add ;;
         del) do_del ;;
         passwd) do_passwd ;;
+        group-create) do_group_create ;;
         group-add) do_group add ;;
         group-del) do_group delete ;;
         list) do_list ;;
