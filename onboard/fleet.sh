@@ -56,12 +56,13 @@ parse() {
 load_config() {
     [ -n "$CONFIG" ] || return 0
     [ -r "$CONFIG" ] || die "讀不到設定檔:$CONFIG"
-    local line n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z][A-Z_]*)=([A-Za-z0-9._@:/,~ +%-]*)$'
+    local line v n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z][A-Z_]*)=([A-Za-z0-9._@:/,~ +%-]*)$'
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n+1))
         [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
         [[ "$line" =~ $re ]] || die "設定檔第 ${n} 行格式不對:$line"
-        C["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+        v="${BASH_REMATCH[2]}"; v="${v#"${v%%[![:space:]]*}"}"
+        C["${BASH_REMATCH[1]}"]="${v%"${v##*[![:space:]]}"}"
     done < "$CONFIG"
     [ -n "$ADMIN" ] || ADMIN="${C[ADMIN_USER]:-}"
     [ -n "$SUBNET" ] || SUBNET="${C[SUBNET]:-}"

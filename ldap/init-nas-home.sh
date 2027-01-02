@@ -66,7 +66,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r'; }
+conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 
 [ -f "$MKHOME" ] || die "找不到 $MKHOME"
 if [ -z "$CONFIG" ] && [ -f "$SELF_DIR/../onboard/onboard.conf" ]; then

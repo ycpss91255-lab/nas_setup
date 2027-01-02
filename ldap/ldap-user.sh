@@ -63,7 +63,7 @@ valid_user()  { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 valid_group() { [[ "$1" =~ ^[A-Za-z0-9_]([A-Za-z0-9._\ -]*[A-Za-z0-9._-])?$ ]]; }
 split_add() { local -n _arr="$1"; local _x; IFS=, read -ra _x <<< "$2"; _arr+=("${_x[@]}"); }
 
-conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r'; }
+conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 
 parse() {
     local group_arg=""
