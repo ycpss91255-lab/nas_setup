@@ -610,6 +610,10 @@ do_restore() {
     confirm "將還原 $u(uid $uidn),主要群組:${pname:-無}(gid ${gid:-無}),群組:${names%、}"
     [ -z "$gid" ] || same_group "$gid" "$pname" || die "主要群組 $pname(gid $gid)在確認期間有變動，沒有修改"
     restore_free "$u" "$uidn" "$sid"
+    okdn=""
+    for g in "${groups[@]}"; do
+        if same_group "${g%% *}" "${g#* }"; then okdn+="$G_DN"$'\n'; fi
+    done
     restore_members "$u" "$okdn"
     ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組。若之後查得到這個帳號，請先核對 uid 是不是 $uidn,再決定要不要補群組"
     local QUERY_STATUS="帳號 $u 可能已還原，群組尚未加入" bad=""
