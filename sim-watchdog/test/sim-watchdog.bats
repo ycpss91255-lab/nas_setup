@@ -450,6 +450,33 @@ EOF
     errors 1 "$(mail 0 150 0)"
 }
 
+@test "路由器不可達事件短暫恢復後又斷，重開前仍要重新等滿 75 秒" {
+    touch "$S/router-down"
+    through 15
+    rm "$S/router-down"
+    through 75
+    echo up > "$S/net"
+    through 90
+    echo down > "$S/net"
+    through 165
+    calls UserLogin 0
+    calls Reboot 0
+    through 180
+    calls Reboot 1
+}
+
+@test "路由器不可達事件首次恢復後監控中斷超過 180 秒，仍寄一封" {
+    mail_listener
+    touch "$S/router-down"
+    through 75
+    rm "$S/router-down"
+    echo up > "$S/net"
+    through 90
+    t=285
+    through 300
+    errors 1 "$(mail 0 90 0)"
+}
+
 @test "路由器重新可達後重開才恢復，信中保留最初斷線時間" {
     mail_listener
     touch "$S/router-down"
