@@ -127,6 +127,25 @@ fake_findmnt() {
     [ "$(mib du-bob 3)" = 0 ]
 }
 
+@test "disk-usage:單一 rootless 目錄是 bind mount 時不重複算來源" {
+    dev="$(findmnt -n -o MAJ:MIN /)"
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || { "'"$(command -v findmnt)"'" "$@"; echo "'"$dev"' /srv/du ext4 /var/lib/rootless-docker/4001"; exit 0; }'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    [ "$status" -eq 0 ]
+    [ "$(mib du-alice 5)" = 1 ]
+}
+
+@test "disk-usage:同一顆磁碟掛兩處時只掃一次" {
+    mkdir /home/du-bob/disk
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || { "'"$(command -v findmnt)"'" "$@"; echo "250:4 / ext4 /srv/du"; echo "250:4 / ext4 /home/du-bob/disk"; exit 0; }'
+    printf '#!/bin/bash\necho "$1" >> %q\nexec %q "$@"\n' "$T/finds" "$(command -v find)" > "$T/bin/find"
+    chmod 755 "$T/bin/find"
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    rmdir /home/du-bob/disk
+    [ "$status" -eq 0 ]
+    [ "$(grep -cxE '/srv/du|/home/du-bob/disk' "$T/finds")" = 1 ]
+}
+
 @test "disk-usage:掛載清單或彙整失敗時不回報成功" {
     fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || exit 1'
     PATH="$T/bin:$PATH" run bash "$S" --collect
