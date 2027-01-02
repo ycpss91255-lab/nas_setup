@@ -102,6 +102,24 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     [[ "$output" == *"CLASS_cluster_SUDO"*"Wi-Fi 群組 guest-wifi。"* ]]
 }
 
+@test "wifi:onboard.sh 設定檔的 WIFI_GROUP 開頭有空白時仍阻擋 ALLOW 含 Wi-Fi 群組" {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    printf 'NAS=192.0.2.10\nLDAP_DOMAIN=example.org\nSUBNET=192.0.2.0/24\nADMIN_USER=opsadmin\nADMIN_PUBKEY=%s/key.pub\nWIFI_GROUP= guest-wifi\nCLASS_cluster_ALLOW=grp-a,guest-wifi\nCLASS_cluster_SUDO=grp-a\n' "$T" > "$T/onboard.conf"
+    run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_ALLOW"*"Wi-Fi 群組 guest-wifi。"* ]]
+}
+
+@test "wifi:onboard.sh 設定檔的 WIFI_GROUP 開頭有空白時仍阻擋 SUDO 含 Wi-Fi 群組" {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    printf 'NAS=192.0.2.10\nLDAP_DOMAIN=example.org\nSUBNET=192.0.2.0/24\nADMIN_USER=opsadmin\nADMIN_PUBKEY=%s/key.pub\nWIFI_GROUP= guest-wifi\nCLASS_cluster_ALLOW=grp-a\nCLASS_cluster_SUDO=guest-wifi\n' "$T" > "$T/onboard.conf"
+    run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_SUDO"*"Wi-Fi 群組 guest-wifi。"* ]]
+}
+
 @test "wifi:onboard.sh 把 Wi-Fi 群組交給 verify" {
     grep -q -- '--wifi-group' /repo/onboard/onboard.sh
 }

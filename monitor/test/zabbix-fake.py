@@ -49,6 +49,9 @@ if "FAKE_NO_DISK" not in os.environ and not seed["triggerprototype"]:
         "expression": 'last(/Linux by Prom/vfs.fs.pused[node_exporter,"{#FSNAME}"])>90', "recovery_mode": "0",
         "recovery_expression": "", "priority": "3",
         "tags": [{"tag": "scope", "value": "capacity"}, {"tag": "lab-mail", "value": "old"}]})
+if os.environ.get("FAKE_DISK_MACRO", "90"):
+    seed["usermacro"].append({"hostmacroid": "85", "hostid": "10", "macro": "{$VFS.FS.PUSED.MAX.CRIT}",
+                              "value": os.environ.get("FAKE_DISK_MACRO", "90")})
 for obj in ("token", "item", "trigger"):
     for row in seed[obj]:
         row.setdefault("status", "0")

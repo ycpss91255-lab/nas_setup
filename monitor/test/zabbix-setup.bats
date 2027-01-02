@@ -942,7 +942,7 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls), c
     [ ! -e "$SECRETS_DIR/state" ]
 }
 
-@test "磁碟超過 90% 的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
+@test "磁碟快滿的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
     write_team
     run_setup
     [ "$status" -eq 0 ]
@@ -954,6 +954,33 @@ assert t["recovery_mode"]=="1", t
 assert t["recovery_expression"]==("max(/Linux by Prom/vfs.fs.pused[node_exporter,\"{#FSNAME}\"],15m)"
     "<{$VFS.FS.PUSED.MAX.CRIT:\"{#FSNAME}\"}-5"), t
 assert set(t)=={"triggerid","tags","recovery_mode","recovery_expression"}, t'
+}
+
+@test "磁碟寄信門檻把範本 macro 從 90 改成 80，只改這個 macro" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("usermacro.update", hostmacroid="85")
+assert found==[{"hostmacroid":"85","value":"80"}], found
+assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
+}
+
+@test "範本沒有磁碟門檻 macro 時建立成 80" {
+    write_team
+    export FAKE_DISK_MACRO=
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")
+assert found==[{"hostid":"10","macro":"{$VFS.FS.PUSED.MAX.CRIT}","value":"80"}], found'
+}
+
+@test "磁碟門檻已經是 80 時重跑不再寫入" {
+    write_team
+    export FAKE_DISK_MACRO=80
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert not find("usermacro.update", hostmacroid="85")
+assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
 }
 
 @test "範本沒有磁碟 trigger 時警告，其他設定照做" {
@@ -976,4 +1003,22 @@ assert {"tag":"lab-mail","value":"disk-full"} in applied["tags"] and applied["re
 first, last = d["initial"]["triggerprototype"][0], d["state"]["triggerprototype"][0]
 for field in ("tags", "recovery_mode", "recovery_expression"):
     assert last[field]==first[field], (field, last[field], first[field])'
+}
+
+@test "setup remove 把磁碟寄信門檻 macro 還原成原值" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert d["exit"]==0 and d["initial"]==d["state"], d["state"]["usermacro"]
+assert [m["value"] for m in d["applied"]["usermacro"] if m["hostmacroid"]=="85"]==["80"], d["applied"]["usermacro"]'
+}
+
+@test "setup remove 刪掉自己建立的磁碟寄信門檻 macro" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_DISK_MACRO=
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert d["exit"]==0 and d["initial"]==d["state"], d["state"]["usermacro"]
+assert any(m["macro"]=="{$VFS.FS.PUSED.MAX.CRIT}" and m["value"]=="80" for m in d["applied"]["usermacro"]), d["applied"]["usermacro"]'
 }

@@ -173,6 +173,14 @@ fx() {
     grep -q 'host-b.*可登入群組' <<< "$output"
 }
 
+@test "fleet:--config 的值頭尾有空白時照去掉空白後讀" {
+    fx host-a
+    printf 'ADMIN_USER= admin-user \nSUBNET= 192.0.2.0/24 \n' > "$T/onboard.conf"
+    run f --config "$T/onboard.conf" --hosts host-a
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "fleet:--config 讀得進 onboard.conf.example(含 CLASS_field_OFFLINE_DAYS 這種有底線的鍵)" {
     fx host-a
     run f --config /repo/onboard/onboard.conf.example --hosts host-a:field

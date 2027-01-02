@@ -720,6 +720,15 @@ EOF
     has_dn "uid=alice,ou=people,$B"
 }
 
+@test "ldap-user:SCAN_USER 頭尾有空白時仍拒絕刪除查詢帳號" {
+    echo 'SCAN_USER= alice ' > "$T/repo/onboard/onboard.conf"
+    run lu del --user alice --backup-dir "$T/bak" --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *查詢帳號* ]]
+    has_dn "uid=alice,ou=people,$B"
+}
+
 @test "ldap-user:明確指定不合法的 --bind-user 仍拒絕" {
     run lu --bind-user 'bad/name' list
     [ "$status" -ne 0 ]

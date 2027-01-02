@@ -1,0 +1,10 @@
+./ldap/test/cleanup-ldap-user-cache.bats
+./ldap/test/cleanup-ldap-user-name.bats
+./ldap/test/cleanup-ldap-user-rootless.bats
+./ldap/test/fix-local-uid.bats
+./ldap/test/install-docker-access-acl.bats
+./ldap/test/install-docker-access-remove-summary.bats
+./ldap/test/install-docker-access.bats
+./ldap/test/install-nas-folders.bats
+./ldap/test/install-rootless-docker.bats
+./ldap/test/nas-folders-login.bats
