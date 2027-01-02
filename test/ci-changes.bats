@@ -126,7 +126,7 @@ job() {
 }
 
 @test "每個測試都配對到自己的判斷結果，空值時照跑，services 前一項失敗後面仍跑" {
-    for name in changes onboard monitor services; do
+    for name in changes onboard restore-ldap monitor services; do
         job "$name" | awk -v job="$name" '
             /^      - / { cond = "-" }
             /^      - if: / { cond = $0; sub(/^      - if: /, "", cond) }
@@ -137,6 +137,7 @@ job() {
 changes|radius/client/build-kit.sh|steps.diff.outputs.radius-windows != 'false'
 onboard|onboard/test/run.sh|steps.diff.outputs.onboard != 'false'
 onboard|onboard/test/fleet-run.sh|steps.diff.outputs.onboard != 'false'
+restore-ldap|ldap/test/restore-ldap-test.sh|steps.diff.outputs.restore-ldap != 'false'
 monitor|monitor/test/zabbix-alert.sh|steps.diff.outputs.monitor != 'false'
 services|radius/test/run.sh|${{ !cancelled() && steps.diff.outputs.radius != 'false' }}
 services|log-forwarder/test/run.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}

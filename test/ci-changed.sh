@@ -24,6 +24,7 @@ flag() {
     echo "$name=$v"
 }
 flag onboard onboard/test/run.sh onboard ldap syslog monitor/client tools/images-common.sh
+flag restore-ldap ldap/test/restore-ldap-test.sh ldap/restore-ldap.sh ldap/test/restore-ldap-test.sh ldap/test/make-ldap-backup.sh backup/drill
 flag jump jump/test/run.sh jump gateway
 flag gateway gateway/test/run.sh gateway
 flag tools tools/test/run.sh tools

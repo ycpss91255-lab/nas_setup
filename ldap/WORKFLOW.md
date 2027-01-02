@@ -16,6 +16,7 @@
    - [備份](#備份)
    - [NAS 重開機或斷線](#nas-重開機或斷線)
    - [LDAP 停了怎麼檢查與恢復](#ldap-停了怎麼檢查與恢復)
+   - [從每週備份還原 LDAP 資料庫](#從每週備份還原-ldap-資料庫)
    - [疑難排解](#疑難排解在節點上執行)
 
 每支腳本的細節看 `README.md`,或用 `--help`。
@@ -412,20 +413,26 @@ bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --inventory <主機清單>
 ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W
 ```
 
-**從每週備份還原 LDAP 資料庫**
+### 從每週備份還原 LDAP 資料庫
 
 只在帳號資料真的壞掉或被清掉時才做。備份檔是 `LDAP_Backup.exp`(位置見[備份](#備份))。
 
-- 備份內容已在電腦的容器裡匯入驗證過，每季演練見 [backup/README](../backup/README.md#每季還原演練)。下面在 NAS 網頁上還原的步驟還沒有實際做過。
+- **QTS 網頁還原仍未在 NAS 上實際做過，也尚未找到公開的還原指令。** 先前的[每季演練](../backup/README.md#每季還原演練)只驗證了備份能在容器裡匯入。要在新 OpenLDAP 容器演練，見 [restore-ldap](README.md#restore-ldap)。不要對正式 NAS 執行 `here`。
 - 備份只能還原到同樣是 64 位元的系統。CPU 平台或 OpenLDAP 版本不同時可能無法匯入([QNAP 說明](https://www.qnap.com/en-in/how-to/faq/article/what-are-the-compatibility-requirements-for-ldap-backuprestore))。
 - 備份檔是舊格式的資料庫檔，最近的異動可能只在交易紀錄裡。不用 NAS 還原、自己匯入時，一定要先重放紀錄，不然會少資料;`backup/drill/import-ldap.sh` 已經處理。
 
 1. **先把要用的備份檔複製到別的資料夾**(File Station 或 SSH),確認複製成功。QTS 的 LDAP 備份檔名固定,備份到原本的資料夾會覆寫掉它。
 2. 在「LDAP 伺服器 → 備份/還原」把**現在的資料庫**備份到**另一個資料夾**,萬一還原後更糟可以回來。
 3. 同一頁的「還原」選第 1 步複製出來的 `LDAP_Backup.exp`,執行還原。
-4. 還原後所有帳號回到備份當時的狀態:之後刪掉的帳號會回來、移出的群組會回來、改過的密碼會變回舊的。先在 LDAP 伺服器的使用者、群組頁核對,把該刪的帳號、該移出的群組處理掉,再讓大家使用。
-5. Root DN 密碼可能也變回備份當時的值:用 `ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W` 確認;不對就照第 2 步重設。
-6. 做第 1、3 步。第 4 步加 `--all`,讓 Online 的主機也清掉舊快取:
+4. 在管理電腦用同一份備份唯讀核對。Root DN 密碼可能也回到備份當時的值。Root DN 密碼不對就照[「LDAP 停了怎麼檢查與恢復」](#ldap-停了怎麼檢查與恢復)的第 2 步重設。準備還原後有效的密碼檔（600）及簽發 NAS 憑證的 CA。要測登入可再加 `--test-user @user.name --test-pw-file user.pw`。
+
+   ```sh
+   bash ldap/restore-ldap.sh check --backup LDAP_Backup.exp \
+       --target ldaps://nas.example.com --ca ca.pem --root-pw-file root.pw
+   ```
+
+5. 出現 `NG` 先查明差異或連線問題。即使是 `ok`，備份後刪除的帳號、移除的群組權限與舊密碼也可能恢復。先在網頁核對並撤銷不該保留的權限、更新密碼，再開放使用。
+6. 依[LDAP 停了怎麼檢查與恢復](#ldap-停了怎麼檢查與恢復)的第 1、3 步檢查服務。第 4 步加 `--all`，讓 Online 的主機也清掉舊快取。
 
 ```sh
 bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --all --inventory <主機清單>

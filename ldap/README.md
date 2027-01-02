@@ -39,6 +39,7 @@
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
 - [ldap-user](#ldap-user)
+- [restore-ldap](#restore-ldap)
 - [nas-nfs-access](#nas-nfs-access)
   - [根目錄 ACL](#根目錄-acl)
 - [install-docker-access](#install-docker-access)
@@ -728,6 +729,32 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 ```sh
 bash ldap-user.sh --help
 ```
+
+---
+
+# restore-ldap
+
+在 Linux 管理電腦的 repo 根目錄執行。正式 NAS 請看 [QTS 網頁還原步驟](WORKFLOW.md#從每週備份還原-ldap-資料庫)，尚未在 NAS 上實測。以下用新 OpenLDAP 容器演練。
+
+準備 Docker，電腦要是 x86-64(ARM 主機無法建置讀取備份用的 BDB 4.8)。第一次建置 `backup/drill` 映像檔需要網路，轉檔容器不接網路。下列範例的 `ldap-test` 是已啟動的容器，要有 Bash、tar、ldap-utils，並讓 slapd 監聽容器內的 `ldapi:///`。搜尋基底要和備份相同。目標只能有搜尋基底和空的組織單位，演練期間停止其他寫入。目標最好先建好搜尋基底那一筆：完全空白的目標若匯入中途失敗，基底那筆退不掉，會回報回復失敗。
+
+目標 OpenLDAP 的 `core`、`cosine`、`inetorgperson` 用標準版，`nis.schema` 要換成 NAS 的版本，另外依序載入 `samba.schema`、`apple_auxillary.schema`、`apple.schema`。NAS 的 `nis.schema` 讓 `gecos` 可以放中文，用標準版匯入時會停在含中文 `gecos` 的帳號。`apple.schema` 用到前一個檔的定義，少了或順序顛倒都無法啟動。用一般 SSH 帳號從新的 NAS 唯讀複製 `/etc/openldap/schema/` 裡的這四個檔到演練環境。這些檔案由 QuTS hero 內建，2027-01-02 已確認一般 SSH 帳號可讀，並在 OpenLDAP 容器載入成功。
+
+```sh
+bash ldap/restore-ldap.sh convert --backup LDAP_Backup.exp --out restored
+bash ldap/restore-ldap.sh here --ldif restored/ldap.ldif --target ldap-test --root-pw-file root.pw
+bash ldap/restore-ldap.sh check --backup LDAP_Backup.exp --target ldap-test \
+    --root-pw-file root.pw --test-user @user.name --test-pw-file user.pw
+bash ldap/restore-ldap.sh remove --target ldap-test
+```
+
+- `convert` 產生 `restored/ldap.ldif`（600），請指定新資料夾或權限 700 的資料夾，不覆寫既有檔案。LDIF 含密碼雜湊，用完請刪除。也可跳過這步，直接給 `here --backup LDAP_Backup.exp`。
+- `here` 先讀取目標的 `cn=subschema`。若缺少 LDIF 用到的 `objectClass`，會列出缺少的類別名稱並停止，不寫入 LDAP。補齊後再執行一次。
+- 匯入前會將目標資料匯出到私有暫存目錄，保留原有項目。匯入中斷、匯入失敗或核對失敗時，腳本會等匯入停止，依反序刪除本次確認新增成功、且 `entryUUID` 仍相同的項目，再與匯入前的匯出檔比對。其他程序新增的項目、送出新增但沒有拿到結果的項目都會保留，並回報回復失敗。回復失敗會留下目錄並顯示位置，裡面的 `done` 是已確認新增的項目，`attempted` 是結果不明的項目，請先保護檔案並人工核對。容器停掉、紀錄取不回來時不會有這兩個檔，請用同目錄的 `input`(預定新增清單)核對。
+- DN 逐層比對搜尋基底，逸出的逗號不算分隔。
+- `check` 唯讀比對 POSIX 帳號與群組數量、uid、uidNumber、gidNumber、成員與密碼雜湊，只印數量和 ok 或 NG。登入測試的兩個參數可一起省略。`user.name` 只放一個帳號，兩個密碼檔各放一行、權限 600。預設管理員為 `cn=admin,dc=example,dc=com`（dc 依備份決定），可用 `--root-dn` 指定。
+- `--target` 只接受容器名稱或 `ldaps://ldap.example.com`，不接受 `ldapi://`、`ldap://` 或自訂埠。連線至 LDAPS 需在管理電腦安裝 ldap-utils 並加 `--ca ca.pem` 驗證憑證。
+- `remove` 只清理帶有對應 `nas.restore-ldap.target` 標籤的暫時容器與 volume，保留目標服務和資料。
 
 ---
 
