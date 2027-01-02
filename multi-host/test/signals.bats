@@ -45,7 +45,7 @@ start=$SECONDS
 rc=0
 mh_run --grace 2 -- task a || rc=$?
 [[ $rc == 129 && ${MH_STATE[a]} == stopped && ! -d /proc/$(cat pid) ]]
-(( SECONDS - start >= 2 && SECONDS - start < 10 ))
+(( SECONDS - start >= 4 && SECONDS - start < 10 ))
 SH
 }
 
