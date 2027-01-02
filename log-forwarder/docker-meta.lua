@@ -47,7 +47,8 @@ local function read_meta(dir, id)
     if not name then
         return nil
     end
-    return { name = name, project = project or "" }
+    local service = string.match(body, '"com%.docker%.compose%.service":"([^"]*)"')
+    return { name = name, project = project or "", service = service or "" }
 end
 
 local function meta_for(path)
@@ -247,6 +248,52 @@ local function severity_of(msg)
     return level
 end
 
+local pg_log = "^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d%.%d+ %u+ %[%d+%] LOG:  checkpoint "
+local pg_done = pg_log .. "complete: wrote %d+ buffers %(.*; sync files=%d+, longest=%d+%.%d+ s, average=%d+%.%d+ s"
+local zbx_log = "^ *%d+:%d%d%d%d%d%d%d%d:%d%d%d%d%d%d%.%d+ "
+local access_log = "^%d+%.%d+%.%d+%.%d+ %- %- %[[^%]]+%] "
+
+local polls = {}
+for _, path in ipairs({
+    "zabbix%.php%?action=notifications%.get&output=ajax",
+    "zabbix%.php%?action=dashboard%.config%.hash",
+    "zabbix%.php%?action=widget%.%a+%.view",
+    "jsrpc%.php%?output=json%-rpc",
+}) do
+    local request = access_log .. '"POST /' .. path .. ' HTTP/1%.1" 200 %d+ "[^"]*" "[^"]*"'
+    table.insert(polls, request .. "$")
+    table.insert(polls, request .. ' "[^"]*"$')
+end
+
+local routine = {
+    db = {
+        pg_log .. "starting: time$",
+        pg_done .. "$",
+        pg_done .. "; distance=%d+ kB, estimate=%d+ kB; lsn=%x+/%x+, redo lsn=%x+/%x+$",
+    },
+    server = {
+        zbx_log .. "executing housekeeper$",
+        zbx_log .. "housekeeper %[deleted %d+ hist/trends, [%w_, ]+ in %d+%.%d+ sec, idle for %d+ hour%(s%)%]$",
+    },
+    web = polls,
+    frontend = {
+        '^127%.0%.0%.1 %- %- %[[^%]]+%] "GET / HTTP/1%.1" 200 %d+ "%-" "curl/[%d%.]+" "127%.0%.0%.1"$',
+        unpack(polls),
+    },
+}
+
+local function is_routine(m, msg)
+    if not string.find(m.project, "zabbix", 1, true) then
+        return false
+    end
+    for _, p in ipairs(routine[m.service] or {}) do
+        if string.find(msg, p) then
+            return true
+        end
+    end
+    return false
+end
+
 local function local_offset(ts)
     local t = math.floor(ts)
     local u = os.date("!*t", t)
@@ -264,7 +311,7 @@ function enrich(tag, ts, record)
     local head = string.gsub(msg, "\027%[[%d;:]*m", "")
     head = string.gsub(head, "%c", " ")
     msg = string.gsub(msg, "%c", " ")
-    if string.find(msg, "^%s*$") then
+    if string.find(msg, "^%s*$") or is_routine(m, msg) then
         return -1, ts, record
     end
     return 1, ts + local_offset(ts), {
