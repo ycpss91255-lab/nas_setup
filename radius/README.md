@@ -662,7 +662,7 @@ docker logs wifi-radius
 
 ## 用戶端一鍵設定檔
 
-每個系統各有一個檔案，使用者不用自己填 EAP 欄位，執行或安裝後只要輸入自己的 LDAP 帳號密碼。
+Linux、Windows、Mac 有一鍵設定檔，iPhone、iPad 手動下載安裝描述檔，Android 手動設定。用設定檔的系統不用自己填 EAP 欄位，執行或安裝後只要輸入自己的 LDAP 帳號密碼。
 
 SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，產生的檔案只放 NAS 共用資料夾和隨身碟。
 

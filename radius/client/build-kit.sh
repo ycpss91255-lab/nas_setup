@@ -2,7 +2,7 @@
 set -euo pipefail
 usage() {
     cat <<'USAGE'
-產生給使用者的 Wi-Fi MAC 查詢腳本和一鍵設定檔(Linux、Windows、iPhone/iPad/Mac)。SSID 和 CA 在這裡填入，產生的檔案不要放進 repo。
+產生給使用者的 Wi-Fi MAC 查詢腳本和一鍵設定檔(Linux、Windows、Mac)和 iPhone/iPad 描述檔。SSID 和 CA 在這裡填入，產生的檔案不要放進 repo。
 
   bash build-kit.sh --ssid <SSID> --ca <ca.pem> --out <資料夾> [選項]
   bash build-kit.sh [--config <設定檔>]
