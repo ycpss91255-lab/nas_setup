@@ -465,7 +465,7 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
 | 參數 | 使用者看到的 | NAS 上 |
 |---|---|---|
 | `--personal homes:nas-home` | `~/nas-home`(權限只給本人,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
-| `--shared lab-share:nas-lab-share` | `~/nas-lab-share`(伺服器使用者共用) | `lab-share` 本身,權限由 NAS 決定 |
+| `--shared lab-share:nas-lab-share` | `~/nas-lab-share`(NAS 權限列出的伺服器群組共用) | `lab-share` 本身,權限由 NAS 決定 |
 | `--shared public-share:nas-public-share` | `~/nas-public-share`(所有人共用) | `public-share` 本身,權限由 NAS 決定 |
 
 不帶 `--personal`/`--shared` 時預設就是上面三組,掛在 `/mnt/nas/homes`、`/mnt/nas/lab-share`、`/mnt/nas/public-share`。
@@ -475,7 +475,7 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
 | 資料夾 | 誰能用 | 說明 |
 |---|---|---|
 | 個人家目錄(`homes`) | 權限只給本人 | 一般使用者看不到別人的內容;不要放敏感資料(見下方說明) |
-| `lab-share` | 只有伺服器層(能登入實驗室主機的群組)與管理者,可讀寫 | 內部資料(連線設定、安裝腳本等);一般使用者在 SMB 列表上看不到這個資料夾 |
+| `lab-share` | 只有 NAS 權限列出的伺服器群組與管理者,可讀寫;能登入主機不代表能用(例如專案角色沒有) | 內部資料(連線設定、安裝腳本等);一般使用者在 SMB 列表上看不到這個資料夾 |
 | `public-share` | 所有 LDAP 使用者可讀寫 | 對外共用,不放內部資料 |
 
 實際對應的群組只設定在 NAS 上,這裡不列。NFS 只看 uid/gid(`sec=sys`),所以伺服器上的權限靠 LDAP 群組編號與 NAS 的 ACL 一致。
@@ -524,6 +524,20 @@ sudo gpasswd -d <帳號> users
 
 **換 NAS 位址**(`--nas` 給新的位址,或主機名稱改指到別的 IP):`/etc/fstab` 改成新位址,連著舊位址的掛載會卸載再重掛。有程式正在使用的舊掛載**不會強制卸載**:列出「使用中」並算失敗,其他設定照樣完成。關閉那些程式後重跑,或重新開機(fstab 已是新位址)。查誰在用:`sudo fuser -vm /mnt/nas/homes`(舊 NAS 已經連不到時可能停住,直接重新開機)。
 
+### 依群組建立連結(`--shared-group`)
+
+```sh
+bash install-nas-folders.sh --nas <NAS_IP> --shared lab-share:nas-lab-share \
+     --shared-group lab-share:<群組A> --shared-group lab-share:<群組B> --host <SSH_USER>@<HOST_IP>
+```
+
+- 登入時只有列出的群組(任一即可)的成員,家目錄裡才有該共用資料夾的連結;指向同一資料夾的相容連結套用同一條件。沒有列的資料夾和個人家目錄不受影響。
+- **這不是權限控制**:掛載點仍看得到,手動建連結或直接走 `/mnt/nas/` 時,能不能打開由 NAS 權限決定。群組清單要和 NAS 上該資料夾的權限一致。
+- 非成員下次登入時移除已有、指向 `/mnt/nas/` 的同名連結。查不到群組時維持原狀,安裝和 `check` 會警告。
+- 改了帳號的群組後,要等 SSSD 快取更新(或在節點上 `sudo sss_cache -E`)再重新登入才生效;已開著的連線維持原本的群組。
+- 對照檔是 `/etc/nas-folders-groups.conf`。重跑時沒給 `--shared-group` 就保留原本的;有給就取代該資料夾的群組;`--shared-group <資料夾>:none` 取消限制;`--remove-shared` 與 `remove-nas-folders.sh` 一併刪除。
+- 群組名稱寫在站點設定檔(onboard.conf 的 `SHARED_GROUPS`),不寫進本 repo。
+
 ## NAS 端要先做(網頁)
 
 1. 建共用資料夾(`--personal` 用 NAS 內建的 `homes`,要先在控制台啟用家目錄;`--shared` 例如 `lab-share`、`public-share`)
@@ -537,6 +551,7 @@ sudo gpasswd -d <帳號> users
 - 安裝 `nfs-common`
 - `/etc/fstab` 加一段 `# BEGIN nas-folders` … `# END nas-folders`(`nfs4 vers=4.1,hard,nosuid,nodev,_netdev,nofail,x-systemd.automount`)
 - `/etc/nas-folders.conf`:對應設定
+- `/etc/nas-folders-groups.conf`:依群組建立連結的對照(有給 `--shared-group` 才有)
 - `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後,只在登入時執行)。舊版安裝的機器連線結束時也會執行,移除時會記一筆 `pam_exec` 的 `exit code 127`;先用新版重跑一次 `install-nas-folders.sh`,等升級前的連線都結束、重新登入後再移除就不會
 
 ```sh

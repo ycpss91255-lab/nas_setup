@@ -34,6 +34,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 MNT_BASE="/mnt/nas"
 CONF="/etc/nas-folders.conf"
+GROUPS_CONF="/etc/nas-folders-groups.conf"
 HOOK="/usr/local/sbin/nas-folders-login"
 PAM_PROFILE="/usr/share/pam-configs/nas-folders"
 FSTAB="/etc/fstab"
@@ -176,7 +177,7 @@ $mounted"
     done
     rmdir "$MNT_BASE" 2>/dev/null || true
 
-    rm -f "$CONF"
+    rm -f "$CONF" "$GROUPS_CONF"
     log "$(hostname) 移除完成。NAS 上的資料沒有動。"
     log "nfs-common 保留,要移除可執行:apt purge nfs-common"
 }

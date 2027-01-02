@@ -42,6 +42,7 @@
 #   --merge-to-ldap LIST   同名本機帳號併入 LDAP,逗號分隔(交給第 1、2 步);
 #                          不能包含 --ldap-admin(第 2 步要用它登入)
 #   --personal F:P         預設 homes:nas-home(交給 install-nas-folders.sh),可重複
+#   --shared-group F:群組  只有該群組成員登入時建立資料夾 F 的連結(交給 install-nas-folders.sh),可重複
 #   --shared F:P           預設 lab-share:nas-lab-share 與 public-share:nas-public-share(交給 install-nas-folders.sh),可重複
 #   --no-syslog            不做第 4 步(syslog 與時區)
 #   --timezone ZONE        第 4 步設定的時區,預設 Asia/Taipei;none = 不改
@@ -71,6 +72,7 @@ CFG_ALLOW_GROUPS=""           # --allow-groups,例如 lab-admins,lab-users;空�
 CFG_SUDO_GROUPS=""            # --sudo-groups,例如 lab-admins;none = 不給;空白 = 選單
 CFG_TLS_REQCERT=""            # --tls-reqcert,例如 demand;空白 = install-sssd-ldap.sh 的預設
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
+CFG_SHARED_GROUPS="" # --shared-group,多個用逗號
 CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,多個用逗號
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
 CFG_TIMEZONE="Asia/Taipei"    # --timezone,第 4 步設定的時區;none = 不改
@@ -84,7 +86,7 @@ DIR="$(dirname "$SELF")"
 
 NAS=""; SCAN_USER=""; DOMAIN=""; LDAP_ADMIN=""
 WORK=""
-HOSTS=(); PERSONAL=(); SHARED=()
+HOSTS=(); PERSONAL=(); SHARED=(); SHARED_GROUPS=()
 ALLOW_GROUPS=""; SUDO_GROUPS=""; SUDO_SET=0
 FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""; DOCKER_ACCESS=""; PW_STDIN=0
 MERGE=""; TLS_REQCERT=""
@@ -130,6 +132,7 @@ while [ $# -gt 0 ]; do
         --merge-to-ldap) MERGE="${MERGE:+${MERGE},}${2:?}"; shift 2 ;;
         --personal)     PERSONAL+=("${2:?}"); shift 2 ;;
         --shared)       SHARED+=("${2:?}"); shift 2 ;;
+        --shared-group) SHARED_GROUPS+=("${2:?}"); shift 2 ;;
         --no-syslog)    SYSLOG=0; shift ;;
         --no-monitor)   MONITOR=0; shift ;;
         --no-docker-access) DOCKER_ACCESS=0; shift ;;
@@ -165,6 +168,7 @@ if [ ${#PERSONAL[@]} -eq 0 ] && [ ${#SHARED[@]} -eq 0 ]; then
     [ -z "$CFG_PERSONAL" ] || IFS=',' read -ra PERSONAL <<< "$CFG_PERSONAL"
     [ -z "$CFG_SHARED" ]   || IFS=',' read -ra SHARED   <<< "$CFG_SHARED"
 fi
+if [ ${#SHARED_GROUPS[@]} -eq 0 ] && [ -n "$CFG_SHARED_GROUPS" ]; then IFS=',' read -ra SHARED_GROUPS <<< "$CFG_SHARED_GROUPS"; fi
 [ -n "$TLS_REQCERT" ]  || TLS_REQCERT="$CFG_TLS_REQCERT"
 case "$TLS_REQCERT" in ""|never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
 [ "$CFG_YES" != "1" ] || YES=(--yes)
@@ -302,6 +306,7 @@ if [ "$FROM" -le 3 ]; then
     args=(--nas "$NAS" --host "$(join "${LDAP_HOSTS[@]}")")
     for p in "${PERSONAL[@]}"; do args+=(--personal "$p"); done
     for p in "${SHARED[@]}";   do args+=(--shared "$p"); done
+    for p in "${SHARED_GROUPS[@]}"; do args+=(--shared-group "$p"); done
     INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-nas-folders.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || stop_at 3
 fi
 

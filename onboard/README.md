@@ -501,6 +501,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `SSH_IDENTITY` | 登入用的私鑰(可省略，用 ssh 設定) |
 | `TIMEZONE` | 時區，預設 `Asia/Taipei` |
 | `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛;兩個都是 `none` 時不安裝，原本有設定就移除 |
+| `SHARED_GROUPS` | `資料夾:群組`,逗號分隔;只有該群組成員登入時建立那個共用資料夾的連結([說明](../ldap/README.md#依群組建立連結--shared-group))。空白 = 保留主機上原本的 |
 | `SKIP` | 所有機器都跳過的步驟 |
 | `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號(可省略) |
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
@@ -520,6 +521,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_DOCKER` | `remove`(預設,拿掉 LDAP 群組的 socket ACL)、`skip`;`install` 已不提供(#64) |
 | `CLASS_<類別>_ROOTLESS` | `yes`(預設)= 裝 rootless docker,`no` = 不裝,有設定就移除 |
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
+| `CLASS_<類別>_SHARED_GROUPS` | 覆蓋全域的 `SHARED_GROUPS` |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
 | `CLASS_<類別>_OFFLINE_DAYS` | 連不到 NAS 時 LDAP 帳號離線登入的期限天數(交給 `install-sssd-ldap.sh --offline-days`)。沒設 = 30 天,`0` = 不過期(場域主機) |
