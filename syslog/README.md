@@ -72,6 +72,7 @@
 - [會寄信的事件](#會寄信的事件)
 - [寄信白名單](#寄信白名單)
 - [到期日提醒](#到期日提醒)
+- [檔案權限檢查](#檔案權限檢查)
 - [測試寄信](#測試寄信)
 
 ## NAS 端(網頁，只做一次)
@@ -173,6 +174,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入。例如 `Jump restore failed: <uplink> could not be reverted to its original settings.`、`Jump restore done, but the egress firewall rules are not loaded.` | 每次發生一筆 |
 | LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、NAS 拒絕分享帳號登入（含要求兩步驟驗證）及恢復、狀態或設定檔讀寫失敗、服務異常停止 | 登入遭拒時先寫入 `fault-login`，恢復時先刪除，各通知一次。試登入遇到其他錯誤時，寄信前算寄信失敗，同步完成時只印出原因。寄信失敗與其他故障分開記錄，同一故障種類只通知一次。寄信成功後清除寄信故障，其餘故障在同步完成後清除。狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
 | 到期日提醒 | [`expiry-reminder.sh`](expiry-reminder.sh) | 到期項目剩 30 天(16 到 30 天)、剩 15 天(0 到 15 天)時各一筆 | 每個項目的每個時間點只寄一次;漏跑時下次執行補寄一筆 |
+| 檔案權限檢查 | [`perm-check.sh`](perm-check.sh) | 不寄信:以 Warning 直接送 NAS,只保存 | 權限過寬、無法檢查或清單格式錯誤時，每天各記一筆 |
 
 ## 寄信白名單
 
@@ -282,6 +284,45 @@ example-item|2030-01-01
 - 名稱用英文，會直接出現在告警信裡。
 - 更新到期日時直接改日期，舊的送出紀錄會自動作廢。
 - 不需要重新安裝，隔天 09:00 生效。
+
+## 檔案權限檢查
+
+NAS 每天 09:00 檢查本機清單裡的檔案權限。只記錄，不修改受檢的檔案，也不寄信：紀錄以 Warning 直接送 NAS syslog,程式名稱是 `perm-check`,不列入[寄信白名單](#寄信白名單)。
+
+| 紀錄 | 意思 |
+|---|---|
+| `example-item mode 664 is wider than 640.` | 權限比清單允許的寬(多了任何一個權限位元) |
+| `cannot check example-item.` | 檔案不存在或讀不到 |
+| `invalid entry on line 2.` | 清單第 2 行格式錯誤 |
+
+權限符合或更嚴時不記錄。紀錄只寫名稱，不寫路徑。
+
+### 安裝(重跑不會產生重複排程)
+
+1. 把 `syslog/perm-check.sh`、`syslog/install-perm-check.sh` 複製到 NAS 上只有管理員能寫的資料夾。排程以管理員身分執行安裝目錄裡的腳本。
+2. 在 NAS 上執行，第一個參數是安裝目錄(要在 `/share/` 底下的磁碟區，和步驟 1 的資料夾不同；上層資料夾只有管理員能寫。目錄讓安裝腳本建立；已存在的目錄如果不是執行者擁有，或群組、其他人有任何權限，或裡面的腳本、設定、清單是符號連結或別人的檔案，安裝會直接失敗),第二個是 NAS 的 Syslog 伺服器位址(NAS 的區網 IP,不能用 `127.0.0.1`):
+
+```bash
+sudo bash install-perm-check.sh /share/<磁碟區>/perm-check <NAS 區網 IP>
+```
+
+3. 編輯安裝目錄裡的 `perm-items.conf`。清單只放在 NAS 本機，不進 repo。每行一筆 `名稱|允許的最寬權限|絕對路徑`,空行與 `#` 開頭的行會略過，格式參考 [`perm-items.conf.example`](perm-items.conf.example)。清單是空的時不檢查任何檔案。名稱用英文。
+
+4. 立即檢查一次，到 NAS 的 Syslog 檢視器搜尋 `perm-check`:
+
+```bash
+sudo bash /share/<磁碟區>/perm-check/perm-check.sh
+```
+
+### 移除
+
+在 NAS 上刪掉排程、重新載入，再刪安裝目錄:
+
+```bash
+sudo sed -i '/#nas_setup-perm-check$/d' /etc/config/crontab
+sudo crontab /etc/config/crontab
+sudo rm -r /share/<磁碟區>/perm-check
+```
 
 ## 測試寄信
 
