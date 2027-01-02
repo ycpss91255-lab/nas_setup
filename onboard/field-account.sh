@@ -93,8 +93,8 @@ refuse_others() {
 
 dropin_text() {
     echo "Match User ${USER_NAME}"
-    [ "$ROLE" != admin ] || echo "    AuthenticationMethods publickey"
     cat <<TXT
+    AuthenticationMethods publickey
     PasswordAuthentication no
     KbdInteractiveAuthentication no
     AuthorizedKeysFile .ssh/authorized_keys
@@ -113,7 +113,7 @@ sshd_problem() {
     grps+=("$USER_NAME")
     for a in "${OUTSIDE[@]}" 10.0.0.1; do
         out="$(eff "$USER_NAME" "$a")"
-        [ "$ROLE" != admin ] || grep -qx 'authenticationmethods publickey' <<< "$out" || { echo "沒有限制只能用 key"; return 1; }
+        grep -qx 'authenticationmethods publickey' <<< "$out" || { echo "沒有限制只能用 key"; return 1; }
         grep -qx 'passwordauthentication no' <<< "$out" || { echo "還接受密碼"; return 1; }
         grep -qx 'authorizedkeysfile .ssh/authorized_keys' <<< "$out" || { echo "AuthorizedKeysFile 不是只有 .ssh/authorized_keys"; return 1; }
         l="$(vals denyusers "$out")"
@@ -222,6 +222,12 @@ do_add() {
         || die "$SSHD_CONFIG 沒有 Include /etc/ssh/sshd_config.d/*.conf,drop-in 不會生效;先補上 Include 再執行"
     local groups uid="" before home line sh=""
     groups="$(want_groups)"
+    if [ -z "$(local_line)" ]; then
+        [ ! -e "/home/$USER_NAME" ] || die "/home/${USER_NAME} 已經存在,不沿用裡面的檔案;移走後再執行"
+    elif [ "$ROLE" = deploy ]; then
+        local g; g="$(id -nG "$USER_NAME" | tr ' ' '\n' | grep -xE 'sudo|admin|wheel|docker' | paste -sd, || true)"
+        [ -z "$g" ] || die "${USER_NAME} 在 ${g} 群組,部署帳號不能有;用 gpasswd -d 拿掉後再執行"
+    fi
     if [ "$ROLE" = admin ]; then getent group sudo >/dev/null || die "沒有 sudo 群組"
     else
         sh="$(rootless_script)" && command -v docker >/dev/null || die "這台沒有 rootless docker,先執行上線步驟 engine 與 rootless"
@@ -262,9 +268,7 @@ do_check() {
     home="$(local_line | cut -d: -f6)"; f="$home/.ssh/authorized_keys"
     [ "$(id -u "$USER_NAME")" -ge "$UID_START" ] || { echo "${USER_NAME} 的 UID 小於 ${UID_START}"; bad=1; }
     if [ "$ROLE" = admin ]; then
-        for g in $(want_groups | tr , ' '); do
-            id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$g" || { echo "${USER_NAME} 不在 ${g} 群組"; bad=1; }
-        done
+        id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx sudo || { echo "${USER_NAME} 不在 sudo 群組"; bad=1; }
         [ "$(password_status)" = P ] || { echo "${USER_NAME} 沒有可用的密碼,不能 sudo"; bad=1; }
         [ -s "$f" ] || { echo "${USER_NAME} 沒有 authorized_keys"; bad=1; }
     else
