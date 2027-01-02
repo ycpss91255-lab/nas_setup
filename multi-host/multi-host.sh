@@ -275,7 +275,7 @@ mh_finish() {
 }
 
 mh_schedule() {
-    local mh_next=0 mh_done=0 mh_stop=0 mh_deadline='' mh_sig=TERM mh_expired=0 mh_tick=-1 mh_h mh_p mh_stat
+    local mh_next=0 mh_done=0 mh_stop=0 mh_deadline='' mh_sig=TERM mh_due mh_tick=-1 mh_h mh_p mh_stat
     local -A mh_pid=() mh_start_time=() mh_input=() mh_offset=() mh_last=() mh_live=()
     while :; do
         while [[ ! $mh_signal ]] && (( !mh_stop && mh_next < mh_total && ${#mh_pid[@]} < (mh_first ? 1 : mh_jobs) )); do
@@ -300,23 +300,22 @@ mh_schedule() {
             sleep .2 & wait "$!" || :
             continue
         fi
+        mh_due=0
+        if [[ $mh_deadline ]] && (( ${EPOCHREALTIME/[.,]/} >= mh_deadline )); then mh_due=1; fi
         for mh_h in "${!mh_pid[@]}"; do
             mh_p=${mh_pid[$mh_h]}
             if [[ $mh_pattern && $mh_tick != "$SECONDS" ]]; then mh_progress "$mh_h"; fi
             if [[ ! ${mh_live[$mh_p]-} ]]; then
                 mh_finish "$mh_h"
             elif [[ $mh_deadline ]]; then
-                if (( ${EPOCHREALTIME/[.,]/} >= mh_deadline )); then
-                    kill "-$mh_sig" -- "-$mh_p" 2>/dev/null || :
-                    mh_expired=1
-                fi
+                if (( mh_due )); then kill "-$mh_sig" -- "-$mh_p" 2>/dev/null || :; fi
             elif [[ ${mh_live[$mh_p]} == *T* ]]; then
                 mh_input[$mh_h]=1
                 kill -KILL -- "-$mh_p" 2>/dev/null || :
             fi
         done
         mh_tick=$SECONDS
-        if (( mh_expired )) && [[ $mh_sig == TERM ]]; then
+        if (( mh_due )) && [[ $mh_sig == TERM ]]; then
             mh_sig=KILL
             mh_deadline=$(( ${EPOCHREALTIME/[.,]/} + mh_grace * 1000000 ))
         fi

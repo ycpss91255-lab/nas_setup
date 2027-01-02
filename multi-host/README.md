@@ -115,7 +115,7 @@ remote_mode() {
 - 在開頭用 `mh_ask_password 變數名 提示` 從終端機問一次。輸入不顯示，空行重問。也可用 `mh_read_password_file 變數名 檔案`。
 - DHCP、DNS、NFS 名單、監控、LDAP 等共用設定，一律整批用 `mh_shared 指令...` 做一次，不要放進每台的工作裡。會重開機或中斷服務的工作使用 `--disruptive`。不要用 `run` 送一支直接重開自己那台的腳本，斷線會被當成失敗而停止派工。逐台重開機請在本機執行會等主機回來的腳本，用 `each` 或 `mh_run` 呼叫。
 - `mh_shared` 在前景保留標準輸入與終端機，以 `/tmp/nas_setup-shared-<uid>.lock` 加鎖。只擋同一個人在同一台電腦上的工作。不同電腦或不同人操作時，要靠設備端自己的鎖。預設最多等 600 秒，可設 `MH_LOCK_WAIT`，逾時回傳 75。開始寫入時會說明寫完才會停，寫入期間收到中斷會等指令完成，再回傳訊號對應的結束碼。原指令的結束碼在 `MH_SHARED_RC`。交給它的如果是函式，函式裡的 `set -e` 不會生效，要自己用 `|| return` 處理失敗。
-- `mh_run [選項] -- 函式 主機...` 接受 `--jobs`、`--first-alone`、`--disruptive`、`--ok-codes`、`--progress`，另可用 `--grace 秒` 調整本機中斷寬限時間。工作函式在背景子 shell 執行，沿用呼叫者的 `set -e` 行為，可自行設定 EXIT trap。標準輸入是 `/dev/null`。
+- `mh_run [選項] -- 函式 主機...` 接受 `--jobs`、`--first-alone`、`--disruptive`、`--ok-codes`、`--progress`，另可用 `--grace 秒` 調整本機中斷寬限時間（最久經過兩倍才 KILL）。工作函式在背景子 shell 執行，沿用呼叫者的 `set -e` 行為，可自行設定 EXIT trap。標準輸入是 `/dev/null`。
 - 子 shell 的變數不會帶回主行程。工作可寫入 `"$MH_OUT"`，主行程用 `mh_out host-a` 取得路徑。下次執行同一台會清空這個資料檔。
 - 用 `${MH_RC[host-a]}`、`${MH_SEC[host-a]}`、`${MH_STATE[host-a]}` 讀取最近一輪的結束碼、秒數與狀態。先判斷狀態，未執行的主機沒有實際結束碼。`mh_summary` 印出摘要，`mh_failed` 按原順序每行印出一台非 `ok` 的主機。
 - `mh_run` 返回時會恢復原本的工作控制設定和訊號處理。開啟 `set -e` 時，像範例一樣用 `|| rc=$?` 接住回傳值，由呼叫者決定是否退出。
