@@ -200,6 +200,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 - **Nodes overview**(首頁的 Global view):
   - 「Nodes」:Top hosts widget,一台一列,依主機名稱 A→Z 排序：主機、CPU %、Memory %、Swap %、Root FS %、GPU %、Load 1m、Uptime。百分比用長條,70 / 90 變黃 / 紅。沒有 GPU 的主機 GPU % 是空的;沒有 swap 的主機 Swap % 是 0。
+  - 元件高度由 `zabbix-setup` 依台數計算(`Nodes: <名稱>` 相同),全部主機不用捲動;之後加主機要重跑 `zabbix-setup`。
   - Top hosts widget 的 host group 選的是 `access` 裡每一個 `Nodes/<名稱>`,**不能選 `Nodes/unassigned` 或 All 之類一般使用者沒有權限的群組**,否則一般使用者看到的是空表(試做時實測)。
   - 所以 `Nodes/unassigned` 的機器不會出現在這裡(Super admin 也一樣)。機器不在表上時，代表 `access` 的正規式沒涵蓋它的主機名稱:`zabbix-setup` 跑完會印出 `warning: N host(s) in Nodes/unassigned ...` 並列出主機名稱，補上正規式後重跑。
   - 內建儀表板(`Nodes overview`、`Nodes: <名稱>`)不含 Problems widget,管理員要看問題用「監測 → 問題」。
