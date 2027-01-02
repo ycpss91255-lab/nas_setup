@@ -36,3 +36,4 @@ flag monitor monitor/test/zabbix-alert.sh monitor tools test/in-docker.sh test/i
 flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py tools/images-common.sh
 flag syslog-watch syslog-watch/test/run.sh syslog-watch
 flag login-watch login-watch/test/run.sh login-watch
+flag port-policy port-policy/test/run.sh port-policy

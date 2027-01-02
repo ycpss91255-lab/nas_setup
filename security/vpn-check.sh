@@ -143,7 +143,7 @@ main() {
         MH_LOG_DIR=$(mktemp -d) || return 1
         export MH_LOG_DIR
         trap 'rm -rf -- "$MH_LOG_DIR"' EXIT
-        command=(bash "$here/../multi-host/multi-host.sh" run "${sources[@]}" --only "$(IFS=,; echo "${chosen[*]}")" --jobs "$jobs" --sudo --yes)
+        command=(bash "$here/../multi-host/multi-host.sh" run "${sources[@]}" --only "$(IFS=,; echo "${chosen[*]}")" --jobs "$jobs" --sudo --yes --with "$here/vpn-ports.conf")
         [[ $admin ]] && command+=(--user "$admin")
         [[ $password_file ]] && command+=(--password-file "$password_file")
         summary=$("${command[@]}" "$here/vpn-scan.sh") || rc=$?
