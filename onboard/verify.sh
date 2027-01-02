@@ -18,6 +18,7 @@ usage() {
   --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
   --no-shared          這台不應該有共用資料夾
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
+  --server-mode        檢查伺服器模式
   --folders LIST       這台應該掛的 NAS 資料夾名稱,逗號分隔;缺少任何一個都列為問題
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
@@ -29,7 +30,7 @@ usage() {
   --device-group NAME  設備用的 LDAP 群組，預設留空不檢查。設定後出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,servermode,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -45,7 +46,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; DEVICE_GROUP=""; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; FOLDERS=""; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; DEVICE_GROUP=""; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; FOLDERS=""; SERVER_MODE=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -63,6 +64,7 @@ parse() {
             --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
+            --server-mode) SERVER_MODE=1; shift ;;
             --folders)     FOLDERS="${2:-}"; shift 2 ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
@@ -529,6 +531,7 @@ here() {
     skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }
+    [ "$SERVER_MODE" -eq 0 ] || skipped servermode || { r="$(result bash "$DIR/server-mode.sh" check)" && ok "$r" || ng "$r"; }
     skipped monitor || check_monitor
     skipped audit   || audit
 }

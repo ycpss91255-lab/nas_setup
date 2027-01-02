@@ -348,6 +348,21 @@ folders_here() {
     [[ "$output" == *"ghostuser"* ]]
 }
 
+@test "verify:只有 --server-mode 才執行 server-mode.sh check,失敗時列為問題" {
+    mkdir -p "$T/v/onboard"
+    cp /repo/onboard/verify.sh "$T/v/onboard/"
+    printf 'echo "$*" > %s/log/servermode\necho "仍安裝的 apt 套件:gdm3"\nexit 1\n' "$T" > "$T/v/onboard/server-mode.sh"
+    run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/servermode" ]
+    run bash "$T/v/onboard/verify.sh" here --server-mode --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/log/servermode")" = check ]
+    [[ "$output" == *"NG   仍安裝的 apt 套件:gdm3"* ]]
+}
+
 @test "verify:rootless 用 install-rootless-docker.sh check 的結果,NG 列為問題" {
     mkdir -p "$T/v/onboard" "$T/v/ldap"
     cp /repo/onboard/verify.sh "$T/v/onboard/"
