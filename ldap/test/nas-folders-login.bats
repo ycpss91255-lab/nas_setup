@@ -133,3 +133,12 @@ links() { (cd /home/a.lin && for l in nas-lab-share nas-public-share nas-share; 
     [ "$SECONDS" -lt 15 ]
     [ "$(links)" = "nas-public-share " ]
 }
+
+@test "登入:多個受限資料夾時 id 只查一次" {
+    group_env
+    printf '#!/bin/sh\necho x >> %s/ids\nexit 1\n' "$S" > "$S/bin/id"
+    groups_of "lab-share lgrp-other" "public-share lgrp-other"
+    login a.lin
+    [ "$(wc -l < "$S/ids")" -eq 1 ]
+    [ "$(links)" = "" ]
+}
