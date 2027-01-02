@@ -1286,3 +1286,13 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$status" -ne 0 ]
     [[ "$output" == *SHARED_GROUPS* ]]
 }
+
+@test "onboard here:主機上原本就掛著的共用資料夾也套用 SHARED_GROUPS" {
+    sed -i 's/^SHARED=.*/SHARED=public-share:nas-public-share/' "$T/onboard.conf"
+    echo 'SHARED_GROUPS=lab-share:grp-a' >> "$T/onboard.conf"
+    printf 'personal homes nas-home\nshared lab-share nas-lab-share\n' > /etc/nas-folders.conf
+    run h --class cluster --from folders --until folders
+    rm -f /etc/nas-folders.conf
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-nas-folders.sh install .*--shared-group lab-share:grp-a' "$T/log/steps"
+}

@@ -123,3 +123,13 @@ links() { (cd /home/a.lin && for l in nas-lab-share nas-public-share nas-share; 
     login a.lin
     [ "$(links)" = "nas-lab-share nas-public-share " ]
 }
+
+@test "登入:查詢卡住的群組很多時有總時限,其他連結照常建立" {
+    group_env
+    sed -i 's|exec /usr/bin/getent group "$4"|sleep 30|' "$S/bin/getent"
+    groups_of "lab-share g1" "lab-share g2" "lab-share g3" "lab-share g4" "lab-share g5" "lab-share g6" "lab-share g7" "lab-share g8" "lab-share g9" "lab-share g10"
+    SECONDS=0
+    login a.lin
+    [ "$SECONDS" -lt 15 ]
+    [ "$(links)" = "nas-public-share " ]
+}
