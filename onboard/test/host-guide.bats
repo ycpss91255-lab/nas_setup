@@ -76,6 +76,18 @@ build() { bash "$script" build --hosts "$T/hosts" --map "$T/map" --facts "$T/fac
     grep -q '| node-a | 目前沒有限制 |' "$T/out/lab/README.md"
 }
 
+@test "build 有限制時寫出連接埠限制一節和附註" {
+    sed -i 's/^ports\topen$/ports\t20000-29999/' "$T/facts/node-g"
+    build --port-note '套用於某日。'
+    for f in "$T/out/gpu/README.md" "$T/out/admin/README.md"; do
+        grep -q '套用於某日。' "$f"
+    done
+    grep -q '^### 連接埠限制$' "$T/out/gpu/README.md"
+    grep -q '服務要用 20000-29999.*其他 TCP port 從別台電腦連不到' "$T/out/gpu/README.md"
+    run grep -q '服務要用' "$T/out/lab/README.md"
+    [ "$status" -eq 1 ]
+}
+
 @test "build 沒有 GPU 的群組不出現 GPU 用法" {
     build
     run grep -q 'nvidia.com/gpu' "$T/out/lab/README.md"
