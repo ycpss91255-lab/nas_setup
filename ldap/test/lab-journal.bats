@@ -144,6 +144,13 @@ time.sleep(5)
     [ ! -s "$T/calls" ]
 }
 
+@test "lab-journal:服務自己的身分落在帳號範圍(撞到同名帳號)時拒絕啟動" {
+    run runuser -u lj1 -- env LAB_JOURNAL_UID_MIN=4101 timeout 5 "$T/lab-journal" serve
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"refusing to serve"* ]]
+}
+
 @test "lab-journal:預設只服務 uid 1000000 以上的帳號" {
     serve ""
     as lj1

@@ -45,7 +45,7 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
-    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/local/bin/docker-clean /usr/local/bin/lab-journal /etc/systemd/system/lab-journal.socket /etc/systemd/system/lab-journal@.service /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
+    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/local/bin/docker-clean /usr/local/bin/lab-journal /etc/systemd/system/lab-journal.socket /etc/systemd/system/lab-journal.service /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
     rm -f "$BOOT" /var/lib/systemd/linger/rlgone
     [ ! -e "$T/fake-flock" ] || rm -f /usr/sbin/flock
     rm -rf /run/rootless-docker
@@ -809,7 +809,7 @@ esac'
     : > "$T/log/calls"
     run s here
     [ "$status" -eq 0 ]
-    [ "$(calls | grep -cx 'systemctl daemon-reload')" -eq 1 ]
+    [ "$(calls | grep -cx 'systemctl daemon-reload')" -eq 2 ]
 }
 
 @test "rootless:check 確認正在跑的 user manager 已載入兩個 drop-in、不需要 daemon-reload(#242 C-4)" {
