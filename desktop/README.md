@@ -53,7 +53,7 @@ sudo bash desktop/remove-desktop-fixes.sh here      # 移除這一台
 | `待套用` | 適用，但還沒套用或內容不同(會列出兩邊的 sha256) |
 | `不適用` | 這台沒有對應的 unit、套件或 snap,不需要處理(括號內是原因) |
 
-使用者服務(`/etc/systemd/user/` 下的 drop-in、mask)在**下次登入**、啟動新的 user manager 時生效。腳本不去 reload 已登入使用者的 user manager:對 gdm-greeter 的 user manager 下 `systemctl --user -M gdm-greeter@ ...` 本身就會產生 pam_sss 紀錄。
+只有本次安裝套用了 systemd 使用者單元的 drop-in 或 mask，腳本才會在寫入設定後執行 `systemctl reload 'user@*.service'`，透過 system manager 讓執行中的 user manager（包括 `gdm-greeter`）重新載入使用者服務設定（`/etc/systemd/user/` 下的 drop-in 或 mask）。這個操作不經過 PAM，不會產生 `pam_sss` 紀錄。直接執行 `systemctl --user -M gdm-greeter@ ...` 會產生這類紀錄，因此腳本不採用這個方式。
 
 ## 修正項目
 
@@ -182,8 +182,8 @@ sudo bash desktop/remove-desktop-fixes.sh here                     # 在目標�
 - **snapd-desktop-integration 舊版(rev 361)的退出碼是 143**:
   - rev 361 的主程序是 shell 包裝的 `desktop-launch`,收到 SIGTERM 時以 143(128 + 15)結束，`SuccessExitStatus=2` 管不到，登出時仍記為 Failed。
   - rev 391 的主程序直接是 user-session-helper,結束碼是 2,drop-in 有效。
-  - snap 會自動更新到新版，所以 drop-in 維持只有 `2`,不加 143。
-  - `check` 會列出 snapd-desktop-integration 的 revision。舊版機器可以等自動更新，或手動 `sudo snap refresh snapd-desktop-integration`。
-- 使用者服務的設定在下次登入時才生效，已登入的使用者要登出再登入(或重開機)。
+  - snap 更新後會是新版，所以 drop-in 維持只有 `2`,不加 143。
+  - `check` 會列出 snapd-desktop-integration 的 revision。主機已[停止自動更新](../onboard/README.md#停止自動更新)，舊版機器要手動 `sudo snap refresh snapd-desktop-integration`。
+- 安裝時若重新載入失敗，腳本只會顯示警告。移除時不重新載入。兩種情況下，設定要等新的 user manager 啟動才生效。啟用 linger 的使用者登出再登入也不會啟動新的 user manager，請手動執行 `sudo systemctl reload 'user@*.service'`。
 - `greeter` 只在 gdm3 50 實測。gdm3 50 以前的 greeter 是否也是動態帳號未驗證，判為不適用。
 - `fusermount`:機器沒有啟用 AppArmor 時只放檔案，不重新載入(會顯示警告)。

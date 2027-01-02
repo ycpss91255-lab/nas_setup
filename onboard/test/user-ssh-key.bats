@@ -27,10 +27,16 @@ setup() {
 | `short-a` | `note-a.example.org` | `host-a.example.org` |
 | `short-b` | `note-b.example.org` | `host-b.example.org` |
 GUIDE
+    KNOWN="$HOME/.ssh/known_hosts"
+    printf '%s ssh-ed25519 AAAA\n' "$A" "$B" "$C" host-d.example.org > "$KNOWN"
     : > "$T/calls"
     cat > "$T/bin/ssh" <<'SSH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "$1" = -V ]; then
+    echo "${VERSION:-OpenSSH_9.0p1}" >&2
+    exit 0
+fi
 echo call >> "$T/calls"
 log="$T/log/$(wc -l < "$T/calls")"
 printf '%s\n' "$@" > "$log.args"
@@ -47,6 +53,36 @@ while [ "$#" -gt 0 ]; do
 done
 host="${1#*@}"
 shift
+if grep -qxF PreferredAuthentications=none "$log.args"; then
+    [ -z "${SSH_ASKPASS-}${LAB_SSH_PASSWORD-}${SSH_ASKPASS_REQUIRE-}" ] || exit 1
+    echo "指紋 $host" >&2
+    [ ! -f "$T/verify-$host" ] || { cat "$T/verify-$host" >&2; exit 255; }
+    if [ -f "$T/accept-$host" ]; then
+        echo "$host ssh-ed25519 AAAA" >> "$HOME/.ssh/known_hosts"
+    fi
+    exit 255
+fi
+if [ "$*" = true ]; then
+    [ -z "${SSH_ASKPASS-}${LAB_SSH_PASSWORD-}${SSH_ASKPASS_REQUIRE-}" ] || exit 1
+    [ ! -f "$T/probe-$host" ] || { cat "$T/probe-$host" >&2; exit 255; }
+else
+    if [ -n "${SSH_ASKPASS-}" ]; then
+        [ "$SSH_ASKPASS_REQUIRE" = force ]
+        [ "$(stat -c %a "$SSH_ASKPASS")" = 700 ]
+        [ "$(stat -c %a "${SSH_ASKPASS%/*}")" = 700 ]
+        [[ $SSH_ASKPASS == "$HOME/.ssh/"*/askpass ]]
+        if "$SSH_ASKPASS" 'Confirm fingerprint?' > "$log.other"; then exit 1; fi
+        [ ! -s "$log.other" ]
+        actual=$("$SSH_ASKPASS" "user@$host's password: ")
+        [ "$actual" = "$EXPECTED" ]
+        [[ $(cat "$SSH_ASKPASS") != *"$actual"* ]]
+        if grep -raqF -e "$actual" "$HOME"; then exit 1; fi
+        echo "$SSH_ASKPASS" >> "$T/askpass"
+    else
+        echo "逐台詢問 $host" >&2
+    fi
+    [ ! -f "$T/password-$host" ] || { cat "$T/password-$host" >&2; exit 255; }
+fi
 case "$host" in
     host-a.example.org|host-d.example.org|Host-B.Example.Org) ;;
     host-b.example.org) if [ "$*" = true ]; then exit 255; fi ;;
@@ -61,6 +97,14 @@ SSH
     cat > "$T/bin/ssh-keygen" <<'KEYGEN'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "$1" = -F ]; then
+    [ -z "${SSH_ASKPASS-}${LAB_SSH_PASSWORD-}${SSH_ASKPASS_REQUIRE-}" ]
+    file="${4:-$HOME/.ssh/known_hosts}"
+    echo "$2 $file" >> "$T/lookups"
+    [ -f "$file" ] || exit 1
+    awk -v host="$2" 'tolower($1)==tolower(host) { print "# Host " host; print; found=1 } END { exit !found }' "$file"
+    exit
+fi
 printf '%s\n' "$*" >> "$T/keygen"
 [ "$1" = -t ] && [ "$2" = ed25519 ] && [ "$3" = -f ] || exit 1
 printf '%s\n' 'private-marker-new' > "$4"
@@ -125,7 +169,7 @@ fail_first() {
 @test "user-ssh-key:不帶參數時從腳本旁讀取 README.md，詢問帳號並設定金鑰" {
     cp "$SCRIPT" "$T/user-ssh-key.sh"
     cd "$HOME"
-    run bash "$T/user-ssh-key.sh" <<< "$NAME"$'\n1\ny'
+    run bash "$T/user-ssh-key.sh" <<< "$NAME"$'\ny'
     [ "$status" -eq 0 ]
     grep -qxF "$NAME@$A" "$T/log/1.args"
     grep -qxF "$NAME@$B" "$T/log/2.args"
@@ -147,7 +191,7 @@ fail_first() {
 @test "user-ssh-key:腳本旁缺 README.md 時顯示路徑並提示下載整個資料夾，不連線" {
     cp "$SCRIPT" "$T/bin/user-ssh-key.sh"
     cd "$T"
-    run bash "$T/bin/user-ssh-key.sh" <<< "$NAME"$'\n1\ny'
+    run bash "$T/bin/user-ssh-key.sh" <<< "$NAME"$'\ny'
     [ "$status" -ne 0 ]
     [[ "$output" == *"$T/bin/README.md"* ]]
     [[ "$output" == *下載* && "$output" == *整* && "$output" == *資料夾* ]]
@@ -156,7 +200,7 @@ fail_first() {
 
 @test "user-ssh-key:選單不列沒有私鑰的公鑰" {
     printf '%s\n' 'ssh-ed25519 AAAAorphan user-a' > "$HOME/.ssh/a-orphan.pub"
-    run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< $'1\ny'
+    run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< 'y'
     [ "$status" -eq 0 ]
     [[ "$output" != *a-orphan* ]]
     cmp "$KEY.pub" "$AUTH"
@@ -206,6 +250,8 @@ fail_first() {
     [ "$status" -eq 0 ]
     [ "$(wc -l < "$T/calls")" -eq 5 ]
     for args in "$T/log/"*.args; do
+        grep -qxF ConnectTimeout=10 "$args"
+        grep -qxF StrictHostKeyChecking=yes "$args"
         grep -A1 -xF -- -F "$args" | grep -qxF /dev/null
     done
 }
@@ -246,7 +292,7 @@ fail_first() {
 
 @test "user-ssh-key:--key 路徑含引號、反斜線、百分號或換行時不連線" {
     local base="$KEY" char
-    for char in "'" '"' '\' '%' $'\n'; do
+    for char in "'" '"' '\' '%' '$' $'\n'; do
         KEY="$base$char-b"
         cp "$base.pub" "$KEY.pub"
         assert_rejected_key
@@ -255,7 +301,7 @@ fail_first() {
 
 @test "user-ssh-key:--new 路徑含引號、反斜線、百分號或換行時不連線" {
     local char
-    for char in "'" '"' '\' '%' $'\n'; do
+    for char in "'" '"' '\' '%' '$' $'\n'; do
         run invoke setup --new "$KEY$char-b"
         [ "$status" -ne 0 ]
         [ ! -s "$T/calls" ]
@@ -264,10 +310,10 @@ fail_first() {
 
 @test "user-ssh-key:互動選到含引號、反斜線、百分號或換行的路徑時不連線" {
     local char
-    for char in "'" '"' '\' '%' $'\n'; do
+    for char in "'" '"' '\' '%' '$' $'\n'; do
         mv "$KEY.pub" "$KEY$char-b.pub"
         mv "$KEY" "$KEY$char-b"
-        run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< $'1\ny'
+        run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< 'y'
         [ "$status" -ne 0 ]
         [ ! -s "$T/calls" ]
         mv "$KEY$char-b.pub" "$KEY.pub"
@@ -419,8 +465,8 @@ fail_first() {
     [[ "$output" == *"失敗 $C"* ]]
     [ "$(wc -l < "$T/calls")" -eq 5 ]
     grep -qxF "$NAME@$C" "$T/log/1.args"
-    grep -qxF "$NAME@$C" "$T/log/2.args"
-    assert_password_login "$T/log/2.args"
+    grep -qxF "$NAME@$C" "$T/log/4.args"
+    assert_password_login "$T/log/4.args"
     diff "$KEY.pub" "$AUTH"
 }
 
@@ -582,4 +628,372 @@ EOF
     grep -qxF "$NAME@$C" "$T/log/1.args"
     [ -f "$AUTH" ]
     [ ! -s "$AUTH" ]
+}
+
+interactive() {
+    bash "$SCRIPT" "$1" --guide "$GUIDE" "${@:2}"
+}
+
+lab() {
+    mkdir -p "$HOME/.ssh/config.d"
+    printf 'Host short-a %s\n    User %s\n    IdentityFile "%s"\n' "$A" "$NAME" "$KEY" > "$LAB"
+    printf 'Host short-b %s\n    User %s\n    IdentityFile "%s"\n' "$B" "$NAME" "$KEY" >> "$LAB"
+}
+
+@test "user-ssh-key:沿用唯一帳號和說明內帶引號的金鑰，只確認一次，先列主機" {
+    cp "$KEY.pub" "$KEY b.pub"
+    KEY="$KEY b"
+    lab
+    printf 'Host other %s\n User %s\n IdentityFile other\n' "$C" "$NAME" >> "$LAB"
+    run interactive setup <<< y
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"SSH 登入帳號"* ]]
+    [[ "$output" == *"$A"*"$B"*"$NAME"*"$KEY.pub"* ]]
+    [ "$(grep -o '確定' <<< "$output" | wc -l)" -eq 1 ]
+    grep -qxF "$NAME@$A" "$T/log/1.args"
+    grep -qxF "IdentityFile=\"$KEY\"" "$T/log/1.args"
+    run interactive remove <<< y
+    [ "$status" -eq 0 ]
+    cmp "$KEY.pub" "$T/log/4.stdin"
+}
+
+@test "user-ssh-key:多帳號可按 Enter 採用本機帳號，明確參數優先於設定" {
+    lab
+    echo ' User user-b' >> "$LAB"
+    run interactive setup <<< $'\ny'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"SSH 登入帳號 [$(id -un)]: "* ]]
+    grep -qxF "$(id -un)@$A" "$T/log/1.args"
+    cp "$KEY.pub" "$KEY-b.pub"
+    run interactive setup --user user-b --key "$KEY-b" <<< y
+    [ "$status" -eq 0 ]
+    grep -qxF "user-b@$A" "$T/log/4.args"
+    grep -qxF "IdentityFile=\"$KEY-b\"" "$T/log/4.args"
+    run invoke setup --new "$KEY-new"
+    [ "$status" -eq 0 ]
+    cmp "$KEY-new.pub" "$T/log/9.stdin"
+}
+
+@test "user-ssh-key:--yes 即使已有設定仍需明確帳號與金鑰" {
+    lab
+    for action in setup remove; do
+        run interactive "$action" --yes --key "$KEY"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *--user* ]]
+        run invoke "$action"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *--key* ]]
+    done
+    [ ! -s "$T/calls" ]
+}
+
+@test "user-ssh-key:沒有重疊區塊時 setup 沿用全檔唯一金鑰，remove 不猜" {
+    mkdir -p "$HOME/.ssh/config.d"
+    cp "$KEY.pub" "$KEY-b.pub"
+    printf 'Host other %s\n IdentityFile %s-b\n' "$C" "$KEY" > "$LAB"
+    run interactive remove --user "$NAME" <<< y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *--key* ]]
+    run interactive setup --user "$NAME" <<< y
+    [ "$status" -eq 0 ]
+    grep -qxF "IdentityFile=\"$KEY-b\"" "$T/log/1.args"
+}
+
+@test "user-ssh-key:remove 缺設定、金鑰不唯一或缺公鑰時要求 --key，setup 可退回唯一配對" {
+    for reason in missing multiple orphan; do
+        case "$reason" in
+            multiple) lab; echo " IdentityFile $KEY-b" >> "$LAB" ;;
+            orphan) lab; sed -i 's/key-a/key-b/g' "$LAB" ;;
+        esac
+        run interactive remove --user "$NAME" <<< y
+        [ "$status" -eq 1 ]
+        [[ "$output" == *--key* ]]
+    done
+    [ ! -s "$T/calls" ]
+    run interactive setup <<< y
+    [ "$status" -eq 0 ]
+    cmp "$KEY.pub" "$AUTH"
+}
+
+@test "user-ssh-key:沒有配對時直接建立預設金鑰，不覆蓋任何一半" {
+    rm "$KEY"
+    default="$HOME/.ssh/id_ed25519"
+    for file in "$default" "$default.pub"; do
+        touch "$file"
+        run interactive setup --user "$NAME" <<< y
+        [ "$status" -eq 1 ]
+        [[ "$output" == *金鑰已存在* ]]
+        rm "$file"
+    done
+    run interactive setup --user "$NAME" <<< y
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/keygen")" = "-t ed25519 -f $default" ]
+    cmp "$default.pub" "$AUTH"
+}
+
+@test "user-ssh-key:多組配對保留選單與新建選項" {
+    touch "$HOME/.ssh/key-z"
+    cp "$KEY.pub" "$HOME/.ssh/key-z.pub"
+    run interactive setup --user "$NAME" <<< $'2\ny'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *建立新的* ]]
+    grep -qxF "IdentityFile=\"$HOME/.ssh/key-z\"" "$T/log/1.args"
+}
+
+@test "user-ssh-key:發佈檔涵蓋的主機一律嚴格驗證，成功後補換行與缺行，remove 不寫入" {
+    mkdir "$T/site a"
+    GUIDE="$T/site a/README.md"
+    cp "$T/README.md" "$GUIDE"
+    pub="$T/site a/known_hosts"
+    printf '%s ssh-ed25519 AAAA\n%s ssh-rsa BBBB\n%s ssh-ed25519 CCCC\n' "$A" "$A" "$B" > "$pub"
+    printf '%s ssh-ed25519 AAAA' "$A" > "$KNOWN"
+    run install_key
+    [ "$status" -eq 0 ]
+    [[ "$output" != *核對指紋* ]]
+    cmp "$pub" "$KNOWN"
+    run install_key
+    [ "$status" -eq 0 ]
+    cmp "$pub" "$KNOWN"
+    rm "$KNOWN"
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 0 ]
+    [ ! -e "$KNOWN" ]
+    run install_key
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$KNOWN")" = 600 ]
+    cmp "$pub" "$KNOWN"
+    for args in "$T/log/"*.args; do
+        grep -qxF StrictHostKeyChecking=yes "$args"
+        grep -qxF "UserKnownHostsFile=\"$pub\"" "$args"
+        grep -qxF GlobalKnownHostsFile=/dev/null "$args"
+    done
+}
+
+@test "user-ssh-key:發佈檔路徑拒絕特殊字元" {
+    for char in "'" '"' '\' '%' '$' $'\n' $'\t'; do
+        mkdir "$T/site$char-a"
+        GUIDE="$T/site$char-a/README.md"
+        cp "$T/README.md" "$GUIDE"
+        cp "$KNOWN" "${GUIDE%/*}/known_hosts"
+        run install_key
+        [ "$status" -eq 1 ]
+        [[ "$output" == *known_hosts* ]]
+    done
+    [ ! -s "$T/calls" ]
+}
+
+@test "user-ssh-key:發佈檔缺主機先核對，未接受就跳過，已知主機不用問" {
+    echo "$A ssh-ed25519 AAAA" > "$T/known_hosts"
+    rm "$KNOWN"
+    run install_key
+    [ "$status" -eq 3 ]
+    [[ "$output" == *請向管理員核對指紋*失敗*"$B"* ]]
+    [[ "$output" != *登入密碼* ]]
+    [ "$(wc -l < "$T/calls")" -eq 2 ]
+    grep -qxF "$NAME@$B" "$T/log/2.args"
+    grep -qxF StrictHostKeyChecking=ask "$T/log/2.args"
+    grep -qxF PreferredAuthentications=none "$T/log/2.args"
+    [ ! -s "$T/log/2.stdin" ]
+    [ "$(grep -Fc "$B $KNOWN" "$T/lookups")" -eq 2 ]
+    cmp "$KNOWN" "$T/known_hosts"
+}
+
+@test "user-ssh-key:remove 所有未知指紋先確認，才問一次共用密碼" {
+    rm "$KNOWN"
+    touch "$T/accept-$A" "$T/accept-$B"
+    export EXPECTED=secret
+    run interactive remove --user "$NAME" --key "$KEY" --yes <<< "$EXPECTED"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"指紋 $A"*"指紋 $B"*"登入密碼（所有主機共用，不會顯示）: "* ]]
+    [ "$(grep -o 登入密碼 <<< "$output" | wc -l)" -eq 1 ]
+    for i in 1 2; do
+        grep -qxF PreferredAuthentications=none "$T/log/$i.args"
+        grep -A1 -xF -- -F "$T/log/$i.args" | grep -qxF /dev/null
+        [ ! -s "$T/log/$i.stdin" ]
+    done
+    [ "$(wc -l < "$T/askpass")" -eq 2 ]
+    run grep -E 'StrictHostKeyChecking=(accept-new|no)' "$T/log/"*.args
+    [ "$status" -eq 1 ]
+}
+
+shared() {
+    interactive "$1" --user "$NAME" --key "$KEY" --yes
+}
+
+@test "user-ssh-key:全部探測完成才問密碼，8.4 共用密碼不落地且清除 askpass" {
+    export EXPECTED='  secret $ # \ *  ' VERSION=OpenSSH_8.4p1
+    touch "$T/probe-$A"
+    run shared setup <<< "$EXPECTED"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"完成，之後用 ssh <短名稱> 連線"* ]]
+    [ "$(grep -o 登入密碼 <<< "$output" | wc -l)" -eq 1 ]
+    for i in 1 2; do
+        grep -qxF PreferredAuthentications=publickey "$T/log/$i.args"
+        assert_password_login "$T/log/$((i+2)).args"
+    done
+    [ "$(wc -l < "$T/askpass")" -eq 2 ]
+    while read -r path; do [ ! -e "${path%/*}" ]; done < "$T/askpass"
+    [[ "$output" != *"$EXPECTED"* ]]
+    run grep -raF -e "$EXPECTED" "$T/log" "$HOME"
+    [ "$status" -eq 1 ]
+}
+
+@test "user-ssh-key:探測都成功時不問密碼" {
+    sed -i '/short-b/d' "$GUIDE"
+    run install_key
+    [ "$status" -eq 0 ]
+    [[ "$output" != *登入密碼* && "$output" == *完成* ]]
+    [ ! -e "$T/askpass" ]
+}
+
+@test "user-ssh-key:舊版、空密碼、EOF 都逐台詢問且顯示 stderr，舊版不讀密碼" {
+    export VERSION=OpenSSH_8.3p1
+    echo 'Permission denied' > "$T/password-$A"
+    run shared remove <<< secret
+    [ "$status" -eq 3 ]
+    [[ "$output" != *登入密碼* && "$output" == *"逐台詢問 $A"*"Permission denied"*"逐台詢問 $B"* ]]
+    export VERSION=OpenSSH_10.0
+    run shared remove <<< ''
+    [ "$status" -eq 3 ]
+    [[ "$output" == *登入密碼*"逐台詢問 $B"* ]]
+    run shared remove </dev/null
+    [ "$status" -eq 3 ]
+    [[ "$output" == *登入密碼*"逐台詢問 $B"* ]]
+    [ ! -e "$T/askpass" ]
+}
+
+@test "user-ssh-key:首台共用密碼被拒立即停止，不更新本機設定，即使已有金鑰探測成功" {
+    export EXPECTED=secret
+    echo '| short-d | - | `host-d.example.org` |' >> "$GUIDE"
+    touch "$T/probe-host-d.example.org"
+    echo "$NAME@$B: Permission denied (publickey,password)." > "$T/password-$B"
+    cp "$KNOWN" "$T/known_hosts"
+    rm "$KNOWN"
+    run shared setup <<< "$EXPECTED"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Permission denied"*"登入密碼錯誤或帳號沒有權限，已停止，沒有再試其他主機"* ]]
+    [ "$(wc -l < "$T/calls")" -eq 4 ]
+    [ ! -e "$LAB" ]
+    [ ! -e "$CONFIG" ]
+    [ ! -e "$KNOWN" ]
+    path=$(cat "$T/askpass")
+    [ ! -e "${path%/*}" ]
+}
+
+@test "user-ssh-key:已有密碼登入成功，後續拒絕只算單台失敗" {
+    export EXPECTED=secret
+    echo '| short-d | - | `host-d.example.org` |' >> "$GUIDE"
+    echo "$NAME@$B: Permission denied (publickey,password)." > "$T/password-$B"
+    run shared remove <<< "$EXPECTED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"Permission denied"*"失敗 $B"* ]]
+    [ "$(wc -l < "$T/askpass")" -eq 3 ]
+}
+
+@test "user-ssh-key:金鑰不符不重試，不加入失敗主機，繼續其他主機" {
+    echo 'Host key verification failed.' > "$T/probe-$A"
+    cp "$KNOWN" "$T/known_hosts"
+    rm "$KNOWN"
+    run install_key
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"主機金鑰不符 $A，請找管理員"* && "$output" != *完成* ]]
+    [ "$(grep -hxF "$NAME@$A" "$T/log/"*.args | wc -l)" -eq 1 ]
+    [ "$(cat "$KNOWN")" = "$B ssh-ed25519 AAAA" ]
+    cmp "$KEY.pub" "$AUTH"
+    mv "$T/probe-$A" "$T/password-$A"
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"Host key verification failed"*"主機金鑰不符 $A，請找管理員"* ]]
+    [ ! -s "$AUTH" ]
+}
+
+@test "user-ssh-key:setup 混用發佈與手動核對，核對後嚴格探測再送密碼" {
+    echo "$A ssh-ed25519 BBBB" > "$T/known_hosts"
+    rm "$KNOWN"
+    touch "$T/accept-$B"
+    export EXPECTED=secret
+    run shared setup <<< "$EXPECTED"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"指紋 $B"*登入密碼* ]]
+    grep -qxF "UserKnownHostsFile=\"$T/known_hosts\"" "$T/log/1.args"
+    grep -qxF PreferredAuthentications=none "$T/log/2.args"
+    grep -qxF PreferredAuthentications=publickey "$T/log/3.args"
+    assert_password_login "$T/log/4.args"
+    for i in 3 4; do
+        grep -qxF StrictHostKeyChecking=yes "$T/log/$i.args"
+        run grep -F KnownHostsFile "$T/log/$i.args"
+        [ "$status" -eq 1 ]
+    done
+    grep -qxF "$A ssh-ed25519 BBBB" "$KNOWN"
+    grep -qxF "$B ssh-ed25519 AAAA" "$KNOWN"
+    cmp "$KEY.pub" "$AUTH"
+}
+
+@test "user-ssh-key:發佈檔是符號連結時不採用，指紋核對失敗不送密碼" {
+    mv "$KNOWN" "$T/keys"
+    ln -s "$T/keys" "$T/known_hosts"
+    echo 'Host key verification failed.' > "$T/verify-$A"
+    touch "$T/accept-$B"
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"失敗 $A，沒有確認主機指紋"* ]]
+    [ "$(wc -l < "$T/calls")" -eq 3 ]
+    grep -qxF "$NAME@$B" "$T/log/3.args"
+    assert_password_login "$T/log/3.args"
+}
+
+@test "user-ssh-key:遠端指令自己回報 Permission denied 時只算單台失敗，不說密碼錯誤" {
+    echo 'sh: cannot create authorized_keys: Permission denied' > "$T/password-$B"
+    export EXPECTED=secret
+    run shared setup <<< "$EXPECTED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"失敗 $B"* && "$output" != *登入密碼錯誤* ]]
+}
+
+@test "user-ssh-key:完整名稱含大寫而 ssh 回報小寫時，密碼錯誤仍只試一台" {
+    sed -i 's/host-a.example.org/HOST-A.Example.Org/; s/host-b.example.org/HOST-B.Example.Org/' "$GUIDE"
+    export EXPECTED=secret
+    for message in "$NAME@$A: Permission denied (publickey,password)." "Received disconnect from $A port 22:2: Too many authentication failures"; do
+        rm -f "$T/askpass"
+        echo "$message" > "$T/password-HOST-A.Example.Org"
+        run shared remove <<< "$EXPECTED"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *登入密碼錯誤或帳號沒有權限* ]]
+        [ "$(wc -l < "$T/askpass")" -eq 1 ]
+    done
+}
+
+@test "user-ssh-key:用 bash -x 執行也不印出共用密碼" {
+    export EXPECTED=secret-x
+    run bash -x "$SCRIPT" remove --guide "$GUIDE" --user "$NAME" --key "$KEY" --yes <<< "$EXPECTED"
+    [[ "$output" == *登入密碼* ]]
+    [[ "$output" != *"$EXPECTED"* ]]
+}
+
+old_name_config() {
+    mkdir -p "$HOME/.ssh/config.d"
+    for short in short-a Short-B; do
+        printf 'Host %s %s.old.example.org\n    HostName %s.old.example.org\n    User %s\n    IdentityFile "%s"\n    IdentitiesOnly yes\n\n' \
+            "$short" "$short" "$short" "$NAME" "$KEY"
+    done > "$LAB"
+    printf 'Host other %s\n    IdentityFile "%s-other"\n' "$C" "$KEY" >> "$LAB"
+}
+
+@test "user-ssh-key:完整名稱改過後重跑 setup，以短名稱取代舊區塊" {
+    old_name_config
+    run install_key
+    [ "$status" -eq 0 ]
+    run grep -F .old.example.org "$LAB"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^Host ' "$LAB")" -eq 3 ]
+    grep -qxF "Host other $C" "$LAB"
+}
+
+@test "user-ssh-key:完整名稱改過後 remove 沿用舊區塊的金鑰並清掉舊區塊" {
+    old_name_config
+    run interactive remove --user "$NAME" <<< y
+    [ "$status" -eq 0 ]
+    run grep -F .old.example.org "$LAB"
+    [ "$status" -eq 1 ]
+    grep -qxF "Host other $C" "$LAB"
 }

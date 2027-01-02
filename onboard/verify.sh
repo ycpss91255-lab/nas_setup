@@ -11,7 +11,7 @@ usage() {
   sudo bash verify.sh audit --admin NAME --subnet CIDR [--sudo-groups LIST]
 
   --name NAME          主機名稱
-  --nas NAS            NAS 名稱或 IP(校時)
+  --nas NAS            NAS 名稱或 IP(校時、NAS 資料夾的來源)
   --admin NAME         本機管理帳號
   --subnet CIDR        實驗室網段
   --sudo-groups LIST   可以 sudo 的 LDAP 群組,逗號分隔
@@ -19,6 +19,7 @@ usage() {
   --no-shared          這台不應該有共用資料夾
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
   --server-mode        檢查伺服器模式
+  --folders LIST       這台應該掛的 NAS 資料夾名稱,逗號分隔;缺少任何一個都列為問題
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --ldap-ca            LDAP 要用 CA 驗證 NAS 憑證(ldap/install-ldap-ca.sh check)
@@ -26,16 +27,17 @@ usage() {
   --rootless yes|no    yes(預設)= 用 ../ldap/install-rootless-docker.sh check 檢查(有 --ldap-user 時也檢查該帳號),
                        no = 這台不該有 rootless 設定
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
+  --device-group NAME  設備用的 LDAP 群組，預設留空不檢查。設定後出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,servermode,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
   - sudoers(/etc/sudoers 與它 include 的檔案)裡不存在或不是管理用的帳號、群組(User_Alias 會展開)
   - NOPASSWD、Defaults !authenticate
   - sssd 每個網域都要用 access_provider = simple,且 simple_allow_groups 或 simple_allow_users 至少一份非空
-  - Wi-Fi 群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers、docker socket 的 ACL
+  - Wi-Fi 群組或設備群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers
 TXT
     exit "${1:-1}"
@@ -44,7 +46,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; SERVER_MODE=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; DEVICE_GROUP=""; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; FOLDERS=""; SERVER_MODE=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -63,12 +65,14 @@ parse() {
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
             --server-mode) SERVER_MODE=1; shift ;;
+            --folders)     FOLDERS="${2:-}"; shift 2 ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --ldap-ca)     LDAP_CA=1; shift ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
             --rootless)    ROOTLESS="${2:?}"; shift 2 ;;
             --wifi-group)  WIFI_GROUP="${2:?}"; shift 2 ;;
+            --device-group) DEVICE_GROUP="${2:-}"; shift 2 ;;
             --everyone-group) EVERYONE_GROUP="${2:-}"; shift 2 ;;
             --password-login-ok) PASSWORD_LOGIN_OK=",${2:-},"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
@@ -372,6 +376,7 @@ audit_group_absent() {
 
 audit_wifi_group() {
     audit_group_absent "$WIFI_GROUP" "Wi-Fi 群組" 1
+    audit_group_absent "$DEVICE_GROUP" "設備群組" 1
     [ "${EVERYONE_GROUP,,}" = "${WIFI_GROUP,,}" ] || audit_group_absent "$EVERYONE_GROUP" "所有 LDAP 帳號都有的群組" 0
 }
 
@@ -400,13 +405,28 @@ check_ldap() {
     if [ "$LDAP_CA" -eq 1 ]; then r="$(result bash "$DIR/../ldap/install-ldap-ca.sh" check)" && ok "$r" || ng "$r"; fi
 }
 
+addrs() { { getent ahosts "$1" 2>/dev/null || true; } | awk '{print $1}' | sort -u; }
+
 check_folders() {
-    local m any=0
-    while read -r m; do
+    local m src f want host host_ips nas_ips live live_src live_addr nas="" any=0 have=","
+    if [ -n "$NAS" ]; then nas="$(ssh -G "$NAS" 2>/dev/null | awk '$1=="hostname"{print $2; exit}')" || true; nas="${nas:-$NAS}"; fi
+    while read -r m src; do
         any=1
+        [ "$m" != "/mnt/nas/${src##*:/}" ] || have+="${src##*:/},"
         ls "$m" >/dev/null 2>&1 || true
-        if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
-    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2}' /etc/fstab)
+        host="${src%%:/*}"; host_ips="$(addrs "$host")"; nas_ips="$host_ips"
+        [ -z "$nas" ] || [ "$host" = "$nas" ] || nas_ips="$(addrs "$nas")"
+        live="$(findmnt -rn -M "$m" -t nfs4,nfs -o SOURCE,OPTIONS 2>/dev/null | tail -1)" || true
+        live_src="${live%% *}"
+        live_addr="$(tr ', ' '\n\n' <<< "$live" | sed -n 's/^addr=//p')"
+        if [ -z "$live" ]; then ng "沒有掛載 $m"
+        elif [ -z "$host_ips" ] || [ -z "$nas_ips" ]; then ng "查不到 $([ -z "$host_ips" ] && echo "$host" || echo "$nas") 的位址,無法核對 $m 的來源"
+        elif ! grep -qxFf <(echo "$nas_ips") <<< "$host_ips"; then ng "/etc/fstab 的 $m 來源是 $host,不是設定的 NAS $nas"
+        elif [ "${live_src#*:}" = "${src#*:}" ] && grep -qxF -- "$live_addr" <<< "$host_ips" && grep -qxF -- "$live_addr" <<< "$nas_ips"; then ok "已掛載 $m"
+        else ng "$m 實際掛載的是 $live_src($live_addr),和 /etc/fstab 的 $src 或設定的 NAS 不同"; fi
+    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2, $1}' /etc/fstab)
+    IFS=, read -ra want <<< "$FOLDERS"
+    for f in "${want[@]}"; do [[ "$have" == *",$f,"* ]] || ng "/etc/fstab 沒有 NAS 資料夾 $f"; done
     if [ "$NO_FOLDERS" -eq 1 ]; then
         [ "$any" -eq 0 ] && ok "這台不掛 NAS 資料夾" || ng "這台不應該掛 NAS 資料夾,但 /etc/fstab 還有"
     else
@@ -502,9 +522,12 @@ here() {
     if ! skipped admin; then r="$(result bash "$DIR/admin-account.sh" check --user "$ADMIN" --subnet "$SUBNET")" && ok "$r" || ng "$r"; fi
     if ! skipped tailscale; then r="$(result bash "$DIR/remove-tailscale.sh" check)" && ok "$r" || ng "$r"; fi
     if ! skipped timesync && [ -n "$NAS" ]; then r="$(result bash "$DIR/time-sync.sh" check --server "$NAS")" && ok "$r" || ng "$r"; fi
+    if ! skipped apthold; then r="$(result bash "$DIR/apt-hold.sh" check)" && ok "$r" || ng "$r"; fi
+    if ! skipped language; then r="$(result bash "$DIR/language.sh" check)" && ok "$r" || ng "$r"; fi
     skipped ldap    || check_ldap
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
+    skipped dockergc || { r="$(result bash "$DIR/docker-gc.sh" check)" && ok "$r" || ng "$r"; }
     skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }
