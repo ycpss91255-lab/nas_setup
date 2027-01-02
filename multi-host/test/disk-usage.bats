@@ -9,17 +9,17 @@ setup_file() {
     start_hosts
     useradd -m -u 4001 du-alice
     useradd -m -u 4002 du-bob
-    echo 'du-alice:300000:65536' >> /etc/subuid
+    echo 'du-alice:40000:1000' >> /etc/subuid
     mb() { head -c "$(($1 * 1048576))" /dev/urandom > "$2"; }
     mb 3 /home/du-alice/data
     chown du-alice /home/du-alice/data
     mb 1 /home/du-alice/root-owned
     ln /home/du-alice/data /home/du-alice/hardlink
     mkdir -p "$RL/4001" "$RL/4002" /srv/du /var/tmp/du /var/lib/docker/du /var/lib/rancher/du
-    mb 5 "$RL/4001/layer"; chown 300999 "$RL/4001/layer"
+    mb 5 "$RL/4001/layer"; chown 40999 "$RL/4001/layer"
     mb 2 "$RL/4002/layer"
     mb 4 /srv/du/alice; chown du-alice /srv/du/alice
-    mb 1 /var/tmp/du/sub; chown 300005 /var/tmp/du/sub
+    mb 1 /var/tmp/du/sub; chown 40005 /var/tmp/du/sub
     mb 6 /srv/du/gone; chown 5555 /srv/du/gone
     mb 7 /srv/du/system; chown 500 /srv/du/system
     mb 8 /var/lib/docker/du/layer; chown du-bob /var/lib/docker/du/layer
@@ -46,7 +46,7 @@ mib() { awk -F '\t' -v u="$1" -v f="$2" '$1=="DU" && $2==u {printf "%d\n", $f/10
     [ "$(mib du-bob 4)" = 2 ]
     [ "$(mib du-bob 5)" = 0 ]
     [ "$(mib 5555 5)" = 6 ]
-    ! awk -F '\t' '$1=="DU"{print $2}' <<< "$output" | grep -qxE 'root|500|300005|300999' || false
+    ! awk -F '\t' '$1=="DU"{print $2}' <<< "$output" | grep -qxE 'root|500|40005|40999' || false
     grep -qx $'DU-END\t0' <<< "$output"
 }
 

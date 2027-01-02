@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+
+UI_LANG=en
+t() { if [ "$UI_LANG" = zh ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+say() { t "$1" "$2"; echo; }
+
+detect_lang() {
+    local lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$lang" in
+        ''|C|C.*|POSIX) ;;
+        *) [ -z "${LANGUAGE:-}" ] || lang="${LANGUAGE%%:*}" ;;
+    esac
+    case "$lang" in [zZ][hH]*) UI_LANG=zh ;; esac
+}
+
+usage() {
+    if [ "$UI_LANG" = zh ]; then
+        cat <<'TXT'
+用法:bash multi-host/disk-usage.sh (--hosts 主機,... | --hosts-file 檔案) [選項]
+
+列出每台主機上各使用者用掉的本機磁碟空間。唯讀，不刪不改任何檔案。
+
+  --hosts 主機,...        要查的主機，可重複
+  --hosts-file 檔案       主機清單檔，可重複
+  --only 名稱,...         只查清單裡的這幾台
+  --user 帳號             SSH 登入帳號(要有 sudo 權限)
+  --password-file 檔案    sudo 密碼檔(權限 600 或 400)，省略時當場詢問
+  --jobs 數量             同時查幾台，預設 5
+  --lang zh|en            顯示語言，預設跟系統語言相同，中文以外用英文
+TXT
+    else
+        cat <<'TXT'
+Usage: bash multi-host/disk-usage.sh (--hosts host,... | --hosts-file file) [options]
+
+Show how much local disk space each user takes on every host. Read only: nothing is deleted or changed.
+
+  --hosts host,...        hosts to check, repeatable
+  --hosts-file file       file with a list of hosts, repeatable
+  --only name,...         only these hosts from the list
+  --user name             SSH login account (needs sudo)
+  --password-file file    sudo password file (mode 600 or 400); asked for when omitted
+  --jobs n                hosts checked at the same time, default 5
+  --lang zh|en            output language, default: system language, English unless it is Chinese
+TXT
+    fi
+}
+
+scan() {
+    local cat="$1" uid="$2" path="$3"
+    shift 3
+    find "$path" -ignore_readdir_race -xdev "$@" -printf "$cat $uid %y %n %D:%i %b\n" 2>/dev/null || echo E
+}
+
+literal() { sed 's/[][\\*?]/\\&/g' <<< "$1"; }
+
+walk() {
+    local rootless=/var/lib/rootless-docker dir uid root path target
+    local -a homes=() skip=() mounts=() prune=()
+    for dir in /home/*; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+        uid="$(stat -c %u -- "$dir")" || continue
+        [ "$uid" -ge 1000 ] && [ "$uid" -ne 65534 ] || continue
+        homes+=("$dir")
+        scan h "$uid" "$dir"
+    done
+    for dir in "$rootless"/[0-9]*; do
+        [ -d "$dir" ] && [[ "${dir##*/}" =~ ^[0-9]+$ ]] || continue
+        scan r "${dir##*/}" "$dir"
+    done
+    while IFS= read -r target; do
+        mounts+=("$(printf '%b' "$target")")
+    done < <(findmnt -rn -o TARGET)
+    skip=("${homes[@]}" "$rootless" /var/lib/docker /var/lib/containerd /var/lib/rancher /var/lib/kubelet)
+    while IFS= read -r root; do
+        prune=()
+        for path in "${skip[@]}" "${mounts[@]}"; do
+            if [ "$path" != "$root" ] || [[ " ${skip[*]} " == *" $path "* ]]; then
+                prune+=(-path "$(literal "$path")" -prune -o)
+            fi
+        done
+        scan o %U "$root" "${prune[@]}"
+    done < <({
+        echo /
+        findmnt -rn -o FSROOT,TARGET -t ext2,ext3,ext4,xfs,btrfs,zfs,f2fs | while read -r path target; do
+            if [ "$path" = / ]; then printf '%b\n' "$target"; fi
+        done
+    } | sort -u)
+}
+
+owner_of() {
+    local uid="$1" name start count
+    if [ "$uid" -ge 1000 ] && { [ "$uid" -lt 61184 ] || [ "$uid" -gt 65534 ]; }; then
+        name="$(getent passwd "$uid" | cut -d: -f1)"
+        if [ -n "$name" ]; then echo "$name"; return; fi
+    fi
+    while IFS=: read -r name start count; do
+        if [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$start" ] && [ "$uid" -lt $((start + count)) ]; then
+            if [[ "$name" =~ ^[0-9]+$ ]]; then owner_of "$name"; else echo "$name"; fi
+            return
+        fi
+    done < <(cat /etc/subuid 2>/dev/null)
+    if [ "$uid" -ge 1000 ] && { [ "$uid" -lt 61184 ] || [ "$uid" -gt 65534 ]; }; then echo "$uid"; fi
+}
+
+collect() {
+    [ "$EUID" -eq 0 ] || { say "Root is required" "需要 root" >&2; return 1; }
+    renice -n 19 -p $$ > /dev/null 2>&1
+    ionice -c3 -p $$ > /dev/null 2>&1
+    local cat uid bytes name bad=0
+    local -A home=() rootless=() other=() seen=()
+    while read -r cat uid bytes; do
+        if [ "$cat" = E ]; then bad=1; continue; fi
+        name="$(owner_of "$uid")"
+        [ -n "$name" ] || continue
+        seen[$name]=1
+        case $cat in
+            h) home[$name]=$((${home[$name]:-0} + bytes)) ;;
+            r) rootless[$name]=$((${rootless[$name]:-0} + bytes)) ;;
+            o) other[$name]=$((${other[$name]:-0} + bytes)) ;;
+        esac
+    done < <(walk | awk '
+        $1 == "E" { bad = 1; next }
+        $3 != "d" && $4 > 1 { if ($5 in linked) next; linked[$5] = 1 }
+        { sum[$1 " " $2] += $6 * 512 }
+        END { for (k in sum) printf "%s %.0f\n", k, sum[k]; if (bad) print "E" }')
+    for name in "${!seen[@]}"; do
+        printf 'DU\t%s\t%s\t%s\t%s\n' "$name" "${home[$name]:-0}" "${rootless[$name]:-0}" "${other[$name]:-0}"
+    done
+    printf 'DU-END\t%s\n' "$bad"
+}
+
+size() { numfmt --to=iec-i --suffix=B --round=nearest "$1"; }
+
+report() {
+    local host user h r o total bad failed='' partial=''
+    local -A sum=()
+    local rows
+    rows="$(t $'Host\tUser\tHome\tRootless Docker\tOther\tTotal' $'主機\t使用者\t家目錄\trootless Docker\t其他\t合計')"
+    for host in "${MH_ORDER[@]}"; do
+        bad="$(awk -F '\t' '$1 == "DU-END" { print $2 }' "$MH_LOG_DIR/$host.log" 2>/dev/null)"
+        if [ "${MH_STATE[$host]}" != ok ] || [ -z "$bad" ]; then failed+=" $host"; continue; fi
+        [ "$bad" = 0 ] || partial+=" $host"
+        while IFS=$'\t' read -r total user h r o; do
+            sum[$user]=$((${sum[$user]:-0} + total))
+            rows+=$'\n'"$host"$'\t'"$user"$'\t'"$(size "$h")"$'\t'"$(size "$r")"$'\t'"$(size "$o")"$'\t'"$(size "$total")"
+        done < <(awk -F '\t' -v OFS='\t' '$1 == "DU" { printf "%.0f\t%s\t%s\t%s\t%s\n", $3 + $4 + $5, $2, $3, $4, $5 }' "$MH_LOG_DIR/$host.log" | sort -t $'\t' -k1,1nr -k2,2)
+    done
+    LC_ALL=C.UTF-8 column -t -s $'\t' <<< "$rows"
+    if [ ${#sum[@]} -gt 0 ]; then
+        echo
+        {
+            t $'User\tTotal on all hosts' $'使用者\t全部主機合計'
+            echo
+            for user in "${!sum[@]}"; do printf '%s\t%s\n' "${sum[$user]}" "$user"; done | sort -t $'\t' -k1,1nr -k2,2 |
+                while IFS=$'\t' read -r total user; do printf '%s\t%s\n' "$user" "$(size "$total")"; done
+        } | LC_ALL=C.UTF-8 column -t -s $'\t'
+    fi
+    echo
+    say "Local disks only: home folders on the NAS and system-owned data (system Docker, k3s) are not counted." \
+        "只算本機磁碟:NAS 上的家目錄和系統的資料(系統 Docker、k3s)沒有算在內。"
+    if [ -n "$partial" ]; then
+        say "Some files could not be read, numbers may be too low:$partial" "有檔案讀不到，數字可能偏低:$partial" >&2
+    fi
+    if [ -n "$failed" ]; then
+        say "Not collected:$failed (logs: $MH_LOG_DIR)" "沒有查到:$failed(紀錄:$MH_LOG_DIR)" >&2
+        return 1
+    fi
+}
+
+main() {
+    local -a args=()
+    local self root rc=0 original
+    detect_lang
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --lang)
+                case ${2-} in
+                    en|zh) UI_LANG=$2 ;;
+                    *) say "--lang takes en or zh" "--lang 要接 en 或 zh" >&2; return 2 ;;
+                esac
+                shift 2 ;;
+            -h|--help) usage; return 0 ;;
+            --hosts|--hosts-file|--only|--user|--password-file|--jobs)
+                [ $# -ge 2 ] || { usage >&2; return 2; }
+                args+=("$1" "$2"); shift 2 ;;
+            *) usage >&2; return 2 ;;
+        esac
+    done
+    [[ " ${args[*]} " == *" --hosts"* ]] || { usage >&2; return 2; }
+    self="$(readlink -f "${BASH_SOURCE[0]}")"
+    root="$(dirname "$self")"
+    source "$root/multi-host.sh" || return 1
+    original="$(declare -f mh_ask_password)"
+    eval "du_${original}"
+    mh_ask_password() { du_mh_ask_password "$1" "$(t 'sudo password: ' 'sudo 密碼：')"; }
+    MH_LOG_DIR="$(mktemp -d)" || return 1
+    MH_ORDER=()
+    mh_cli run --sudo --yes --root "$root" "${args[@]}" "$self" --collect > "$MH_LOG_DIR/run.txt" 2>&1 || rc=$?
+    if [ ${#MH_ORDER[@]} -eq 0 ]; then
+        cat "$MH_LOG_DIR/run.txt" >&2
+        rm -rf "$MH_LOG_DIR"
+        return "${rc:-1}"
+    fi
+    if report; then rm -rf "$MH_LOG_DIR"; else return 1; fi
+}
+
+if [ "${1-}" = --collect ]; then
+    collect
+else
+    main "$@"
+fi
