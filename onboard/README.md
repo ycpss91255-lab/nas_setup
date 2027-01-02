@@ -28,6 +28,7 @@
   - [升級 Ubuntu 版本](#升級-ubuntu-版本)
   - [管理帳號的維護](#管理帳號的維護)
   - [舊的本機帳號與孤兒設定](#舊的本機帳號與孤兒設定)
+  - [NAS 改名後更新主機設定](#nas-改名後更新主機設定)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [依 CSV 對齊登入與 sudo 權限](#依-csv-對齊登入與-sudo-權限)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
@@ -517,6 +518,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `SSH_IDENTITY` | 登入用的私鑰(可省略，用 ssh 設定) |
 | `TIMEZONE` | 時區，預設 `Asia/Taipei` |
 | `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛;兩個都是 `none` 時不安裝，原本有設定就移除 |
+| `SHARED_GROUPS` | `資料夾:群組`,逗號分隔;只有該群組成員登入時建立那個共用資料夾的連結([說明](../ldap/README.md#依群組建立連結--shared-group))。空白 = 保留主機上原本的 |
 | `SKIP` | 所有機器都跳過的步驟 |
 | `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號(可省略) |
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
@@ -536,6 +538,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_DOCKER` | `remove`(預設,拿掉 LDAP 群組的 socket ACL)、`skip`;`install` 已不提供(#64) |
 | `CLASS_<類別>_ROOTLESS` | `yes`(預設)= 裝 rootless docker,`no` = 不裝,有設定就移除 |
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
+| `CLASS_<類別>_SHARED_GROUPS` | 覆蓋全域的 `SHARED_GROUPS` |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
 | `CLASS_<類別>_OFFLINE_DAYS` | 連不到 NAS 時 LDAP 帳號離線登入的期限天數(交給 `install-sssd-ldap.sh --offline-days`)。沒設 = 30 天,`0` = 不過期(場域主機) |
@@ -899,6 +902,20 @@ sudo bash onboard/cleanup-orphans.sh here [--dry-run]
 - 原檔備份在 `/root/backup-<日期>/`(同一天已經有的話加上時間)。這兩支腳本的備份都不是 `*.bak-<日期>`:sudoers.d 裡的備份檔會被當成「不會載入的檔案」。
 - 這台用 sss 查帳號時,要 sssd 在跑而且 `sssctl domain-status -o` 每個網域都是 Online 才刪;不能確認(sssd 沒在跑、網域離線、沒有 `sssctl`)就只列出、不刪,結束碼非零。LDAP 離線時帳號、群組查不到,會被誤判成孤兒。
 - `check` 有發現時結束碼非零。
+
+### NAS 改名後更新主機設定
+
+NAS 多了新名稱、位址不變時，用 [nas-name.sh](nas-name.sh) 把主機設定裡的舊名稱換成新名稱。DNS 和 NAS 的憑證要先有新名稱，新舊名稱要指向同一個位址。
+
+```bash
+sudo bash onboard/nas-name.sh check --from <舊完整名稱> --to <新完整名稱>
+sudo bash onboard/nas-name.sh here --from <舊完整名稱> --to <新完整名稱>
+```
+
+- 會改 fstab、NAS 資料夾、sssd、rsyslog 和校時設定，並重新啟動有改到的服務。LDAP base 不動。
+- 任何一步失敗就還原設定。要換回來，把 `--from` 和 `--to` 對調再跑一次。
+- 有其他人登入、有使用者的服務或容器在跑(含登出後的 rootless docker)或掛載使用中時，不卸載，結束碼是 `3`。下次重新開機後就會用新名稱。只想改設定檔就加 `--no-remount`。
+- NAS 上的資料夾要在各自獨立的檔案系統(QNAP 的共用資料夾就是)。放在同一個檔案系統時，逐一重新掛載仍會顯示舊名稱，`here` 會停下並還原；先加 `--no-remount` 改設定，再重新開機。
 
 ### 多台主機一致性稽核
 
