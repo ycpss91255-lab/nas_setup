@@ -47,7 +47,7 @@ def disks(facts):
 
 
 def nvidia(facts):
-    return [g for g in facts.get("gpu", []) if "NVIDIA" in g]
+    return facts.get("nvidia", []) + [g for g in facts.get("gpu", []) if "NVIDIA" in g]
 
 
 def gpu(facts):
@@ -58,7 +58,7 @@ def gpu(facts):
         if found:
             cards.append(f"{name}（{int(found[1]) / 1024:.0f} GiB）")
         elif name.startswith(("Orin", "NVIDIA GB")):
-            cards.append(f"{name}（和主記憶體共用）")
+            cards.append(f"NVIDIA {name.removeprefix('NVIDIA ')}（和主記憶體共用）")
         else:
             cards.append(name)
     return "、".join(cards) or "無 NVIDIA GPU"
@@ -125,7 +125,7 @@ def ports(facts):
     if value == "open":
         return "目前沒有限制"
     if re.fullmatch(r"[\d,-]+", value):
-        return f"只開放 {value}"
+        return f"使用者服務只開放 {value}"
     if value:
         return f"有防火牆規則（{value}）"
     return MISSING
@@ -215,9 +215,12 @@ def user_doc(label, names, facts, nodes, domain):
     if gpu_hosts:
         x86 = [n for n in gpu_hosts if one(facts[n], "arch") == "x86_64"]
         arm = [n for n in gpu_hosts if n not in x86]
+        ready = [n for n in x86 if one(facts[n], "cdi") == "yes"]
         text = f"有 NVIDIA GPU 的主機：{'、'.join(gpu_hosts)}。GPU 沒有分配給個人，用之前先看有沒有人在用。\n\n"
         if x86:
-            text += code("nvidia-smi") + "\n\n在容器裡使用 GPU：\n\n"
+            text += code("nvidia-smi")
+        if ready:
+            text += f"\n\n在容器裡使用 GPU（{'、'.join(ready)}）：\n\n"
             text += code("docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L")
         if arm:
             text += (f"\n\n- {'、'.join(arm)} 是 ARM 架構，x86 的映像檔不能直接用。"
@@ -258,7 +261,7 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code):
     classes = table(["runner 類別", "最少", "最多"], runners) if runners else MISSING
     services = table(["主機", "對外 port", "系統 docker", "個人 docker", "自動升級", "docker 定期清理", "開機目標"],
                      [[n, ports(facts[n]), one(facts[n], "docker_system"), one(facts[n], "rootless"),
-                       "停用" if one(facts[n], "auto_upgrade") == "0" else "啟用",
+                       {"0": "停用", "1": "啟用"}.get(one(facts[n], "auto_upgrade"), MISSING),
                        one(facts[n], "docker_gc") or "無", one(facts[n], "target")] for n in names])
     folder = table(["路徑", "NAS 資料夾", "誰能用", "哪幾台"], links(names, facts))
     ldap = "bash ldap/ldap-user.sh --nas <NAS> --domain <LDAP 網域>"
@@ -304,9 +307,12 @@ def main():
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--admin-code", default="admin")
     args = parser.parse_args()
+    mapping = [tuple(line.split("=", 1)) for line in pathlib.Path(args.map).read_text().splitlines() if line]
+    bad = [e for e in mapping if len(e) != 2 or not re.fullmatch(r"[a-z0-9-]+", e[0])]
+    if bad:
+        sys.exit(f"錯誤:對照檔格式不對:{bad[0][0]}")
     every = [line.split()[0] for line in pathlib.Path(args.hosts).read_text().splitlines()
              if line.strip() and not line.startswith("#")]
-    mapping = [tuple(line.split("=", 1)) for line in pathlib.Path(args.map).read_text().splitlines() if line]
     store = pathlib.Path(args.facts)
     facts = {n: read_facts(store / n) for n in every if (store / n).is_file()}
     nodes, runners = {}, []
@@ -325,7 +331,8 @@ def main():
             continue
         names = [n for n in every if n in facts and group in groups_of(facts[n], "allow")]
         if not names:
-            sys.exit(f"錯誤:代號 {label} 沒有可列出的主機")
+            docs[label] = f"# 實驗室主機使用說明\n\n`{label}` 群組目前沒有可以登入的主機。\n"
+            continue
         docs[label] = user_doc(label, names, facts, nodes, args.domain)
     for label, text in docs.items():
         target = pathlib.Path(args.out) / label

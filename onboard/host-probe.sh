@@ -15,10 +15,12 @@ p threads "$(nproc)"
 awk '/^MemTotal:/ { printf "mem_gib\t%.0f\n", $2 / 1048576 }' /proc/meminfo
 lsblk -bdno NAME,SIZE,ROTA,TRAN | awk '$1 !~ /^(loop|zram|ram|sr)|boot[0-9]$|rpmb$/ && $2 > 0 { printf "disk\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }'
 gpu=$(one timeout 20 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)
-if [ -z "$gpu" ]; then
-    gpu=$(one lspci | sed -n 's/^.* \(VGA compatible\|3D\|Display\) controller: //p')
+if [ -n "$gpu" ]; then
+    printf '%s\n' "$gpu" | while read -r v; do p nvidia "$v"; done
+else
+    one lspci | sed -n 's/^.* \(VGA compatible\|3D\|Display\) controller: //p' | while read -r v; do p gpu "$v"; done
 fi
-printf '%s\n' "$gpu" | while read -r v; do [ -z "$v" ] || p gpu "$v"; done
+if [ -s /var/run/cdi/nvidia.yaml ] || [ -s /etc/cdi/nvidia.yaml ]; then p cdi yes; else p cdi no; fi
 cat /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf 2>/dev/null | awk '
     /^[[:space:]]*simple_allow_groups[[:space:]]*=/ {
         sub(/^[^=]*=[[:space:]]*/, "")
@@ -26,7 +28,8 @@ cat /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf 2>/dev/null | awk '
         gsub(/[[:space:]]*,[[:space:]]*/, ",")
         groups = $0
     }
-    END { if (length(groups)) printf "allow\t%s\n", groups }
+    /^[[:space:]]*simple_deny_(users|groups)[[:space:]]*=[[:space:]]*[^[:space:]]/ { deny = 1 }
+    END { if (length(groups) && !deny) printf "allow\t%s\n", groups }
 '
 p sudo "$(one sed -n 's/^%\([^[:space:]]*\)[[:space:]].*ALL.*/\1/p' /etc/sudoers.d/* | sort -u | paste -sd,)"
 p user_mem "$(one systemctl show user.slice -p MemoryMax --value)"

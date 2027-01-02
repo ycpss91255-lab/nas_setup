@@ -1133,7 +1133,7 @@ bash onboard/host-guide.sh run --config ~/host-guide/config
 
 - `--dry-run` 需要目的地已經存在(第一次發佈前不能用)。
 - 管理用電腦要有 docker(轉 PDF)。不在本機轉時,分開執行 `collect`、`build --pdf-cmd`、`publish`。
-- 連不上的主機沿用 `FACTS` 裡上次讀到的資料(文件上的日期會反映);從沒讀到的主機只在管理者文件列為「未確認」。
+- 讀不到的主機不沿用舊資料(權限可能已經改過):一般使用者文件不列出,管理者文件列為「未確認」。修好後重跑。
 - File Station 看得到資料夾名稱,但打不開沒有權限的資料夾。
 
 ### 測試

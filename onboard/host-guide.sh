@@ -14,7 +14,7 @@ usage() {
   bash host-guide.sh publish --out DIR --map FILE --nas DEST --dest DIR --gid-host DEST [--admin-group NAME] [--dry-run|--diff]
   bash host-guide.sh run --config FILE [--dry-run]
 
-  collect  主機清單每行「主機名稱 ssh目的地」，唯讀讀取後每台寫一個檔。連不上的保留舊檔，結束碼 3。
+  collect  主機清單每行「主機名稱 ssh目的地」，唯讀讀取後每台寫一個檔。讀不到的不沿用舊檔，結束碼 3。
            --cluster-host 指定 k3s 控制節點，另外讀取節點和 runner 狀態。
   build    對照檔每行「代號=群組」。代號 admin(或 --admin-code)產生管理者文件，其他代號只列該群組能登入的主機。
   publish  用 ssh-guide.sh 把各代號的 README.md 和 README.pdf 發佈到 NAS。
@@ -89,6 +89,7 @@ collect() {
         if result=$(remote_root "$target" "$probe") && [[ $result == *$'\nallow\t'* ]]; then
             printf '%s\n' "$result" > "$facts/$name"
         else
+            rm -f -- "${facts:?}/${name:?}"
             echo "略過 $name:連線失敗或讀不到可登入群組" >&2
             status=3
         fi
@@ -97,6 +98,7 @@ collect() {
         if result=$(remote_root "$cluster" "$cluster_probe"); then
             printf '%s\n' "$result" > "$facts/_cluster"
         else
+            rm -f -- "${facts:?}/_cluster"
             echo "略過 CI 叢集:讀取失敗" >&2
             status=3
         fi
@@ -168,7 +170,7 @@ run_all() {
     [[ $dest == /*[!/]* ]] || die "DEST 必須是絕對路徑"
     work=$(mktemp -d)
     out=$work/out
-    collect || { [[ $? == 3 ]] || exit 1; echo "有主機沒讀到，沿用上次的資料" >&2; }
+    collect || { [[ $? == 3 ]] || exit 1; echo "有主機沒讀到，一般使用者文件不列出這些主機" >&2; }
     docker build -q -t "$image" "$here/../radius/client/pdf" >/dev/null
     pdf="docker run --rm -i --network none $image"
     build
