@@ -14,10 +14,10 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
-    for u in fieldop opsadmin; do userdel -r "$u" 2>/dev/null || true; done
+    for u in fieldop opsadmin acme-admin acme-dep oldadm olddep; do userdel -r "$u" 2>/dev/null || true; done
     groupdel docker 2>/dev/null || true
-    groupdel fieldop 2>/dev/null || true
-    rm -f /var/lib/systemd/linger/fieldop /etc/ssh/sshd_config.d/*field-account* /etc/ssh/sshd_config.d/50-opsadmin.conf* /etc/ssh/sshd_config.d/10-test.conf
+    for u in fieldop acme-admin acme-dep oldadm olddep; do groupdel "$u" 2>/dev/null || true; done
+    rm -f /var/lib/systemd/linger/fieldop /etc/ssh/sshd_config.d/*field-account* /var/lib/systemd/linger/acme-dep /var/lib/systemd/linger/olddep /etc/ssh/sshd_config.d/50-opsadmin.conf* /etc/ssh/sshd_config.d/10-test.conf
     restore "$T/sshd_config.orig" /etc/ssh/sshd_config
     common_teardown
 }
@@ -294,6 +294,30 @@ deploy_stubs() {
         [ "$status" -ne 0 ]
         [[ "$output" == *"$g"* ]]
         gpasswd -d fieldop "$g"
+    done
+}
+
+@test "field-account:換一組帳號名稱,建新的、移除舊的,新的照常通過" {
+    deploy_stubs
+    printf 'Test-pw-1234\n' > "$T/pw"; chmod 600 "$T/pw"
+    ROLE=admin s add --user oldadm --pubkey "$T/key.pub" --password-file "$T/pw"
+    s add --user olddep --pubkey "$T/other.pub"
+    ROLE=admin s add --user acme-admin --pubkey "$T/key.pub" --password-file "$T/pw"
+    s add --user acme-dep --pubkey "$T/other.pub"
+    ROLE=admin s remove --user oldadm
+    s remove --user olddep
+    ROLE=admin run s check --user acme-admin --pubkey "$T/key.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    run s check --user acme-dep --pubkey "$T/other.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for u in acme-admin acme-dep; do
+        grep -qx "Match User $u" "/etc/ssh/sshd_config.d/60-field-account-$u.conf"
+    done
+    for u in oldadm olddep; do
+        ! id "$u" 2>/dev/null || false
+        [ ! -e "/etc/ssh/sshd_config.d/60-field-account-$u.conf" ]
     done
 }
 
