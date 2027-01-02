@@ -297,3 +297,80 @@ assert len(find("item.update", itemid="82", name="Node exporter TCP", delay="1m"
 assert not any(t["description"].startswith("Host down:") for t in find("trigger.create"))'
     check_host_down_trigger "find('trigger.update', triggerid='83')"
 }
+
+gpu_templates() {
+    export FAKE_GPU_TEMPLATES='{"GPU NVIDIA by Prom": "201", "GPU Jetson by Prom": "202", "GPU NVIDIA unified memory by Prom": "203"}'
+}
+
+write_gpu_node() {
+    printf 'admins lab-admins super\nteam team-a .*\n' > "$ACCESS_FILE"
+    printf -- "- targets: ['192.0.2.22:9100']\n  labels: {host: big-1%s}\n" "$1" > "$NODES_FILE"
+}
+
+existing_gpu_host() {
+    export FAKE_HOSTS="[{\"hostid\": \"501\", \"host\": \"big-1\", \"hostgroups\": [], \"macros\": [], \"parentTemplates\": [{\"templateid\": \"10\"}, {\"templateid\": \"11\"}, {\"templateid\": \"$1\"}]}]"
+}
+
+items_of="def items(t):
+    return {p['key_']: p for p in find('item.create', hostid=t)}"
+
+@test "共享記憶體 NVIDIA 機型的 GPU 記憶體用系統記憶體算,其他數值照舊抓 exporter" {
+    gpu_templates
+    write_gpu_node ', gpu: nvidia-unified'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "$items_of
+u=items('203'); n=items('201')
+total='last(//vm.memory.total[node_exporter])'
+assert u['gpu.memory.total']['type']=='15' and u['gpu.memory.total']['params']==total, u['gpu.memory.total']
+assert u['gpu.memory.used']['type']=='15' and u['gpu.memory.used']['params']==total+'-last(//vm.memory.available[node_exporter])', u['gpu.memory.used']
+for k in ('gpu.memory.total','gpu.memory.used'):
+    assert u[k]['value_type']==n[k]['value_type'] and u[k]['units']=='B' and u[k]['delay']=='1m', u[k]
+    assert n[k]['type']=='18' and 'nvidia_smi_memory' in n[k]['preprocessing'][0]['params'], n[k]
+for k in ('gpu.utilization','gpu.temperature','gpu.power'):
+    assert u[k]['preprocessing']==n[k]['preprocessing'], k
+h=find('host.create', host='big-1')[0]
+assert {'templateid':'203'} in h['templates'] and {'templateid':'201'} not in h['templates'], h
+assert not [m for m in h['macros'] if m['macro']=='{\$GPU_EXPORTER_PORT}'], h"
+}
+
+@test "共享記憶體機型標明 shared,獨立顯卡標 dedicated,群組儀表板用文字欄顯示" {
+    gpu_templates
+    printf 'admins lab-admins super\nteam team-a .* dashboard\n' > "$ACCESS_FILE"
+    printf -- "- targets: ['192.0.2.22:9100']\n  labels: {host: big-1, gpu: nvidia-unified}\n" > "$NODES_FILE"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "$items_of
+for t,kind in (('201','dedicated'),('202','shared'),('203','shared')):
+    i=items(t)['gpu.memory.type']
+    assert i['name']=='GPU memory type' and i['value_type']=='1', i
+    assert i['preprocessing'][0]['params']=='return \\'%s\\';' % kind, i
+assert not items('201')['gpu.memory.used'].get('description'), items('201')['gpu.memory.used']
+top=find('dashboard.create', name='Nodes: team')[0]['pages'][0]['widgets'][0]
+f={x['name']:x['value'] for x in top['fields']}
+n=[k.split('.')[1] for k,v in f.items() if k.endswith('.item') and v=='GPU memory type']
+assert len(n)==1, f
+assert f.get('columns.%s.display_value_as' % n[0])=='1', f
+assert [k for k in f if k.endswith('.display_value_as')]==['columns.%s.display_value_as' % n[0]], f"
+}
+
+@test "既有主機改成共享記憶體機型時不清除舊 GPU 範本的 item 與歷史" {
+    gpu_templates
+    write_gpu_node ', gpu: nvidia-unified'
+    existing_gpu_host 201
+    run_setup
+    [ "$status" -eq 0 ]
+    q "u=find('host.update', hostid='501')[0]
+assert {'templateid':'203'} in u['templates'] and {'templateid':'201'} not in u['templates'], u
+assert 'templates_clear' not in u, u"
+}
+
+@test "拿掉 gpu 標籤仍清除 GPU 範本" {
+    gpu_templates
+    write_gpu_node ''
+    existing_gpu_host 203
+    run_setup
+    [ "$status" -eq 0 ]
+    q "u=find('host.update', hostid='501')[0]
+assert u['templates_clear']==[{'templateid':'203'}], u"
+}
