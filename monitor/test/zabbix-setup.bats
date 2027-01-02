@@ -334,20 +334,24 @@ assert {'templateid':'203'} in h['templates'] and {'templateid':'201'} not in h[
 assert not [m for m in h['macros'] if m['macro']=='{\$GPU_EXPORTER_PORT}'], h"
 }
 
-@test "共享記憶體機型標明 shared,獨立顯卡沒有這個 item,群組儀表板有對應欄位" {
+@test "共享記憶體機型標明 shared,獨立顯卡標 dedicated,群組儀表板用文字欄顯示" {
     gpu_templates
     printf 'admins lab-admins super\nteam team-a .* dashboard\n' > "$ACCESS_FILE"
     printf -- "- targets: ['192.0.2.22:9100']\n  labels: {host: big-1, gpu: nvidia-unified}\n" > "$NODES_FILE"
     run_setup
     [ "$status" -eq 0 ]
     q "$items_of
-for t in ('202','203'):
+for t,kind in (('201','dedicated'),('202','shared'),('203','shared')):
     i=items(t)['gpu.memory.type']
     assert i['name']=='GPU memory type' and i['value_type']=='1', i
-    assert 'shared' in i['preprocessing'][0]['params'], i
-assert 'gpu.memory.type' not in items('201'), items('201').keys()
+    assert i['preprocessing'][0]['params']=='return \\'%s\\';' % kind, i
+assert not items('201')['gpu.memory.used'].get('description'), items('201')['gpu.memory.used']
 top=find('dashboard.create', name='Nodes: team')[0]['pages'][0]['widgets'][0]
-assert 'GPU memory type' in fields(top, 'columns.'), top"
+f={x['name']:x['value'] for x in top['fields']}
+n=[k.split('.')[1] for k,v in f.items() if k.endswith('.item') and v=='GPU memory type']
+assert len(n)==1, f
+assert f.get('columns.%s.display_value_as' % n[0])=='1', f
+assert [k for k in f if k.endswith('.display_value_as')]==['columns.%s.display_value_as' % n[0]], f"
 }
 
 @test "既有主機改成共享記憶體機型時不清除舊 GPU 範本的 item 與歷史" {
