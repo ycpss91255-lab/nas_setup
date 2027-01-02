@@ -263,6 +263,9 @@ STUB
     run_diff onboard/apt-hold.sh
     grep -qx 'vm=true' results
     rm results
+    run_diff onboard/restore-state.sh
+    grep -qx 'vm=true' results
+    rm results
     run_diff dns/Corefile.example
     grep -qx 'vm=false' results
 }
