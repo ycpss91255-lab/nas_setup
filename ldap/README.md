@@ -708,9 +708,9 @@ bash ldap-user.sh --help
 
 在 Linux 管理電腦的 repo 根目錄執行。正式 NAS 請看 [QTS 網頁還原步驟](WORKFLOW.md#從每週備份還原-ldap-資料庫)，尚未在 NAS 上實測。以下用新 OpenLDAP 容器演練。
 
-準備 Docker，電腦要是 x86-64(ARM 主機無法建置讀取備份用的 BDB 4.8)。第一次建置 `backup/drill` 映像檔需要網路，轉檔容器不接網路。下列範例的 `ldap-test` 是已啟動的容器，要有 Bash、tar、ldap-utils，並讓 slapd 監聽容器內的 `ldapi:///`。搜尋基底要和備份相同。目標只能有搜尋基底和空的組織單位，演練期間停止其他寫入。
+準備 Docker，電腦要是 x86-64(ARM 主機無法建置讀取備份用的 BDB 4.8)。第一次建置 `backup/drill` 映像檔需要網路，轉檔容器不接網路。下列範例的 `ldap-test` 是已啟動的容器，要有 Bash、tar、ldap-utils，並讓 slapd 監聽容器內的 `ldapi:///`。搜尋基底要和備份相同。目標只能有搜尋基底和空的組織單位，演練期間停止其他寫入。目標最好先建好搜尋基底那一筆：完全空白的目標若匯入中途失敗，基底那筆退不掉，會回報回復失敗。
 
-目標 OpenLDAP 除了標準 schema，還要依序載入 `samba.schema`、`apple_auxillary.schema`、`apple.schema`。`apple.schema` 用到前一個檔的定義，少了或順序顛倒都無法啟動。用一般 SSH 帳號從新的 NAS 唯讀複製 `/etc/openldap/schema/` 裡的這三個檔到演練環境。這些檔案由 QuTS hero 內建，2027-01-01 已確認一般 SSH 帳號可讀，並在 OpenLDAP 容器載入成功。
+目標 OpenLDAP 的 `core`、`cosine`、`inetorgperson` 用標準版，`nis.schema` 要換成 NAS 的版本，另外依序載入 `samba.schema`、`apple_auxillary.schema`、`apple.schema`。NAS 的 `nis.schema` 讓 `gecos` 可以放中文，用標準版匯入時會停在含中文 `gecos` 的帳號。`apple.schema` 用到前一個檔的定義，少了或順序顛倒都無法啟動。用一般 SSH 帳號從新的 NAS 唯讀複製 `/etc/openldap/schema/` 裡的這四個檔到演練環境。這些檔案由 QuTS hero 內建，2027-01-02 已確認一般 SSH 帳號可讀，並在 OpenLDAP 容器載入成功。
 
 ```sh
 bash ldap/restore-ldap.sh convert --backup LDAP_Backup.exp --out restored
