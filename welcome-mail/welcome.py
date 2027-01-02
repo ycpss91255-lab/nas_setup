@@ -343,14 +343,14 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
     return 1 if failed else 0
 
 
-def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3):
-    def report_once(kind, message):
+def run(*, state_dir, listen, send, report_err, sleep=time.sleep, outage_limit=180):
+    def report_once(kind, message, since=None):
         fault = state_dir / ("fault-mail" if kind == "mail" else "fault")
         previous, started = read_fault(fault)
         if previous == kind:
             return
         if started is None:
-            started = int(time.time() * 1_000_000_000)
+            started = since or int(time.time() * 1_000_000_000)
         report_err(message)
         for attempt in range(2):
             try:
@@ -363,19 +363,25 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
             _unwritten_faults.pop(fault, None)
             return
 
-    failures = 0
+    attempts = 0
+    down_since = None
     try:
         login = LoginRound(state_dir, report_err)
-        while failures < max_attempts:
+        while True:
             consumer = Consumer(state_dir, send, report_once, login, report_recovery=report_err)
             try:
                 listen(consumer)
                 return 0
             except (ldap.SERVER_DOWN, ldap.TIMEOUT):
-                failures = 0 if consumer.refreshed else failures + 1
-                if failures < max_attempts:
-                    sleep(2 ** max(0, failures - 1))
-        report_once("ldap", "Welcome mail service cannot reach the LDAP server.")
+                if consumer.refreshed or down_since is None:
+                    attempts = 0
+                    down_since = time.monotonic()
+                    failed_at = int(time.time() * 1_000_000_000)
+                if time.monotonic() - down_since >= outage_limit:
+                    break
+                sleep(min(2 ** attempts, 30))
+                attempts += 1
+        report_once("ldap", "Welcome mail service cannot reach the LDAP server.", failed_at)
     except (ValueError, OSError):
         report_once("state", STATE_ERROR)
     except Exception as exc:

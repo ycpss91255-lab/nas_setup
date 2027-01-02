@@ -35,6 +35,13 @@ class WelcomeTest(unittest.TestCase):
         self.address = f"student-{uuid4().hex[:8]}@example.com"
         self.send = Mock()
         self.error = Mock()
+        self.elapsed = 0
+        clock = patch.object(self.app.time, "monotonic", side_effect=lambda: self.elapsed)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def advance(self, seconds):
+        self.elapsed += seconds
 
     def keys(self):
         data = json.loads(self.state.read_text())
@@ -43,7 +50,7 @@ class WelcomeTest(unittest.TestCase):
 
     def consume(self, listen):
         return self.app.run(state_dir=self.directory, listen=listen, send=self.send,
-                           report_err=self.error, sleep=Mock(), max_attempts=3)
+                           report_err=self.error, sleep=Mock(side_effect=self.advance), outage_limit=3)
 
     def outage(self, steps, start=datetime(2026, 1, 2, 3, 0).timestamp()):
         from ldap import SERVER_DOWN
@@ -65,9 +72,7 @@ class WelcomeTest(unittest.TestCase):
             elapsed[0] += seconds
 
         with patch.object(self.app.time, "monotonic", side_effect=lambda: elapsed[0]), \
-                patch.object(self.app.time, "time", side_effect=lambda: start + elapsed[0]), \
-                patch.object(self.app.time, "time_ns",
-                             side_effect=lambda: int((start + elapsed[0]) * 1_000_000_000)):
+                patch.object(self.app.time, "time", side_effect=lambda: start + elapsed[0]):
             return self.app.run(state_dir=self.directory, listen=listen, send=self.send,
                                 report_err=self.error, sleep=sleep)
 
@@ -553,7 +558,7 @@ class WelcomeTest(unittest.TestCase):
                 sleep = Mock(side_effect=[None, AssertionError("repeated backoff")])
                 self.assertEqual(self.app.run(state_dir=self.directory, listen=crash,
                                               send=self.send, report_err=self.error,
-                                              sleep=sleep, max_attempts=3), 1)
+                                              sleep=sleep, outage_limit=3), 1)
                 self.error.assert_called_once()
                 if crash.call_count == 1:
                     sleep.assert_called_once_with(3600)
@@ -568,20 +573,20 @@ class WelcomeTest(unittest.TestCase):
             self.addCleanup(os.seteuid, 0)
         sleeps = []
         for _ in range(2):
-            sleep = Mock()
+            sleep = Mock(side_effect=self.advance)
             self.assertEqual(self.app.run(state_dir=self.directory,
                                           listen=lambda sync: sync.syncrepl_refreshdone(),
                                           send=self.send, report_err=self.error,
-                                          sleep=sleep, max_attempts=3), 1)
+                                          sleep=sleep, outage_limit=3), 1)
             self.error.assert_called_once_with(self.app.STATE_ERROR)
             sleeps.append(sleep.call_args_list)
         self.assertEqual(sleeps, [[call(3600)], []])
         self.app._unwritten_faults.clear()
-        sleep = Mock()
+        sleep = Mock(side_effect=self.advance)
         self.assertEqual(self.app.run(state_dir=self.directory,
                                       listen=lambda sync: sync.syncrepl_refreshdone(),
                                       send=self.send, report_err=self.error,
-                                      sleep=sleep, max_attempts=3), 1)
+                                      sleep=sleep, outage_limit=3), 1)
         self.assertEqual(self.error.call_count, 2)
         sleep.assert_called_once_with(3600)
         self.assertEqual(self.state.read_text(), "{}")
@@ -611,7 +616,7 @@ class WelcomeTest(unittest.TestCase):
                         self.app._unwritten_faults.clear()
                         self.assertEqual(self.app.run(state_dir=self.directory, listen=listen,
                                                       send=send, report_err=self.error,
-                                                      sleep=Mock(), max_attempts=3), 1)
+                                                      sleep=Mock(side_effect=self.advance), outage_limit=3), 1)
                 finally:
                     if os.getuid() == 0:
                         os.seteuid(0)
@@ -860,10 +865,10 @@ class WelcomeTest(unittest.TestCase):
 
         down = Mock(side_effect=SERVER_DOWN())
         self.state.write_text("{}")
-        sleep = Mock()
+        sleep = Mock(side_effect=self.advance)
         self.assertNotEqual(self.app.run(state_dir=self.directory, listen=down,
                                         send=self.send, report_err=self.error,
-                                        sleep=sleep, max_attempts=3), 0)
+                                        sleep=sleep, outage_limit=3), 0)
         self.assertEqual(down.call_count, 3)
         first, second = sleep.call_args_list
         self.assertGreater(first.args[0], 0)
@@ -1094,7 +1099,7 @@ class ManualSendTest(unittest.TestCase):
             entry(sync, daemon_key, f"k{uuid4().hex[:8]}@example.com")
 
         result = self.app.run(state_dir=self.directory, listen=listen, send=daemon_send,
-                              report_err=Mock(), sleep=Mock(), max_attempts=3)
+                              report_err=Mock(), sleep=Mock(), outage_limit=3)
         threads[0].join(5)
         self.assertFalse(threads[0].is_alive())
         self.assertEqual(result, 0)
