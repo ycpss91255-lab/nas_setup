@@ -104,6 +104,11 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual(self.outage([lambda now: now >= 170]), 0)
         self.error.assert_not_called()
 
+    def test_outage_is_reported_at_the_three_minute_mark(self):
+        self.state.write_text("{}")
+        self.assertEqual(self.outage([lambda now: now >= 180.5]), 1)
+        self.error.assert_called_once_with("Welcome mail service cannot reach the LDAP server.")
+
     def test_baseline_marks_all_existing_accounts_at_refresh_done(self):
         other = str(uuid4())
         empty = str(uuid4())
