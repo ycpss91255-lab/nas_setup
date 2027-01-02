@@ -142,6 +142,21 @@ list_errors() {
     [ "$(sent)" -eq 3 ]
 }
 
+@test "expiry-reminder:恢復通知送不出去期間清單再遺失，併成同一次，恢復時間用最後一次" {
+    run_on 2030-01-01
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    rm "$D/expiry-items.conf"
+    run_on 2030-01-03
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-04
+    recovered 2030-01-01 2030-01-04
+    [ "$(recoveries)" -eq 1 ]
+    [ "$(sent)" -eq 2 ]
+}
+
 @test "expiry-reminder:剩 30 天寄一封 Err,同一天和隔天重跑不再寄" {
     items 'example-item|2030-01-31'
     run_on 2030-01-01
