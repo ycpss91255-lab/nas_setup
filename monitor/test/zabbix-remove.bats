@@ -424,3 +424,52 @@ PY
 assert (row['recovery_mode'],row['recovery_expression'],row['tags'])==('0','',[]), row"
     [ ! -e "$SETUP_STATE" ]
 }
+
+@test "alert 不改寫讀不回原值的 secret 巨集" {
+    printf 'LAB_DNS_SERVER=192.0.2.1\nLAB_DNS_NAME=nas.example.test\nLAB_DNS_EXPECT=192.0.2.2\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"host":[{"hostid":"7","host":"Lab DNS","description":"old","hostgroups":[],"parentTemplates":[],"interfaces":[],
+       "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[{"hostmacroid":"9","hostid":"7","macro":"{$LAB_DNS_SERVER}","value":"kept","type":"1"}]}]}'
+    run_script alert dns
+    q "assert not find('usermacro.update'), find('usermacro.update')
+assert d['state']['host'][0]['macros'][0]['value']=='kept'" 1
+    [[ "$output" == *"secret macro"*'{$LAB_DNS_SERVER}'* ]]
+}
+
+@test "host 和 template 更新會丟掉 secret 巨集時拒絕寫入，保留時照常" {
+    python3 - /repo/monitor/zabbix "$D/setup.json" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import zabbix_state
+
+secret = {"hostmacroid": "9", "macro": "{$S}", "type": "1"}
+plain = {"hostmacroid": "8", "macro": "{$P}", "value": "1", "type": "0"}
+writes = []
+
+
+def call(method, params, auth=None):
+    if method == "user.get":
+        return []
+    obj, _, verb = method.partition(".")
+    if verb == "get":
+        key = "hostid" if obj == "host" else "templateid"
+        return [{key: "5", "macros": [dict(secret), dict(plain)], "hostgroups": [], "parentTemplates": []}]
+    writes.append(method)
+    return {}
+
+
+state = zabbix_state.State(sys.argv[2], call, print, lambda: False)
+for obj in ("host", "template"):
+    for macros in ([plain], [dict(secret, value="new"), plain]):
+        try:
+            state.write(obj + ".update", {obj + "id": "5", "macros": macros}, None)
+        except zabbix_state.StateError as e:
+            assert "{$S}" in str(e), e
+        else:
+            raise AssertionError(f"{obj} {macros} was written")
+    assert not writes, writes
+    state.write(obj + ".update", {obj + "id": "5", "macros": [secret, plain]}, None)
+    assert writes == [obj + ".update"], writes
+    writes.clear()
+PY
+}
