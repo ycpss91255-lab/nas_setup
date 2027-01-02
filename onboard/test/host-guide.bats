@@ -20,7 +20,7 @@ facts() {
     {
         printf 'date\t2027-01-02\nos\tTest OS 1\narch\tx86_64\nmodel\tTest Box\ncpu\tTest CPU\nthreads\t8\nmem_gib\t31\n'
         printf 'disk\tnvme0n1\t1000204886016\t0\tnvme\ndisk\tsda\t4000787030016\t1\tsata\n'
-        [ -z "${5:-}" ] || printf 'gpu\t%s\n' "$5"
+        [ -z "${5:-}" ] || printf 'nvidia\t%s\ncdi\tyes\n' "$5"
         printf 'allow\t%s\nsudo\tgrp-adm\nuser_mem\t%s\nuser_cpu\tinfinity\nk3s\t%s\nports\topen\n' "$2" "$3" "$4"
         printf 'docker_system\tactive\nrootless\tyes\nauto_upgrade\t0\ndocker_gc\tenabled\n'
         printf 'link\tpersonal\thomes\tnas-home\nlink\tshared\tshare-in\tnas-share-in\n'
@@ -71,7 +71,7 @@ build() { bash "$script" build --hosts "$T/hosts" --map "$T/map" --facts "$T/fac
 @test "build 有 port 限制的主機寫出開放範圍" {
     sed -i 's/^ports\topen$/ports\t20000-29999/' "$T/facts/node-g"
     build
-    grep -q '| node-g | 只開放 20000-29999 |' "$T/out/gpu/README.md"
+    grep -q '| node-g | 使用者服務只開放 20000-29999 |' "$T/out/gpu/README.md"
     grep -q '| node-a | 目前沒有限制 |' "$T/out/lab/README.md"
 }
 
@@ -99,11 +99,38 @@ for f in pathlib.Path(sys.argv[1]).rglob('README.md'):
 PY
 }
 
-@test "build 缺少某代號可登入的主機時失敗" {
+@test "build 群組沒有可登入的主機時仍產生文件蓋掉舊內容" {
     printf 'none=grp-none\n' >> "$T/map"
+    build
+    grep -q '目前沒有可以登入的主機' "$T/out/none/README.md"
+    run grep -q 'node-' "$T/out/none/README.md"
+    [ "$status" -eq 1 ]
+}
+
+@test "build 代號格式不對時失敗，不寫到外面" {
+    printf '../x=grp-lab\n' >> "$T/map"
     run build
     [ "$status" -ne 0 ]
-    [[ $output == *none* ]]
+    [ ! -e "$T/x" ]
+}
+
+@test "build Jetson 的 GPU 名稱沒有 NVIDIA 字樣也列出" {
+    sed -i 's/^nvidia\t.*/nvidia\tOrin (nvgpu), [N\/A]/' "$T/facts/node-g"
+    build
+    grep -q 'NVIDIA Orin (nvgpu)（和主記憶體共用）' "$T/out/gpu/README.md"
+}
+
+@test "build 沒有 CDI 設定的主機不寫容器 GPU 指令" {
+    sed -i '/^cdi\t/d' "$T/facts/node-g"
+    build
+    run grep -q 'nvidia.com/gpu' "$T/out/gpu/README.md"
+    [ "$status" -eq 1 ]
+}
+
+@test "build 讀不到自動升級設定時寫未確認" {
+    sed -i 's/^auto_upgrade\t0$/auto_upgrade\t/' "$T/facts/node-g"
+    build
+    grep -q '| node-g | 目前沒有限制 | active | yes | 未確認 |' "$T/out/admin/README.md"
 }
 
 @test "build --pdf-cmd 替每個代號產生 PDF，缺檔就失敗" {
@@ -122,7 +149,7 @@ SH
     [ "$status" -ne 0 ]
 }
 
-@test "collect 讀到的內容存成每台一個檔，連不上的保留舊檔並回傳 3" {
+@test "collect 讀到的內容存成每台一個檔，讀不到的不沿用舊檔並回傳 3" {
     cat > "$T/bin/ssh" <<'SH'
 #!/bin/bash
 while (($#)); do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done
@@ -139,8 +166,8 @@ SH
     [ "$status" -eq 3 ]
     grep -q '2027-01-03' "$T/facts/node-a"
     [ "$(cat "$T/pw.got")" = secret ]
-    grep -q 'grp-gpu' "$T/facts/node-g"
-    [ "$(cat "$T/facts/node-x")" = old ]
+    [ ! -e "$T/facts/node-x" ]
+    [ ! -e "$T/facts/node-g" ]
 }
 
 @test "publish 交給 ssh-guide，只放 README.md 和 README.pdf" {
