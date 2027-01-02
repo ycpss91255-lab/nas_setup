@@ -14,10 +14,13 @@ for file in "$dir/perm-check.sh" "$dir/perm-check.conf" "$dir/perm-items.conf"; 
         exit 1
     fi
 done
-rm -f "$dir/perm-check.sh"
+rm -f "$dir/perm-check.sh" "$dir/perm-check.conf"
 cp "$(dirname "$0")/perm-check.sh" "$dir/"
 printf 'SYSLOG_HOST=%s\nSYSLOG_PORT=514\n' "$2" > "$dir/perm-check.conf"
-if [[ ! -e $dir/perm-items.conf ]]; then
+if [[ -e $dir/perm-items.conf ]]; then
+    cat "$dir/perm-items.conf" > "$dir/perm-items.conf.new"
+    mv -f "$dir/perm-items.conf.new" "$dir/perm-items.conf"
+else
     : > "$dir/perm-items.conf"
 fi
 chmod 600 "$dir/perm-check.sh" "$dir/perm-check.conf" "$dir/perm-items.conf"
