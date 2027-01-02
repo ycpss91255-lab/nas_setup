@@ -177,3 +177,28 @@ SH
     [[ $output == *"mv \"\$tmp/lab/README.md\" \"\$tmp/lab/README.pdf\" './lab/'"* ]]
     [[ $output != *known_hosts* ]]
 }
+
+probe() {
+    local c
+    for c in lscpu lsblk lspci systemctl ufw apt-config; do
+        printf '#!/bin/sh\nexit 0\n' > "$T/bin/$c"
+        chmod +x "$T/bin/$c"
+    done
+    printf '#!/bin/sh\n%s\n' "$1" > "$T/bin/nvidia-smi"
+    printf '#!/bin/sh\ncase "$*" in *tcp_ok*) echo "elements = { 22, 2379-2380, 9100, 20000-29999 }" ;; *udp_ok*) echo "elements = { 5353, 8472, 20000-29999 }" ;; esac\n' > "$T/bin/nft"
+    chmod +x "$T/bin/nvidia-smi" "$T/bin/nft"
+    sh "$BATS_TEST_DIRNAME/../host-probe.sh"
+}
+
+@test "probe 只回報 TCP 和 UDP 都開的使用者 port 範圍" {
+    run probe 'exit 0'
+    [ "$status" -eq 0 ]
+    [[ $output == *$'ports\t20000-29999'* ]]
+    [[ $output != *2379* ]]
+}
+
+@test "probe 的 nvidia-smi 失敗時不把錯誤訊息當成 GPU" {
+    run probe 'echo "NVIDIA-SMI has failed"; exit 9'
+    [ "$status" -eq 0 ]
+    [[ $output != *"has failed"* ]]
+}
