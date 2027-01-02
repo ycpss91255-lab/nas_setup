@@ -8,7 +8,7 @@ if [[ ! -d $dir ]]; then
     chmod 700 "$dir"
 fi
 mode=$(stat -L -c %a "$dir")
-(( 8#$mode & 022 )) && exit 1
+[[ -O $dir ]] && (( ! (8#$mode & 022) )) || exit 1
 cp "$(dirname "$0")/perm-check.sh" "$dir/"
 printf 'SYSLOG_HOST=%s\nSYSLOG_PORT=514\n' "$2" > "$dir/perm-check.conf"
 if [[ ! -e $dir/perm-items.conf ]]; then
