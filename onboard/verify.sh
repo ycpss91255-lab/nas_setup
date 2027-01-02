@@ -29,7 +29,7 @@ usage() {
   --device-group NAME  設備用的 LDAP 群組，預設留空不檢查。設定後出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,noise,sshdlog,mdns,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -504,6 +504,15 @@ check_syslog() {
     ok "syslog 已送出測試訊息(tag onboard-verify),請到 NAS 的紀錄確認收到"
 }
 
+check_noise() {
+    local out rc=0 pending
+    out="$(bash "$DIR/host-noise.sh" check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then ng "host-noise:check 失敗:$(tail -n1 <<< "$out")"; return; fi
+    pending="$(grep -E '^==> (networkd 適用|適用，)' <<< "$out" || true)"
+    if [ -z "$pending" ]; then ok "host-noise 沒有待套用的項目"; return; fi
+    while IFS= read -r out; do ng "host-noise 尚未套用:${out#==> }"; done <<< "$pending"
+}
+
 port_open() { timeout 3 bash -c "</dev/tcp/127.0.0.1/$1" 2>/dev/null; }
 
 check_monitor() {
@@ -529,6 +538,9 @@ here() {
     skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }
+    skipped noise   || check_noise
+    skipped sshdlog || { r="$(result bash "$DIR/sshd-log.sh" check)" && ok "$r" || ng "$r"; }
+    skipped mdns    || { r="$(result bash "$DIR/mdns.sh" check)" && ok "$r" || ng "$r"; }
     skipped monitor || check_monitor
     skipped audit   || audit
 }
