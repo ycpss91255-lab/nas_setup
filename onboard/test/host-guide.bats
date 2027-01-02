@@ -42,7 +42,7 @@ build() { bash "$script" build --hosts "$T/hosts" --map "$T/map" --facts "$T/fac
 
 @test "build 使用者文件不含管理內容和群組名稱" {
     build
-    run grep -rE '管理者操作|ldap-user\.sh|access-sync|grp-|cordon|pool-cpu' "$T/out/lab" "$T/out/gpu"
+    run grep -rE '管理者操作|ldap-user\.sh|access-sync|grp-|cordon|紀錄與告警|緊急停權' "$T/out/lab" "$T/out/gpu"
     [ "$status" -eq 1 ]
 }
 
@@ -279,4 +279,58 @@ probe() {
     run probe 'echo "NVIDIA-SMI has failed"; exit 9'
     [ "$status" -eq 0 ]
     [[ $output != *"has failed"* ]]
+}
+
+@test "build 使用者文件的總目錄連到既有說明" {
+    build
+    f="$T/out/lab/README.md"
+    grep -q '^## 從這裡開始$' "$f"
+    grep -q 'lab-info/新人資料/README\.md' "$f"
+    grep -q 'lab-info/ssh/lab/' "$f"
+    grep -q 'lab-info/zabbix/' "$f"
+}
+
+@test "build 使用者文件有帳號、查紀錄和自己能 sudo 的主機" {
+    build
+    f="$T/out/lab/README.md"
+    grep -q '^### 帳號與密碼$' "$f"
+    grep -q '^### 查紀錄$' "$f"
+    grep -q 'docker logs' "$f"
+    grep -q '能用 sudo 的主機：沒有' "$f"
+    grep -q '能用 sudo 的主機：node-a' "$T/out/gpu/README.md" && return 1
+    return 0
+}
+
+@test "build CI label 只列可用的 runner，多卡標明未啟用" {
+    printf 'runner\tpool-off\t0\t0\n' >> "$T/facts/_cluster"
+    build
+    for f in "$T/out/lab/README.md" "$T/out/admin/README.md"; do
+        grep -q 'x86-gpu-16-2' "$f"
+        grep -q '未啟用' "$f"
+        grep -q 'pool-cpu' "$f"
+    done
+    run grep -q 'pool-off' "$T/out/lab/README.md"
+    [ "$status" -eq 1 ]
+    grep -q 'pool-off' "$T/out/admin/README.md"
+}
+
+@test "build 管理者文件有紀錄、場域與緊急處理，未生效的有標明" {
+    build
+    f="$T/out/admin/README.md"
+    for h in '紀錄與告警' '場域主機' '緊急處理' '備份' '新人開通' '網路'; do
+        grep -q "^### $h" "$f"
+    done
+    sed -n '/^### 場域主機/,/^### /p' "$f" | grep -q '尚未生效'
+}
+
+@test "build 大綱的每個連結都對得到標題" {
+    build
+    python3 - "$T/out" <<'PY'
+import pathlib, re, sys
+for f in pathlib.Path(sys.argv[1]).glob("*/README.md"):
+    t = f.read_text()
+    heads = [re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-") for h in re.findall(r"^##+ (.+)$", t, re.M)]
+    assert len(heads) == len(set(heads)), f
+    assert not set(re.findall(r"\]\(#([^)]+)\)", t)) - set(heads), f
+PY
 }
