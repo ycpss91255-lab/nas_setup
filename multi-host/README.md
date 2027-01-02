@@ -138,7 +138,7 @@ bash multi-host/disk-usage.sh --hosts-file hosts --user <管理帳號> --passwor
 | rootless Docker | `/var/lib/rootless-docker/<使用者編號>` | 目錄名稱的編號 |
 | 其他 | 本機磁碟上其他位置的檔案 | 檔案擁有者，含 subuid 範圍 |
 
-另外列出每位使用者在全部主機的合計。
+另外列出每位使用者在全部主機的合計，同名帳號視為同一人。管理端需要 `column`（套件 `bsdextrautils`）。「其他」按檔案擁有者算，放在系統目錄的個人快取也會算進去。
 
 **沒有算的**
 
@@ -146,5 +146,6 @@ bash multi-host/disk-usage.sh --hosts-file hosts --user <管理帳號> --passwor
 - 系統帳號的檔案。
 - `/var/lib/docker`、`/var/lib/containerd`、`/var/lib/rancher`、`/var/lib/kubelet`。容器裡的使用者編號不代表主機上的人。
 - tmpfs 等放在記憶體裡的檔案系統。
+- 非 ext、xfs、btrfs、zfs、f2fs 的資料碟（例如 vfat、ntfs），以及 btrfs 子磁碟區。
 
 查不到的主機列在最後，結束碼 1，記錄檔保留在訊息指出的目錄。成功時不留記錄檔。

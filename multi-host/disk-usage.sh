@@ -53,11 +53,32 @@ scan() {
 
 literal() { sed 's/[][\\*?]/\\&/g' <<< "$1"; }
 
+on_local_disk() {
+    local type
+    type="$(findmnt -n -o FSTYPE -T "$1")" || return 2
+    case $type in nfs*|cifs|smb*|fuse*|autofs|tmpfs|9p|ceph) return 1 ;; esac
+}
+
 walk() {
-    local rootless=/var/lib/rootless-docker dir uid root path target
-    local -a homes=() skip=() mounts=() prune=()
+    local rootless=/var/lib/rootless-docker dir uid root path list dev fsroot type target rc
+    local -a homes=() skip=() mounts=() roots=(/) prune=()
+    local -A device=() done_root=()
+    list="$(findmnt -rn -o MAJ:MIN,FSROOT,FSTYPE,TARGET)" || { echo F; return; }
+    while read -r dev fsroot type target; do
+        target="$(printf '%b' "$target")"
+        [ -n "$target" ] || continue
+        device[$target]=$dev
+        mounts+=("$target")
+        case $type in
+            ext2|ext3|ext4|xfs|btrfs|zfs|f2fs) [ "$fsroot" != / ] || roots+=("$target") ;;
+        esac
+    done <<< "$list"
     for dir in /home/*; do
         [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+        rc=0
+        on_local_disk "$dir" || rc=$?
+        [ "$rc" -ne 2 ] || echo F
+        if [ "$rc" -ne 0 ]; then skip+=("$dir"); continue; fi
         uid="$(stat -c %u -- "$dir")" || continue
         [ "$uid" -ge 1000 ] && [ "$uid" -ne 65534 ] || continue
         homes+=("$dir")
@@ -65,26 +86,25 @@ walk() {
     done
     for dir in "$rootless"/[0-9]*; do
         [ -d "$dir" ] && [[ "${dir##*/}" =~ ^[0-9]+$ ]] || continue
+        on_local_disk "$dir" || continue
         scan r "${dir##*/}" "$dir"
     done
-    while IFS= read -r target; do
-        mounts+=("$(printf '%b' "$target")")
-    done < <(findmnt -rn -o TARGET)
-    skip=("${homes[@]}" "$rootless" /var/lib/docker /var/lib/containerd /var/lib/rancher /var/lib/kubelet)
-    while IFS= read -r root; do
+    skip+=("${homes[@]}" "$rootless" /var/lib/docker /var/lib/containerd /var/lib/rancher /var/lib/kubelet)
+    for root in "${roots[@]}"; do
+        [ -z "${done_root[$root]:-}" ] || continue
+        done_root[$root]=1
+        for path in "${skip[@]}"; do
+            [[ "$root" != "$path" && "$root" != "$path"/* ]] || continue 2
+        done
         prune=()
-        for path in "${skip[@]}" "${mounts[@]}"; do
-            if [ "$path" != "$root" ] || [[ " ${skip[*]} " == *" $path "* ]]; then
+        for path in "${skip[@]}"; do prune+=(-path "$(literal "$path")" -prune -o); done
+        for path in "${mounts[@]}"; do
+            if [ "$path" != "$root" ] && [ "${device[$path]}" = "${device[$root]:-}" ]; then
                 prune+=(-path "$(literal "$path")" -prune -o)
             fi
         done
         scan o %U "$root" "${prune[@]}"
-    done < <({
-        echo /
-        findmnt -rn -o FSROOT,TARGET -t ext2,ext3,ext4,xfs,btrfs,zfs,f2fs | while read -r path target; do
-            if [ "$path" = / ]; then printf '%b\n' "$target"; fi
-        done
-    } | sort -u)
+    done
 }
 
 owner_of() {
@@ -106,10 +126,11 @@ collect() {
     [ "$EUID" -eq 0 ] || { say "Root is required" "需要 root" >&2; return 1; }
     renice -n 19 -p $$ > /dev/null 2>&1
     ionice -c3 -p $$ > /dev/null 2>&1
-    local cat uid bytes name bad=0
+    local cat uid bytes name bad=0 complete=0
     local -A home=() rootless=() other=() seen=()
     while read -r cat uid bytes; do
         if [ "$cat" = E ]; then bad=1; continue; fi
+        if [ "$cat" = OK ]; then complete=1; continue; fi
         name="$(owner_of "$uid")"
         [ -n "$name" ] || continue
         seen[$name]=1
@@ -120,9 +141,11 @@ collect() {
         esac
     done < <(walk | awk '
         $1 == "E" { bad = 1; next }
-        $3 != "d" && $4 > 1 { if ($5 in linked) next; linked[$5] = 1 }
+        $1 == "F" { failed = 1; next }
+        $3 != "d" && $4 > 1 { if ($5 in linked) { if (--linked[$5] == 0) delete linked[$5]; next } linked[$5] = $4 - 1 }
         { sum[$1 " " $2] += $6 * 512 }
-        END { for (k in sum) printf "%s %.0f\n", k, sum[k]; if (bad) print "E" }')
+        END { for (k in sum) printf "%s %.0f\n", k, sum[k]; if (bad) print "E"; if (!failed) print "OK" }')
+    [ "$complete" = 1 ] || { say "Collection failed" "收集失敗" >&2; return 1; }
     for name in "${!seen[@]}"; do
         printf 'DU\t%s\t%s\t%s\t%s\n' "$name" "${home[$name]:-0}" "${rootless[$name]:-0}" "${other[$name]:-0}"
     done
@@ -138,7 +161,7 @@ report() {
     rows="$(t $'Host\tUser\tHome\tRootless Docker\tOther\tTotal' $'主機\t使用者\t家目錄\trootless Docker\t其他\t合計')"
     for host in "${MH_ORDER[@]}"; do
         bad="$(awk -F '\t' '$1 == "DU-END" { print $2 }' "$MH_LOG_DIR/$host.log" 2>/dev/null)"
-        if [ "${MH_STATE[$host]}" != ok ] || [ -z "$bad" ]; then failed+=" $host"; continue; fi
+        if [ "${MH_STATE[$host]}" != ok ] || [ -z "$bad" ]; then failed+=" $host(${MH_STATE[$host]})"; continue; fi
         [ "$bad" = 0 ] || partial+=" $host"
         while IFS=$'\t' read -r total user h r o; do
             sum[$user]=$((${sum[$user]:-0} + total))
@@ -170,6 +193,7 @@ report() {
 main() {
     local -a args=()
     local self root rc=0 original
+    set +ax
     detect_lang
     while [ $# -gt 0 ]; do
         case $1 in
@@ -187,6 +211,7 @@ main() {
         esac
     done
     [[ " ${args[*]} " == *" --hosts"* ]] || { usage >&2; return 2; }
+    command -v column > /dev/null || { say "This tool needs the column command (package bsdextrautils)" "需要 column 指令(套件 bsdextrautils)" >&2; return 1; }
     self="$(readlink -f "${BASH_SOURCE[0]}")"
     root="$(dirname "$self")"
     source "$root/multi-host.sh" || return 1
