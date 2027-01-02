@@ -14,7 +14,7 @@ LC_ALL=C lscpu | sed -n 's/^Model name: *//p' | sort -u | while read -r v; do p 
 p threads "$(nproc)"
 awk '/^MemTotal:/ { printf "mem_gib\t%.0f\n", $2 / 1048576 }' /proc/meminfo
 lsblk -bdno NAME,SIZE,ROTA,TRAN | awk '$1 !~ /^(loop|zram|ram|sr)|boot[0-9]$|rpmb$/ && $2 > 0 { printf "disk\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }'
-gpu=$(one timeout 20 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)
+if ! gpu=$(timeout 20 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null); then gpu=""; fi
 if [ -n "$gpu" ]; then
     printf '%s\n' "$gpu" | while read -r v; do p nvidia "$v"; done
 else
@@ -38,7 +38,9 @@ p user_weight "$(one systemctl show user.slice -p CPUWeight --value)"
 if systemctl is-active --quiet k3s; then p k3s server
 elif systemctl is-active --quiet k3s-agent; then p k3s agent
 else p k3s none; fi
-range=$(one nft list set inet lab_ports tcp_ok | grep -oE '[0-9]+-[0-9]+' | paste -sd,)
+ranges() { one nft list set inet lab_ports "$1" | grep -oE '[0-9]+-[0-9]+' || true; }
+udp=$(ranges udp_ok)
+range=$(ranges tcp_ok | while read -r v; do printf '%s\n' "$udp" | grep -qx -- "$v" && echo "$v" || true; done | paste -sd,)
 if [ -n "$range" ]; then p ports "$range"
 elif one nft list table inet lab_ports | grep -q .; then p ports lab_ports
 elif one ufw status | grep -q '^Status: active'; then p ports ufw
