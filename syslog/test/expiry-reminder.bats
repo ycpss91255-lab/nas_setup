@@ -101,9 +101,45 @@ list_errors() {
     sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
     run_on 2030-01-03
     [ "$(recoveries)" -eq 1 ]
-    recovered 2030-01-01 2030-01-03
+    recovered 2030-01-01 2030-01-02
     run_on 2030-01-04
     [ "$(sent)" -eq 2 ]
+}
+
+@test "expiry-reminder:遺失通知送不出去時保留第一次發生時間" {
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-01
+    [ "$(sent)" -eq 0 ]
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    [ "$(list_errors)" -eq 1 ]
+    items 'later-item|2030-06-01'
+    run_on 2030-01-03
+    recovered 2030-01-01 2030-01-03
+    [ "$(sent)" -eq 2 ]
+}
+
+@test "expiry-reminder:遺失通知還沒送出就恢復，仍寄含兩個時間的恢復通知" {
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-01
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    items 'later-item|2030-06-01'
+    run_on 2030-01-02
+    recovered 2030-01-01 2030-01-02
+    [ "$(sent)" -eq 1 ]
+}
+
+@test "expiry-reminder:恢復通知未送出時清單又遺失，先補恢復通知再報新的遺失" {
+    run_on 2030-01-01
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    rm "$D/expiry-items.conf"
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-03
+    recovered 2030-01-01 2030-01-02
+    [ "$(list_errors)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
 }
 
 @test "expiry-reminder:剩 30 天寄一封 Err,同一天和隔天重跑不再寄" {
