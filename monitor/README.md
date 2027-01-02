@@ -11,7 +11,7 @@
 - [client:每台機器的 node-exporter](#client每台機器的-node-exporter)
 - [GPU](#gpu)
 - [加減機器](#加減機器)
-- [安全:9100 沒有登入保護](#安全9100-沒有登入保護)
+- [安全:9100 只給內網使用](#安全9100-只給內網使用)
 - [移除](#移除)
 - [還沒做](#還沒做)
 - [檔案說明](#檔案說明)
@@ -20,7 +20,7 @@
 
 ```
 [server] NAS 的 Container Station 應用程式 zabbix
-         zabbix-web(網頁、LDAP 登入,:8081)── zabbix-server ── 每分鐘 HTTP 抓 ──┐
+         zabbix-web(網頁、LDAP 登入) ─────── zabbix-server ── 每分鐘 HTTP 抓 ──┐
                                                                                  ▼
 [client] 每台機器                                              nas-node-exporter 容器(:9100/metrics)
 ```
@@ -29,7 +29,8 @@
 |---|---|---|
 | node_exporter | 回答「這台現在的狀態」,不存資料 | 每台機器,一個容器 |
 | GPU exporter | 回答「這台 GPU 現在的狀態」,不存資料 | 有 NVIDIA GPU 的機器,一個 systemd 服務(見 [GPU](#gpu)) |
-| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,開 8081 |
+| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,網頁 8081 只聽 NAS 本機 |
+| HTTPS 入口 | 用自己的 IP 提供不帶 port 的 HTTPS 網址 | NAS,容器 `zabbix-https*`,見 [`zabbix-https/README.md`](zabbix-https/README.md) |
 
 - **node-exporter 用 docker**:client 只有一個容器和它的映像檔,不裝套件、不改系統設定。
 - **GPU exporter 用 systemd**:容器要讀 GPU 得先裝 NVIDIA container toolkit(Jetson 還要掛 jtop 的 socket),所以改成固定版本的檔案加 systemd 服務,用非 root 的系統帳號跑。
@@ -57,6 +58,19 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 - 裝完照[加減機器](#加減機器)把這台加進 Zabbix。
 
 在機器上直接執行:`bash install-node-exporter.sh here`;只看狀態:`bash install-node-exporter.sh check`。
+
+直接用 `install-node-exporter.sh --host` 或 `ldap/install-all.sh` 時，目標機器仍依 tag 自行拉取映像檔。
+
+### 升級 node-exporter
+
+1. 用 `docker buildx imagetools inspect prom/node-exporter:<新版>` 查出 `linux/amd64` 和 `linux/arm64` 各自的 manifest digest。
+2. 在儲存庫根目錄，將 `<架構>` 分別換成 `amd64`、`arm64`，填入對應的 digest，產生兩個 lock 檔。指令失敗時會留下空檔，用 `git checkout` 還原後重做。
+
+   ```bash
+   bash tools/stage-image.sh lock --platform linux/<架構> prom/node-exporter:<新版>@sha256:<摘要> > monitor/client/images-<架構>.lock
+   ```
+
+3. 將 `client/install-node-exporter.sh` 的 `IMAGE` 改成相同的 `prom/node-exporter:<新版>`。
 
 ## GPU
 
@@ -126,14 +140,11 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 - 拿掉機器:從 `nodes.yml` 刪掉那筆後,Zabbix 裡的主機**不會自動刪除**,要在網頁刪(見 [`zabbix/README.md`](zabbix/README.md) 的「加減機器、改權限」)。
 - 誰看得到新機器,依 NAS 上私有檔 `access` 的主機正規式決定(見 [`zabbix/README.md`](zabbix/README.md) 的「誰能看」)。
 
-## 安全:9100 沒有登入保護
+## 安全:9100 只給內網使用
 
 - **9100 是什麼**:node_exporter 開的 HTTP 埠。Zabbix 每分鐘來 `http://<這台>:9100/metrics` 拿一份文字格式(Prometheus 格式)的數據。
-- **沒有登入保護**:node_exporter 官方預設就是這樣,靠網路限制(防火牆、內網)保護。GPU exporter 的 9835 / 9101 也一樣(內容是 GPU 型號、序號、使用率等)。
-  - node_exporter 本身支援 TLS 與帳號密碼(`--web.config.file`),只是預設不開。
-  - 內容:CPU、記憶體、磁碟、網路的數字,還有主機名稱、掛載點、網卡名稱、核心版本。沒有密碼或檔案內容,但對想攻擊的人有參考價值。
-- **目前的做法**:只在內網使用。Zabbix 的網頁和 API 依 LDAP 群組隔離,但在區網直接抓 9100 還是看得到任何一台的數據。
-- **要再收緊**(目前沒做):client 開 TLS + 帳號密碼,或只聽特定網卡;主機防火牆只讓 NAS 連 9100(這要改主機設定)。
+- **只在內網使用,不要對外開放**。GPU exporter 的 9835 / 9101 也一樣。內容是 CPU、記憶體、磁碟、網路、GPU 等數據,沒有密碼或檔案內容。
+- **要再收緊**:client 開 TLS + 帳號密碼(`--web.config.file`),或只聽特定網卡;主機防火牆只讓 NAS 連 9100(這要改主機設定)。
 
 ## 移除
 
@@ -145,7 +156,6 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 - NAS 本身的資源(QNAP 不適合跑 node_exporter,要用 SNMP,未查證)。
 - NAT 後面、NAS 連不進去的機器。
-- client 的 TLS + 帳號密碼(見[安全](#安全9100-沒有登入保護))。
 
 ## 檔案說明
 
@@ -154,3 +164,4 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 | `client/install-node-exporter.sh`、`remove-node-exporter.sh` | 在每台機器啟動 / 移除 node_exporter 容器 |
 | `client/install-gpu-exporter.sh`、`remove-gpu-exporter.sh` | 在有 NVIDIA GPU 的機器安裝 / 移除 GPU exporter(systemd 服務) |
 | `zabbix/` | NAS 上的 Zabbix:compose、設定腳本、範例檔,說明見 [`zabbix/README.md`](zabbix/README.md) |
+| `zabbix-https/` | 不帶 port 的 HTTPS 入口:compose、部署腳本、憑證自動換發，說明見 [`zabbix-https/README.md`](zabbix-https/README.md) |

@@ -11,13 +11,14 @@ usage() {
   sudo bash verify.sh audit --admin NAME --subnet CIDR [--sudo-groups LIST]
 
   --name NAME          主機名稱
-  --nas NAS            NAS 名稱或 IP(校時)
+  --nas NAS            NAS 名稱或 IP(校時、NAS 資料夾的來源)
   --admin NAME         本機管理帳號
   --subnet CIDR        實驗室網段
   --sudo-groups LIST   可以 sudo 的 LDAP 群組,逗號分隔
   --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
   --no-shared          這台不應該有共用資料夾
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
+  --folders LIST       這台應該掛的 NAS 資料夾名稱,逗號分隔;缺少任何一個都列為問題
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --ldap-ca            LDAP 要用 CA 驗證 NAS 憑證(ldap/install-ldap-ca.sh check)
@@ -25,15 +26,17 @@ usage() {
   --rootless yes|no    yes(預設)= 用 ../ldap/install-rootless-docker.sh check 檢查(有 --ldap-user 時也檢查該帳號),
                        no = 這台不該有 rootless 設定
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
+  --device-group NAME  設備用的 LDAP 群組，預設留空不檢查。設定後出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
   - sudoers(/etc/sudoers 與它 include 的檔案)裡不存在或不是管理用的帳號、群組(User_Alias 會展開)
   - NOPASSWD、Defaults !authenticate
-  - Wi-Fi 群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers、docker socket 的 ACL
+  - sssd 每個網域都要用 access_provider = simple,且 simple_allow_groups 或 simple_allow_users 至少一份非空
+  - Wi-Fi 群組或設備群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers
 TXT
     exit "${1:-1}"
@@ -42,7 +45,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; DEVICE_GROUP=""; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; FOLDERS=""; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -60,12 +63,14 @@ parse() {
             --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
+            --folders)     FOLDERS="${2:-}"; shift 2 ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --ldap-ca)     LDAP_CA=1; shift ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
             --rootless)    ROOTLESS="${2:?}"; shift 2 ;;
             --wifi-group)  WIFI_GROUP="${2:?}"; shift 2 ;;
+            --device-group) DEVICE_GROUP="${2:-}"; shift 2 ;;
             --everyone-group) EVERYONE_GROUP="${2:-}"; shift 2 ;;
             --password-login-ok) PASSWORD_LOGIN_OK=",${2:-},"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
@@ -218,48 +223,142 @@ audit_sudoers() {
     [ "$found" -eq 1 ] || ok "sudoers 只有 root、${ADMIN} 與管理用的群組,沒有 NOPASSWD"
 }
 
+sssd_domains() {
+    local LC_ALL=C f
+    local -a files=(/etc/sssd/sssd.conf)
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    while IFS= read -r f; do files+=("$f"); done < <(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' \
+        -user root -group root -perm -0400 ! -perm /7077 2>/dev/null | sort)
+    awk '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        FNR == 1 { section = "" }
+        /^[[:space:]]*[#;]/ { next }
+        /^[[:space:]]*\[/ {
+            section = $0
+            sub(/^[[:space:]]*\[[[:space:]]*/, "", section)
+            sub(/[[:space:]]*\].*$/, "", section)
+            if (section ~ /^domain\/[^\/]+$/) { if (!(section in domains)) order[++n] = section; domains[section] = 1 }
+            next
+        }
+        section in domains && (pos = index($0, "=")) {
+            key = tolower(trim(substr($0, 1, pos - 1)))
+            value[section,key] = trim(substr($0, pos + 1))
+        }
+        END {
+            for (i = 1; i <= n; i++) { d = order[i]
+                printf "%s\034%s\034%s\034%s\n", d, value[d,"access_provider"], value[d,"simple_allow_groups"], value[d,"simple_allow_users"]
+            }
+        }' "${files[@]}"
+}
+
+audit_login_allowlist() {
+    local domain provider groups users found=0 count=0
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    while IFS=$'\034' read -r domain provider groups users; do
+        count=$((count + 1))
+        if [[ ${provider,,} != simple ]]; then
+            ng "sssd $domain 的 access_provider 應為 simple，目前為 ${provider:-未設定}"
+            found=1
+        elif [[ ! $groups$users =~ [^,[:space:]] ]]; then
+            ng "sssd $domain 的 simple_allow_groups 和 simple_allow_users 都是空的"
+            found=1
+        fi
+    done < <(sssd_domains)
+    [ "$count" -gt 0 ] || { ng "sssd 的設定讀不到任何網域"; found=1; }
+    [ "$found" -eq 1 ] || ok "sssd 每個網域都用 simple 限制登入帳號或群組"
+}
+
 group_in_list() {
     local x
     IFS=',' read -ra _lx <<< "$1"
     for x in "${_lx[@]}"; do
         x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"; x="${x//\"/}"
         [ "${x,,}" = "${2,,}" ] && return 0
+        x="${x%%@*}"
+        [ "${x,,}" = "${2,,}" ] && return 0
         [ -n "$3" ] && [ "$x" = "$3" ] && return 0
     done
     return 1
 }
 
-group_in_words() {
-    local v=" ${1//\"/} " w="$2"
-    v="${v//$'\t'/ }"
-    [[ "${v,,}" == *" ${w,,} "* ]] && return 0
-    [ -n "$3" ] && [[ "$v" == *" $3 "* ]]
+sshd_config_groups() {
+    local file directive item path IFS=
+    file="$(realpath -e -- "$1" 2>/dev/null)" || return 0
+    [[ -f $file && -r $file && ! ${seen[$file]+yes} ]] || return 0
+    seen[$file]=1
+    while IFS=' ' read -r directive item; do
+        if [ "$directive" = allowgroups ]; then
+            printf '%s\n' "$item"
+        else
+            [[ $item == /* ]] || item="/etc/ssh/$item"
+            for path in $item; do
+                sshd_config_groups "$path"
+            done
+        fi
+    done < <(awk '
+        {
+            sub(/#.*/, "")
+            sub(/^[[:space:]]+/, "")
+            if (!match(tolower($0), /^(allowgroups|include)[[:space:]=]/)) next
+            key = tolower(substr($0, 1, RLENGTH - 1))
+            sub(/^[^[:space:]=]+[[:space:]]*=?[[:space:]]*/, "")
+            while (match($0, /"[^"]*"|[^"[:space:]]+/)) {
+                item = substr($0, RSTART, RLENGTH)
+                gsub(/"/, "", item)
+                if (item != "") print key, item
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+        }' "$file")
+}
+
+sshd_groups() {
+    local -A seen=()
+    sshd_config_groups /etc/ssh/sshd_config
+    "$SSHD" -T 2>/dev/null | sed -nE 's/^allowgroups[[:space:]]+//Ip' || true
+}
+
+group_matches_sshd() {
+    local pattern="${1,,}"
+    [[ $pattern != !* ]] || return 1
+    [ -n "$3" ] && [ "$1" = "$3" ] && return 0
+    pattern="$(sed 's/[][\.^$+(){}|]/\\&/g; s/\*/.*/g; s/?/./g' <<< "$pattern")"
+    [[ ${2,,} =~ ^${pattern}$ ]]
 }
 
 group_in_sudoers_line() {
-    local v w="${2,,}"
-    v="$(sed -E 's/\\ / /g; s/"//g; s/[=,]/ /g; s/[[:space:]]+/ /g' <<< "$1")"
+    local v="${1%%##*}" w="${2,,}"
+    [[ $v == *=* ]] || return 1
+    if [[ $v =~ ^[[:space:]]*User_Alias[[:space:]] ]]; then
+        v="$(sed -E 's/^[[:space:]]*User_Alias[[:space:]]+//; s/(^|:)[[:space:]]*[A-Z][A-Z0-9_]*[[:space:]]*=/ /g' <<< "$v")"
+    else
+        v="${v%%=*}"
+    fi
+    v="$(sed -E 's/#([^0-9].*)?$//; s/\\ / /g; s/"//g; s/![[:space:]]+/!/g; s/!!//g; s/,/ /g; s/[[:space:]]+/ /g' <<< "$v")"
     v=" ${v,,} "
-    [[ "$v" == *" %${w} "* || "$v" == *" !%${w} "* || "$v" == *" %:${w} "* || "$v" == *" !%:${w} "* ]] && return 0
-    [ -n "$3" ] && [[ "$v" == *" %#$3 "* || "$v" == *" !%#$3 "* || "$v" == *" %:#$3 "* ]]
+    [[ "$v" == *" %${w} "* || "$v" == *" %:${w} "* ]] && return 0
+    [ -n "$3" ] && [[ "$v" == *" %#$3 "* || "$v" == *" %:#$3 "* ]]
 }
 
 audit_group_absent() {
     local w="$1" label="$2" docker="$3" gid="" found=0 f line v sock=/var/run/docker.sock
     [ -n "$w" ] || return 0
     gid="$(getent group "$w" 2>/dev/null | cut -d: -f3 || true)"
-    if [ -r /etc/sssd/sssd.conf ]; then
-        while IFS= read -r v; do
-            group_in_list "$v" "$w" "$gid" && { ng "${label} ${w} 在 sssd 的 simple_allow_groups"; found=1; }
-        done < <(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2}' /etc/sssd/sssd.conf)
-    fi
+    while IFS=$'\034' read -r _ _ v _; do
+        if group_in_list "$v" "$w" "$gid"; then
+            ng "${label} ${w} 在 sssd 的 simple_allow_groups"; found=1
+        fi
+    done < <(sssd_domains)
     while IFS= read -r v; do
-        group_in_words "$v" "$w" "$gid" && { ng "${label} ${w} 在 sshd 的 AllowGroups"; found=1; break; }
-    done < <(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sed -nE 's/^[[:space:]]*[Aa][Ll][Ll][Oo][Ww][Gg][Rr][Oo][Uu][Pp][Ss][[:space:]]+//p'; "$SSHD" -T 2>/dev/null | sed -n 's/^allowgroups //p')
+        if group_matches_sshd "$v" "$w" "$gid"; then
+            ng "${label} ${w} 在 sshd 的 AllowGroups"; found=1; break
+        fi
+    done < <(sshd_groups)
     while IFS= read -r f; do
         while IFS= read -r line; do
-            [[ "$line" =~ ^[[:space:]]*($|#[^#0-9]|#$|Defaults|@include|#include) ]] && continue
-            group_in_sudoers_line "$line" "$w" "$gid" && { ng "${label} ${w} 在 sudoers(${f})"; found=1; }
+            [[ "$line" =~ ^[[:space:]]*($|#[^0-9]|#$|Defaults|@include|(Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
+            if group_in_sudoers_line "$line" "$w" "$gid"; then
+                ng "${label} ${w} 在 sudoers(${f})"; found=1
+            fi
         done < <(sudoers_lines "$f")
     done < <(sudoers_files)
     if [ "$docker" = 1 ] && { [ -e "$sock" ] || command -v getfacl >/dev/null 2>&1; }; then
@@ -275,12 +374,20 @@ audit_group_absent() {
 
 audit_wifi_group() {
     audit_group_absent "$WIFI_GROUP" "Wi-Fi 群組" 1
+    audit_group_absent "$DEVICE_GROUP" "設備群組" 1
     [ "${EVERYONE_GROUP,,}" = "${WIFI_GROUP,,}" ] || audit_group_absent "$EVERYONE_GROUP" "所有 LDAP 帳號都有的群組" 0
 }
 
-audit() { audit_password_ssh; audit_sudoers; audit_wifi_group; }
+audit() { audit_password_ssh; audit_sudoers; audit_login_allowlist; audit_wifi_group; }
 
 norm_groups() { tr ',' '\n' <<< "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tr '[:upper:]' '[:lower:]' | sort -u | paste -sd, -; }
+
+check_program() {
+    local installed="$1" label="$2"; shift 2
+    [ -e "$installed" ] || return 0
+    if "$@" 2>/dev/null | cmp -s - "$installed"; then ok "${label}和 repo 版本相同"
+    else ng "${label}($installed)和 repo 版本不同,要重跑安裝"; fi
+}
 
 check_ldap() {
     systemctl is-active --quiet sssd 2>/dev/null && ok "sssd 執行中" || ng "sssd 沒有在執行"
@@ -293,7 +400,7 @@ check_ldap() {
         fi
     fi
     if [ -n "$ALLOW_GROUPS" ]; then
-        have="$(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2; exit}' /etc/sssd/sssd.conf 2>/dev/null)"
+        IFS=$'\034' read -r _ _ have _ < <(sssd_domains) || true
         if [ "$(norm_groups "$have")" = "$(norm_groups "$ALLOW_GROUPS")" ]; then ok "可登入群組是 ${ALLOW_GROUPS}"
         else ng "可登入群組是 ${have:-<沒有設定>},應該是 ${ALLOW_GROUPS}"; fi
         first="${ALLOW_GROUPS%%,*}"
@@ -301,15 +408,32 @@ check_ldap() {
     fi
     [ -z "$LDAP_USER" ] || { getent passwd "$LDAP_USER" >/dev/null && ok "查得到 LDAP 帳號 $LDAP_USER" || ng "查不到 LDAP 帳號 $LDAP_USER"; }
     if [ "$LDAP_CA" -eq 1 ]; then r="$(result bash "$DIR/../ldap/install-ldap-ca.sh" check)" && ok "$r" || ng "$r"; fi
+    check_program /usr/local/sbin/ldap-offline-key-check "SSH 公鑰的離線檢查程式" \
+        bash -c 'source "$1"; key_check_content' _ "$DIR/../ldap/install-sssd-ldap.sh"
 }
 
+addrs() { { getent ahosts "$1" 2>/dev/null || true; } | awk '{print $1}' | sort -u; }
+
 check_folders() {
-    local m any=0
-    while read -r m; do
+    local m src f want host host_ips nas_ips live live_src live_addr nas="" any=0 have=","
+    if [ -n "$NAS" ]; then nas="$(ssh -G "$NAS" 2>/dev/null | awk '$1=="hostname"{print $2; exit}')" || true; nas="${nas:-$NAS}"; fi
+    while read -r m src; do
         any=1
+        [ "$m" != "/mnt/nas/${src##*:/}" ] || have+="${src##*:/},"
         ls "$m" >/dev/null 2>&1 || true
-        if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
-    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2}' /etc/fstab)
+        host="${src%%:/*}"; host_ips="$(addrs "$host")"; nas_ips="$host_ips"
+        [ -z "$nas" ] || [ "$host" = "$nas" ] || nas_ips="$(addrs "$nas")"
+        live="$(findmnt -rn -M "$m" -t nfs4,nfs -o SOURCE,OPTIONS 2>/dev/null | tail -1)" || true
+        live_src="${live%% *}"
+        live_addr="$(tr ', ' '\n\n' <<< "$live" | sed -n 's/^addr=//p')"
+        if [ -z "$live" ]; then ng "沒有掛載 $m"
+        elif [ -z "$host_ips" ] || [ -z "$nas_ips" ]; then ng "查不到 $([ -z "$host_ips" ] && echo "$host" || echo "$nas") 的位址,無法核對 $m 的來源"
+        elif ! grep -qxFf <(echo "$nas_ips") <<< "$host_ips"; then ng "/etc/fstab 的 $m 來源是 $host,不是設定的 NAS $nas"
+        elif [ "${live_src#*:}" = "${src#*:}" ] && grep -qxF -- "$live_addr" <<< "$host_ips" && grep -qxF -- "$live_addr" <<< "$nas_ips"; then ok "已掛載 $m"
+        else ng "$m 實際掛載的是 $live_src($live_addr),和 /etc/fstab 的 $src 或設定的 NAS 不同"; fi
+    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2, $1}' /etc/fstab)
+    IFS=, read -ra want <<< "$FOLDERS"
+    for f in "${want[@]}"; do [[ "$have" == *",$f,"* ]] || ng "/etc/fstab 沒有 NAS 資料夾 $f"; done
     if [ "$NO_FOLDERS" -eq 1 ]; then
         [ "$any" -eq 0 ] && ok "這台不掛 NAS 資料夾" || ng "這台不應該掛 NAS 資料夾,但 /etc/fstab 還有"
     else
@@ -319,6 +443,8 @@ check_folders() {
         if grep -q '^shared[[:space:]]' /etc/nas-folders.conf 2>/dev/null; then ng "還有共用資料夾的設定(/etc/nas-folders.conf)"
         else ok "沒有共用資料夾"; fi
     fi
+    check_program /usr/local/sbin/nas-folders-login "登入時處理 NAS 資料夾的程式" \
+        bash -c 'source "$1"; HOOK=/dev/fd/3; write_hook 3>&1 >/dev/null' _ "$DIR/../ldap/install-nas-folders.sh"
 }
 
 docker_issues() {
@@ -405,9 +531,12 @@ here() {
     if ! skipped admin; then r="$(result bash "$DIR/admin-account.sh" check --user "$ADMIN" --subnet "$SUBNET")" && ok "$r" || ng "$r"; fi
     if ! skipped tailscale; then r="$(result bash "$DIR/remove-tailscale.sh" check)" && ok "$r" || ng "$r"; fi
     if ! skipped timesync && [ -n "$NAS" ]; then r="$(result bash "$DIR/time-sync.sh" check --server "$NAS")" && ok "$r" || ng "$r"; fi
+    if ! skipped apthold; then r="$(result bash "$DIR/apt-hold.sh" check)" && ok "$r" || ng "$r"; fi
+    if ! skipped language; then r="$(result bash "$DIR/language.sh" check)" && ok "$r" || ng "$r"; fi
     skipped ldap    || check_ldap
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
+    skipped dockergc || { r="$(result bash "$DIR/docker-gc.sh" check)" && ok "$r" || ng "$r"; }
     skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }

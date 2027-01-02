@@ -20,6 +20,10 @@ class ShareLinkError(Exception):
     pass
 
 
+class ShareLoginError(ShareLinkError):
+    pass
+
+
 def xml_field(xml, name):
     match = re.search(r"<{0}>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</{0}>".format(name), xml)
     return match[1] if match else ""
@@ -49,6 +53,7 @@ class ShareLinks:
 
     def login(self, user, password):
         self.sid = None
+        self.is_admin = None
         error = "登入 NAS 失敗({}),不重試".format(user)
         if not password:
             raise ShareLinkError(error)
@@ -59,17 +64,24 @@ class ShareLinks:
                 input=data.encode()).decode()
         except Exception as exc:
             raise ShareLinkError(error) from exc
-        if xml_field(xml, "authPassed") != "1":
+        passed = xml_field(xml, "authPassed")
+        if passed != "1":
             if xml_field(xml, "need_2sv") == "1" or xml_field(xml, "need_2_step_verification") == "1":
-                raise ShareLinkError("帳號開了兩步驟驗證，這個腳本不支援")
+                raise ShareLoginError("帳號開了兩步驟驗證，這個腳本不支援")
+            if passed == "0":
+                raise ShareLoginError(error)
             raise ShareLinkError(error)
         sid = xml_field(xml, "authSid")
         if not re.fullmatch("[A-Za-z0-9]+", sid):
             raise ShareLinkError("登入 NAS 回傳的 SID 無效")
         self.sid = sid
+        self.is_admin = xml_field(xml, "isAdmin")
 
     def _request(self, func, data):
         url = base + "/filemanager/utilRequest.cgi?func={}&sid={}".format(func, self.sid)
+        return self._curl(url, data)
+
+    def _curl(self, url, data):
         lines = []
         for option, value in [("url", url), *data]:
             if "\n" in value or "\r" in value:

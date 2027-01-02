@@ -35,6 +35,7 @@ here 會做的事:
   - /etc/systemd/user/docker.service:不用 dockerd-rootless-setuptool.sh,data-root 放 /var/lib/rootless-docker/<uid>
   - /etc/systemd/system/user@.service.d/rootless-docker-delegate.conf:cgroup 委派 cpu cpuset io memory pids
   - /usr/local/sbin/lab-rootless-docker(這支腳本)與 /usr/local/bin/docker(連到它,rootless 帳號指向自己的 socket,第一次用時啟動 daemon)
+  - /usr/local/bin/docker-clean(旁邊的 docker-clean.sh):使用者自己執行,清自己的 rootless docker 的建置快取與沒有名稱的映像
   - /etc/profile.d/rootless-docker.sh:rootless 帳號登入時設定 DOCKER_HOST
   - /etc/systemd/system/user@.service.d/rootless-docker-prepare.conf:每個帳號的 user manager 啟動前(root、systemd 的乾淨環境)
     配 subuid/subgid、建 data-root、預設開 linger(登出後容器繼續跑)
@@ -57,6 +58,8 @@ SUB_END=2147352576
 UID_MAX=$(( UID_MIN + (SUB_END - SUB_BASE) / SUB_SIZE - 1 ))
 SELF_DST=/usr/local/sbin/lab-rootless-docker
 WRAP=/usr/local/bin/docker
+CLEAN=/usr/local/bin/docker-clean
+CLEAN_SRC="$(dirname "$SELF")/docker-clean.sh"
 REAL_DOCKER=/usr/bin/docker
 UNIT=/etc/systemd/user/docker.service
 DELEGATE_DIR=/etc/systemd/system/user@.service.d
@@ -64,12 +67,15 @@ DELEGATE="$DELEGATE_DIR/rootless-docker-delegate.conf"
 PROFILE=/etc/profile.d/rootless-docker.sh
 PAM_PROFILE=/usr/share/pam-configs/rootless-docker
 PREPARE="$DELEGATE_DIR/rootless-docker-prepare.conf"
+BOOT_UNIT=lab-rootless-linger.service
+BOOT="/etc/systemd/system/$BOOT_UNIT"
 STATE=/etc/rootless-docker
 AUTO_LINGER="$STATE/auto-linger"
 DATA=/var/lib/rootless-docker
 LOCK_DIR=/run/rootless-docker
 LOCK="$LOCK_DIR/subid.lock"
 LINGER_LOCK="$LOCK_DIR/linger.lock"
+REMOVED="$LOCK_DIR/removed"
 MANAGED="$STATE/managed.sha256"
 NV_CONF=/etc/nvidia-container-runtime/config.toml
 LINGER_DIR=/var/lib/systemd/linger
@@ -222,10 +228,10 @@ auto_linger() {
     ! grep -qxF "$1" "$NO_LINGER" 2>/dev/null || return 0
     eligible_uid "$2" || return 0
     lock_linger || return 1
-    if [ -e "$LINGER_DIR/$1" ] || grep -qxF "$1" "$NO_LINGER" 2>/dev/null; then exec 8>&-; return 0; fi
+    if [ -e "$REMOVED" ] || [ -e "$LINGER_DIR/$1" ] || grep -qxF "$1" "$NO_LINGER" 2>/dev/null; then exec 8>&-; return 0; fi
     install -d -m0755 "$STATE" && { grep -qxF "$1" "$AUTO_LINGER" 2>/dev/null || printf '%s\n' "$1" >> "$AUTO_LINGER"; } || { exec 8>&-; return 1; }
     exec 8>&-
-    setsid flock -w 30 "$LINGER_LOCK" sh -c '! grep -qxF "$1" "$2" 2>/dev/null || exit 0; exec loginctl enable-linger "$1"' sh "$1" "$NO_LINGER" </dev/null >/dev/null 2>&1 &
+    setsid flock -w 30 "$LINGER_LOCK" sh -c 'grep -qxF "$1" "$3" 2>/dev/null && ! grep -qxF "$1" "$2" 2>/dev/null || exit 0; exec loginctl enable-linger "$1"' sh "$1" "$NO_LINGER" "$AUTO_LINGER" </dev/null >/dev/null 2>&1 &
 }
 
 user_systemctl() {
@@ -305,7 +311,20 @@ subid_main() {
     manager_hint "$USER_NAME"
 }
 
+UI_LANG=en
+t() { if [ "$UI_LANG" = zh ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+say() { t "$1" "$2"; echo; }
+detect_lang() {
+    local lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$lang" in
+        ''|C|C.*|POSIX) ;;
+        *) [ -z "${LANGUAGE:-}" ] || lang="${LANGUAGE%%:*}" ;;
+    esac
+    case "$lang" in [zZ][hH]*) UI_LANG=zh ;; esac
+}
+
 wrap_main() {
+    detect_lang
     local uid sock; uid="$(id -u)"; sock="/run/user/${uid}/docker.sock"
     if [ -z "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ] && eligible_uid "$uid"; then
         export DOCKER_HOST="unix://${sock}"
@@ -313,11 +332,11 @@ wrap_main() {
     case "${1:-}" in ""|--version|-v|--help|-h|help) exec "$REAL_DOCKER" "$@" ;; esac
     if [ "${DOCKER_HOST:-}" = "unix://${sock}" ] && [ ! -S "$sock" ]; then
         [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/${uid}"
-        echo "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
+        say "==> First use: starting your rootless docker daemon (systemctl --user enable --now docker)" "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
         if systemctl --user --no-block enable --now docker.service >/dev/null 2>&1; then
             local _; for _ in $(seq 1 40); do [ -S "$sock" ] && break; sleep 0.5; done
         else
-            echo "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
+            say "Warning: the rootless docker daemon did not start. See systemctl --user status docker, journalctl --user -u docker" "警告:rootless docker daemon 沒有啟動,看 systemctl --user status docker、journalctl --user -u docker" >&2
         fi
     fi
     exec "$REAL_DOCKER" "$@"
@@ -399,6 +418,11 @@ ours() {
     [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$2" "$1"
 }
 
+ours_clean() {
+    [ -e "$CLEAN" ] || [ -L "$CLEAN" ] || return 0
+    [ -f "$CLEAN" ] && [ ! -L "$CLEAN" ] && grep -qxF '用法:docker-clean [install|remove|status]' "$CLEAN"
+}
+
 expected_text() {
     local sh
     case "$1" in
@@ -406,6 +430,7 @@ expected_text() {
         "$PROFILE") profile_text ;;
         "$DELEGATE") delegate_text ;;
         "$PREPARE") prepare_text ;;
+        "$BOOT") boot_text ;;
         *) return 1 ;;
     esac
 }
@@ -416,6 +441,7 @@ current_text() {
         "$PROFILE") profile_text ;;
         "$DELEGATE") delegate_text ;;
         "$PREPARE") prepare_text ;;
+        "$BOOT") boot_text ;;
         *) return 1 ;;
     esac
 }
@@ -450,9 +476,10 @@ ours_file() {
 
 foreign_files() {
     local f
-    for f in "$UNIT" "$PROFILE" "$DELEGATE" "$PREPARE"; do ours_file "$f" || echo "$f"; done
+    for f in "$UNIT" "$PROFILE" "$DELEGATE" "$PREPARE" "$BOOT"; do ours_file "$f" || echo "$f"; done
     ours "$SELF_DST" "lab-rootless-docker" || echo "$SELF_DST"
     if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] || echo "$WRAP"; fi
+    ours_clean || echo "$CLEAN"
 }
 
 unit_text() {
@@ -504,6 +531,54 @@ prepare_text() {
     printf '[Service]\nExecStartPre=+-/bin/bash -p %s prepare %%i' "$SELF_DST"
 }
 
+boot_text() {
+    cat <<EOF
+[Unit]
+Description=Start rootless docker user managers that could not start at boot
+After=sssd.service systemd-logind.service
+
+[Service]
+Type=exec
+ExecStart=/bin/bash -p ${SELF_DST} linger-boot
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+linger_boot_main() {
+    local n=0 f name uid left
+    local -A tries=()
+    while :; do
+        left=()
+        for f in "$LINGER_DIR"/*; do
+            [ -e "$f" ] || continue
+            name="${f##*/}"
+            ! grep -qxF "$name" "$NO_LINGER" 2>/dev/null || continue
+            uid="$(id -u "$name" 2>/dev/null)" && [ "$(id -nu "$name" 2>/dev/null)" = "$name" ] || { left+=("$name"); unset "tries[$name]"; continue; }
+            in_range "$uid" || continue
+            ! systemctl is-active --quiet "user@${uid}.service" || continue
+            if [ "${tries[$name]:-0}" -ge 5 ]; then
+                [ "${tries[$name]}" -gt 5 ] || log "${name}:試了 5 次還是沒有啟動,不再試"
+                tries[$name]=6
+                continue
+            fi
+            left+=("$name")
+            lock_linger || continue
+            ! systemctl is-active --quiet sssd || tries[$name]=$((${tries[$name]:-0} + 1))
+            if [ -e "$f" ] && ! grep -qxF "$name" "$NO_LINGER" 2>/dev/null; then
+                loginctl enable-linger "$name" 8>&- || true
+                systemctl start --no-block "user@${uid}.service" 8>&- || true
+            fi
+            exec 8>&-
+        done
+        [ ${#left[@]} -gt 0 ] || return 0
+        if [ "$n" -ge 1440 ]; then log "試了一天仍沒有啟動:${left[*]}"; return 0; fi
+        n=$((n + 1))
+        sleep 60
+    done
+}
+
 here_main() {
     need_root
     command -v apt-get >/dev/null || die "不是 Debian/Ubuntu(沒有 apt-get)"
@@ -539,12 +614,16 @@ here_main() {
     chmod 0711 "$DATA"
     install -m0755 "$SELF" "$SELF_DST" || die "無法安裝 $SELF_DST"
     [ -L "$WRAP" ] || { ln -s "$SELF_DST" "$WRAP" || die "無法建立 $WRAP"; log "建立 $WRAP -> $SELF_DST"; }
+    if [ -f "$CLEAN_SRC" ]; then bash "$CLEAN_SRC" --lang zh install || die "無法安裝 $CLEAN"; else warn "沒有 $CLEAN_SRC,不安裝也不更新 $CLEAN"; fi
     write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && unit_changed=1
     write_if_changed "$DELEGATE" 644 "$(delegate_text)" || true
     write_if_changed "$PREPARE" 644 "$(prepare_text)" || true
     write_if_changed "$PROFILE" 644 "$(profile_text)" || true
-    for f in "$UNIT" "$DELEGATE" "$PREPARE" "$PROFILE"; do record_hash "$f" || die "無法記錄 $f 的雜湊($MANAGED)"; done
+    write_if_changed "$BOOT" 644 "$(boot_text)" || true
+    for f in "$UNIT" "$DELEGATE" "$PREPARE" "$PROFILE" "$BOOT"; do record_hash "$f" || die "無法記錄 $f 的雜湊($MANAGED)"; done
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
+    systemctl enable "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 沒有啟用"
+    rm -f "$REMOVED"
     refresh_running "$unit_changed"
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
@@ -559,7 +638,10 @@ remove_main() {
     remove_old_pam
     pkg="$(docker_pkg 2>/dev/null || true)"
     [ -z "$pkg" ] || CUR_SH="$(rootless_sh "$pkg" 2>/dev/null || true)"
-    for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE"; do
+    if [ -e "$BOOT" ] && ours_file "$BOOT"; then
+        systemctl disable --now "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 停用失敗,沒有移除任何檔案"
+    fi
+    for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE" "$BOOT"; do
         if ! ours_file "$f"; then
             warn "$f 不是這支腳本裝的(內容和這支腳本產生的不同),保留"
             continue
@@ -569,6 +651,7 @@ remove_main() {
     rm -f "$MANAGED"
     rmdir "$DELEGATE_DIR" 2>/dev/null || true
     [ "$(readlink "$WRAP" 2>/dev/null)" != "$SELF_DST" ] || rm -f "$WRAP"
+    if ours_clean; then rm -f "$CLEAN"; else warn "$CLEAN 不是 docker-clean.sh 裝的,保留"; fi
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     for s in /run/user/*/docker.sock; do
         [ -S "$s" ] || continue
@@ -587,8 +670,9 @@ remove_main() {
         log "停止 ${name} 的 rootless daemon(容器會停,資料保留)"
         timeout -k 5 90 systemctl --user -M "${name}@" stop docker.service || { warn "${name} 的 daemon 沒有停下來"; fail=1; }
     done
+    lock_linger || die "拿不到 linger 名單的鎖,系統設定已拿掉;稍後重跑 remove"
+    : > "$REMOVED"
     if [ -f "$AUTO_LINGER" ]; then
-        lock_linger || die "拿不到 linger 名單的鎖"
         while read -r name; do
             [ -n "$name" ] || continue
             loginctl disable-linger "$name" || [ ! -e "$LINGER_DIR/$name" ] || { warn "${name} 的 linger 沒有關掉"; left+=("$name"); }
@@ -599,8 +683,8 @@ remove_main() {
         else
             rm -f "$AUTO_LINGER"
         fi
-        exec 8>&-
     fi
+    exec 8>&-
     [ "$fail" -eq 0 ] || die "有帳號的 rootless daemon 沒停下來或 linger 沒關掉(見上面),系統設定已拿掉;修好後重跑 remove"
     log "已移除系統設定。保留:/etc/subuid、/etc/subgid 的範圍,${DATA} 裡每個人的資料、套件、${NO_LINGER}"
     if ours "$SELF_DST" "lab-rootless-docker"; then rm -f "$SELF_DST"; fi
@@ -711,7 +795,9 @@ check_main() {
         r_ng "沒有 $UNIT"
     fi
     [ -x "$SELF_DST" ] && [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] && r_ok "docker 指令 $WRAP -> $SELF_DST" || r_ng "沒有 $SELF_DST 或 $WRAP"
+    [ "$(stat -c '%u %a' "$CLEAN" 2>/dev/null)" = "0 755" ] && ours_clean && r_ok "清理指令 $CLEAN" || r_ng "沒有 $CLEAN,或擁有者、權限不對,用 docker-clean.sh install 安裝或重跑 here"
     [ -f "$PROFILE" ] && r_ok "有 $PROFILE" || r_ng "沒有 $PROFILE"
+    systemctl is-enabled --quiet "$BOOT_UNIT" 2>/dev/null && r_ok "開機時沒起來的 rootless 使用者服務會補啟動($BOOT_UNIT)" || r_ng "$BOOT_UNIT 沒有啟用,重跑 here"
     grep -qF "${SELF_DST} prepare" "$PREPARE" 2>/dev/null && r_ok "user manager 啟動前會配 subuid/subgid($PREPARE)" || r_ng "沒有 $PREPARE"
     grep -qx 'Delegate=cpu cpuset io memory pids' "$DELEGATE" 2>/dev/null && r_ok "cgroup 委派 cpu cpuset io memory pids" || r_ng "沒有 $DELEGATE"
     [ -d "$DATA" ] && [ "$(stat -c '%a %U' "$DATA")" = "711 root" ] && r_ok "$DATA 是 root 0711" || r_ng "$DATA 不存在或不是 root 0711"
@@ -842,6 +928,7 @@ remote_main() {
         args=(here)
         rc=0
         scp -q -- "$SELF" "$h:$rd/install-rootless-docker.sh" || rc=1
+        if [ "$rc" -eq 0 ] && [ -f "$CLEAN_SRC" ]; then scp -q -- "$CLEAN_SRC" "$h:$rd/docker-clean.sh" || rc=1; fi
         if [ "$rc" -eq 0 ] && [ -n "$STAGE" ]; then scp -q -r -- "$STAGE" "$h:$rd/stage" || rc=1; args+=(--stage "$rd/stage"); fi
         [ "$rc" -ne 0 ] || ssh -t -- "$h" "sudo bash $rd/install-rootless-docker.sh ${args[*]}" || rc=$?
         ssh -- "$h" "rm -rf $rd" </dev/null || warn "$h:無法刪除 $rd"
@@ -861,6 +948,7 @@ case "$cmd" in
     subid)    parse "$@"; subid_main ;;
     linger)   parse "$@"; linger_main ;;
     prepare)  prepare_main "$@" ;;
+    linger-boot) linger_boot_main ;;
     eligible) eligible_uid "$(id -u)" ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;

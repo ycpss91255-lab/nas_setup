@@ -1,17 +1,16 @@
-name: nas-setup-log-forwarder-test
 services:
   forwarder:
-    container_name: nas-setup-log-forwarder-test
+    container_name: ${PFX:?}-forwarder
     network_mode: !reset null
     networks:
       lab:
-        ipv4_address: 192.0.2.2
+        ipv4_address: ${FORWARDER_IP:?}
     environment:
-      SYSLOG_HOST: 192.0.2.1
+      SYSLOG_HOST: ${RECEIVER_IP:?}
       INCLUDE_PROJECTS: ${INCLUDE_PROJECTS}
-      ROUTER_IP: "192.0.2.3,192.0.2.5=sim-1"
+      ROUTER_IP: "${ROUTER_IP:?},${SIM_IP:?}=sim-1"
     volumes: !override
-      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - ${DOCKER_ROOT:?}/containers:/var/lib/docker/containers:ro
       - /etc/localtime:/etc/localtime:ro
       - state:/fluent-bit/state
       - ../fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro
@@ -21,7 +20,7 @@ services:
     command: ["python", "-u", "/opt/receiver.py"]
     networks:
       lab:
-        ipv4_address: 192.0.2.1
+        ipv4_address: ${RECEIVER_IP:?}
     volumes:
       - ./receiver.py:/opt/receiver.py:ro
       - received:/data
@@ -30,7 +29,5 @@ volumes:
   received:
 networks:
   lab:
-    ipam:
-      config:
-        - subnet: 192.0.2.0/24
-          gateway: 192.0.2.254
+    external: true
+    name: ${PFX:?}-lab

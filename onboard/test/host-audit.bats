@@ -37,6 +37,9 @@ teardown() {
     fi
     if [ -f "$T/passwd" ]; then restore "$T/passwd" /etc/passwd; fi
     if [ -f "$T/root-ssh-created" ]; then rmdir /root/.ssh; fi
+    if [ -f "$T/cron-dirs" ]; then
+        while read -r dir; do rmdir "$dir"; done < "$T/cron-dirs"
+    fi
     rm -f "$nas"
     restore "$T/bashrc" /etc/bash.bashrc
     rm -f "$dropin" "$filter" "$rules" "$plugin" /etc/audit/syslog.conf.bak-nas "$history_file"
@@ -67,6 +70,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
 @test "hostaudit:重要路徑各有獨立 key,排在一般規則之前,一般規則只監看存在的路徑" {
     s here
     [ "$(head -n 2 "$rules")" = $'-b 8192\n-a always,exclude -F msgtype=BPF' ]
+    [ "$(sed -n '3p' "$rules")" = -i ]
     for path in /etc/{sudoers,passwd,shadow,group,gshadow,ssh/sshd_config,nsswitch.conf,nftables.conf}; do
         path="$(readlink -f "$path")"
         [ "$(grep -Fxc -- "-w $path -p wa -k crit-$path" "$rules")" -eq 1 ]
@@ -124,6 +128,61 @@ EOF
     sed '/-k etc-change/,$d' "$rules" | grep -Fq "crit-$T/real/.ssh/authorized_keys"
 }
 
+@test "hostaudit:刪除帳號與家目錄後 check 提示重跑,here 移除舊規則並重新載入" {
+    cp /etc/passwd "$T/passwd"
+    mkdir -p "$T/home/.ssh"
+    echo "former:x:5003:5003::$T/home:/bin/bash" >> /etc/passwd
+    s here
+    path="$T/home/.ssh/authorized_keys"
+    grep -Fq -- "-w $path " "$rules"
+    cp "$rules" "$T/kernel"
+    stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 4.1.2";; -l) cat "$T/kernel";; esac'
+    stub augenrules 'cp /etc/audit/rules.d/50-nas-audit.rules "$T/kernel"'
+    restore "$T/passwd" /etc/passwd
+    rmdir "$T/home/.ssh" "$T/home"
+    run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$rules 和目前應有的內容不同，請重跑 host-audit.sh here"* ]]
+    : > "$T/log/calls"
+    s here
+    ! grep -Fq "$path" "$rules" || false
+    calls | grep -Fxq 'augenrules --load'
+    cmp "$rules" "$T/kernel"
+    s check
+}
+
+@test "hostaudit:規則檔不存在也提示重跑" {
+    s here
+    mv "$rules" "$T/kernel"
+    stub auditctl 'cat "$T/kernel"'
+    run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$rules 和目前應有的內容不同，請重跑 host-audit.sh here"* ]]
+}
+
+@test "hostaudit:核心仍有 cron-change 但少一條路徑時 check 和 here 都失敗" {
+    for dir in /etc/cron.d /etc/cron.daily; do
+        if [ ! -d "$dir" ]; then
+            mkdir "$dir"
+            echo "$dir" >> "$T/cron-dirs"
+        fi
+    done
+    s here
+    stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 4.1.2";; -l) grep -Fv -- "-w /etc/cron.d " /etc/audit/rules.d/50-nas-audit.rules;; esac'
+    for cmd in check here; do
+        run s "$cmd"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"核心稽核規則缺少 cron-change"*"/etc/cron.d"* ]]
+    done
+}
+
+@test "hostaudit:核心以 path 和 dir 顯示監看路徑且目錄有尾斜線時 check 通過" {
+    s here
+    sed -E 's|^-w /etc -p wa -k |-a always,exit -F dir=/etc/ -F perm=wa -F key=|; s|^-w ([^ ]+) -p wa -k |-a always,exit -F path=\1 -F perm=wa -F key=|' "$rules" > "$T/kernel"
+    stub auditctl 'cat "$T/kernel"'
+    s check
+}
+
 @test "hostaudit:兩個帳號共用家目錄時規則檔的監看路徑不重複" {
     cp /etc/passwd "$T/passwd"
     mkdir -p "$T/shared/.ssh"
@@ -145,7 +204,7 @@ EOF
 
 @test "hostaudit:轉送前驗證並載入稽核過濾設定,缺檔時檢查失敗" {
     s here
-    grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop' "$filter"
+    grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "^ ?type=SYSCALL .* key=\"?[(]null[)]\"? ?\$")) then stop' "$filter"
     if [ -n "$real_rsyslogd" ]; then
         printf 'global(workDirectory="%s")\ninclude(file="%s")\n*.* %s/messages\n' "$T" "$filter" "$T" > "$T/rsyslog.conf"
         "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
@@ -203,8 +262,51 @@ EOF
         . /etc/profile.d/nas-history.sh
         [[ $HISTTIMEFORMAT == "%F %T " ]] &&
         shopt -q histappend &&
-        [[ $PROMPT_COMMAND == "$(printf "seen=yes;\nhistory -a")" ]] &&
-        eval "$PROMPT_COMMAND" && [[ $seen == yes ]]'
+        history -s nas-history-marker || exit 1
+        count=0
+        history() { if [[ $1 == -a ]]; then ((++count)); fi; builtin history "$@"; }
+        eval "$PROMPT_COMMAND" &&
+        [[ $seen == yes && $count == 1 ]] &&
+        grep -Fxq nas-history-marker "$HISTFILE"'
+}
+
+@test "hostaudit:PROMPT_COMMAND 陣列保留原有順序且只追加一次" {
+    (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) || skip "需要 Bash 5.1 以上"
+    s here
+    HISTFILE="$T/history" bash --norc -ic '
+        PROMPT_COMMAND=("first=yes" "second=yes")
+        . /etc/profile.d/nas-history.sh
+        . /etc/profile.d/nas-history.sh
+        [[ ${#PROMPT_COMMAND[@]} == 3 && ${PROMPT_COMMAND[0]} == first=yes &&
+           ${PROMPT_COMMAND[1]} == second=yes && ${PROMPT_COMMAND[2]} == *"history -a"* ]] || exit 1
+        PROMPT_COMMAND=("first=yes" "history -a; second=yes" "third=yes")
+        . /etc/profile.d/nas-history.sh
+        [[ ${#PROMPT_COMMAND[@]} == 3 && ${PROMPT_COMMAND[0]} == first=yes &&
+           ${PROMPT_COMMAND[1]} == "history -a; second=yes" && ${PROMPT_COMMAND[2]} == third=yes ]]'
+}
+
+@test "hostaudit:追加歷史紀錄後仍可取得前一個指令的結束碼" {
+    s here
+    HISTFILE="$T/history" bash --norc -ic '
+        unset PROMPT_COMMAND
+        . /etc/profile.d/nas-history.sh
+        PROMPT_COMMAND+="; seen=\$?"
+        (exit 3)
+        eval "$PROMPT_COMMAND"
+        [[ $seen == 3 ]]'
+}
+
+@test "hostaudit:互動 shell 開啟 set -e 時,追加歷史紀錄不會結束 shell" {
+    s here
+    run env HISTFILE="$T/history" bash --norc -ic '
+        unset PROMPT_COMMAND
+        . /etc/profile.d/nas-history.sh
+        set -e
+        false && :
+        eval "$PROMPT_COMMAND"
+        echo alive'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *alive* ]]
 }
 
 @test "hostaudit:重跑不重複加入 bashrc,移除時清理規則與轉送" {
@@ -243,22 +345,44 @@ EOF
     stub auditctl 'echo "enabled 0"'
     run s here
     [ "$status" -ne 0 ]
-    [[ "$output" == *不支援* ]]
+    [[ "$output" == *核心不支援稽核或尚未啟用* ]]
+    [[ "$(calls)" == *"auditctl -s"*"systemctl enable --now auditd"*"auditctl -s"* ]]
+    ! test -e "$rules" || false
+    ! test -e "$filter" || false
+    cmp "$plugin" "$T/original"
     stub auditctl 'exit 1'
     run s here
     [ "$status" -ne 0 ]
     [[ "$output" == *不支援* ]]
-    stub cat 'if [ "$1" = /proc/cmdline ]; then echo "quiet audit=0 splash"; else exec /bin/cat "$@"; fi'
-    run s here
-    [ "$status" -ne 0 ]
-    [[ "$output" == *audit=0* ]]
+    for param in audit=0 audit=off; do
+        : > "$T/log/calls"
+        stub cat 'if [ "$1" = /proc/cmdline ]; then echo "quiet '"$param"' splash"; else exec /bin/cat "$@"; fi'
+        run s here
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$param"* ]]
+        ! calls | grep -E 'auditctl -s|systemctl enable --now auditd' || false
+    done
+}
+
+@test "hostaudit:稽核狀態從 enabled 0 在啟動 auditd 後變成 1 時完成設定" {
+    stub auditctl 'case "$1" in
+        -s) if grep -Fxq "systemctl enable --now auditd" "$T/log/calls"; then echo "enabled 1"; else echo "enabled 0"; fi;;
+        -v) echo "auditctl version 4.1.2";;
+        -l) cat /etc/audit/rules.d/50-nas-audit.rules;;
+    esac'
+    s here
+    [[ "$(calls)" == *"auditctl -s"*"systemctl enable --now auditd"*"auditctl -s"* ]]
+    [ -s "$rules" ]
+    [ -s "$filter" ]
+    grep -qx 'active = yes' "$plugin"
+    [ -s "$history_file" ]
 }
 
 @test "hostaudit:dry-run 在 syslog 之後執行,verify 可單獨跳過" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class cluster --name node-01 --dry-run
     [ "$status" -eq 0 ]
     [[ "$output" == *syslog/install-syslog.sh*onboard/host-audit.sh* ]]
-    skip_list=hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,monitor,audit
+    skip_list=hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,rootless,syslog,monitor,audit
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --skip "$skip_list"
     [ "$status" -ne 0 ]
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --skip "$skip_list,hostaudit"
@@ -309,14 +433,24 @@ EOF
     s here --no-forward
 }
 
-@test "hostaudit:未安裝 rsyslogd 時略過過濾設定" {
-    rm "$nas" "$T/bin/rsyslogd"
+@test "hostaudit:未安裝 rsyslogd 時仍依 NAS 目的地寫入過濾設定並提示重跑" {
+    s here
+    mv "$filter" "$T/full"
+    tail -n 1 "$T/full" > "$T/stop"
+    : > "$T/log/calls"
+    rm "$T/bin/rsyslogd"
     PATH="$T/bin:/usr/bin:/bin"
     ! command -v rsyslogd || false
-    run s here
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"未安裝 rsyslogd"* ]]
-    [ ! -e "$filter" ]
+    command_not_found_handle() { echo "$*" >> "$T/log/calls"; return 127; }
+    export -f command_not_found_handle
+    for expected in full stop; do
+        if [ "$expected" = stop ]; then rm "$nas" "$filter"; fi
+        run s here
+        [ "$status" -eq 0 ]
+        [[ "$output" == *rsyslog*重*here* ]]
+        cmp "$T/$expected" "$filter"
+        ! calls | grep -E '^rsyslogd( |$)|systemctl restart rsyslog|service rsyslog restart' || false
+    done
 }
 
 @test "hostaudit:缺 NAS 目的地或埠即失敗,不可沿用過濾設定自身的 omfwd" {
@@ -343,6 +477,19 @@ EOF
     done
 }
 
+@test "hostaudit:check 拒絕與目前版本不同的告警文字" {
+    s here
+    s check
+    sed -i 's/critical file changed/old text/' "$filter"
+    run s check
+    [ "$status" -eq 1 ]
+    sed -i 's/old text/critical file changed/' "$filter"
+    s check
+    sed -i 's/16514/26514/' "$nas"
+    run s check
+    [ "$status" -eq 1 ]
+}
+
 @test "hostaudit:規則已載入時重跑不寫入五個設定檔也不重啟服務" {
     s here
     touch -t 200101010000 "$rules" "$plugin" "$filter" "$dropin" "$history_file"
@@ -362,7 +509,8 @@ EOF
     calls | grep -Fxq 'systemctl restart rsyslog'
     [[ "$(calls)" != *'restart auditd'* && "$(calls)" != *'service auditd restart'* ]]
     : > "$T/log/calls"
-    s here --no-forward
+    sed -i 's/^active = yes/active = no/' "$plugin"
+    s here
     calls | grep -Fxq 'service auditd restart'
     [[ "$(calls)" != *'restart rsyslog'* ]]
 }
@@ -391,7 +539,6 @@ $second
 EOF
     cat > "$T/rsyslog.conf" <<EOF
 global(workDirectory="$T")
-module(load="imfile")
 module(load="imtcp")
 template(name="wire" type="string" string="%rawmsg%\\n")
 template(name="original" type="string" string="%msg%\\n")
@@ -399,8 +546,8 @@ ruleset(name="nas") {
     action(type="omfile" file="$T/alerts" template="wire")
 }
 input(type="imtcp" address="127.0.0.1" port="16514" ruleset="nas")
-input(type="imfile" File="$T/input" Tag="$tag:" Facility="authpriv" Severity="info")
 include(file="$filter")
+input(type="imfile" File="$T/input" Tag="$tag:" Facility="authpriv" Severity="info")
 if (\$programname == "$tag" and \$syslogseverity == 6) then {
     action(type="omfile" file="$T/info" template="original")
 }
@@ -426,7 +573,6 @@ EOF
     fi
     [ "$(wc -l < "$T/alerts")" -eq 1 ]
     grep -Eq '^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ nas-crit-change:' "$T/alerts"
-    grep -Fq '/etc/sudoers.d' "$T/alerts"
     ! grep -Fq "forged" "$T/alerts" || false
     local host prefix='^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} ([^ ]+) nas-crit-change: '
     host="$(sed -En "s/${prefix}.*/\\1/p" "$T/alerts")"
@@ -464,7 +610,351 @@ audit_events() {
     exercise_filter audispd " ${raw/auid=5003/auid=4294967295}" "${interpreted/sudoers.d/passwd}"
 }
 
+@test "hostaudit:真實 rsyslogd 在 auid 為 unknown(1234) 時顯示數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 1234 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=unknown(1234)}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 且 uid 為 unknown(1234) 時顯示數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 1234 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root/auid=unset uid=unknown(1234)}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 SYSCALL 缺少 auid 和 uid 時顯示未知使用者" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by unknown user (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root /}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 SYSCALL 只缺 auid 時改用 uid 帳號名稱" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin /}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 -1 時改用 uid 帳號名稱" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=-1}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 時只讀取 uid，忽略 euid、suid 和 fsuid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root/auid=unset euid=daemon suid=bin uid=root fsuid=sys}" "${raw/sudoers.d/shadow}"
+}
+
+sssd_start_event() {
+    audit_events
+    sssd_start='type=SYSCALL msg=audit(01/01/27 14:13:24) : arch=x86_64 syscall=fchownat success=yes exit=0 a0=0x3 items=1 ppid=1 pid=42644 auid=unset uid=root gid=root tty=(none) ses=unset comm=chown exe=/usr/lib/cargo/bin/coreutils/chown subj=unconfined key=crit-/etc/sssd'
+    sssd_start_raw='type=SYSCALL msg=audit(1798783404.476:2514): arch=c000003e syscall=90 success=yes exit=0 a0=3 items=1 ppid=1 pid=42646 auid=4294967295 uid=0 gid=0 tty=(none) ses=4294967295 comm="chmod" exe="/usr/bin/chmod" subj=unconfined key="crit-/etc/sssd"'
+}
+
+@test "hostaudit:真實 rsyslogd 不為 sssd 服務啟動時的 chown 寄信,也不佔用限流" {
+    sssd_start_event
+    expected='critical file changed: /etc/sudoers.d by lab-admin (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "$sssd_start" "$interpreted"
+}
+
+@test "hostaudit:真實 rsyslogd 不為 sssd 服務啟動時的 chmod 寄信,也不佔用限流" {
+    sssd_start_event
+    expected='critical file changed: /etc/sudoers.d by uid 5003 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audispd " $sssd_start_raw" " $raw"
+}
+
+@test "hostaudit:真實 rsyslogd 在 sssd 啟動事件沒有 subj 欄位時也不寄信" {
+    sssd_start_event
+    expected='critical file changed: /etc/sudoers.d by lab-admin (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${sssd_start/subj=unconfined /}" "$interpreted"
+}
+
+@test "hostaudit:真實 rsyslogd 對 /etc/sssd 的其他異動仍寄信" {
+    local event who what path count=0
+    while IFS='|' read -r -u 4 event path who what; do
+        sssd_start_event
+        expected="critical file changed: $path by $who ($what); further changes on this host within 5 min are logged only"
+        case "$event" in
+            auid) sssd_start="${sssd_start/auid=unset/auid=lab-admin}" ;;
+            ppid) sssd_start="${sssd_start/ppid=1 /ppid=12 }" ;;
+            exe) sssd_start="${sssd_start/comm=chown exe=*chown /comm=chown exe=/usr/bin/bash }" ;;
+            local) sssd_start="${sssd_start/lib\/cargo\/bin\/coreutils/local/bin}" ;;
+            path) sssd_start="${sssd_start/%sssd/pam.d}" ;;
+            subpath) sssd_start="${sssd_start}-other" ;;
+        esac
+        rm -f "$T/alerts" "$T/info" "$T"/imfile-state*
+        exercise_filter audisp-syslog "$sssd_start" "${interpreted/sudoers.d/shadow}"
+        count=$((count + 1))
+    done 4<<'EOF'
+auid|/etc/sssd|lab-admin|chown
+ppid|/etc/sssd|root|chown
+exe|/etc/sssd|root|chown
+local|/etc/sssd|root|chown
+path|/etc/pam.d|root|chown
+subpath|/etc/sssd-other|root|chown
+EOF
+    [ "$count" -eq 6 ]
+}
+
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
     audit_events
     exercise_filter unrelated "$raw" "$interpreted"
+}
+
+replay_filter() {
+    [ -n "$real_rsyslogd" ] || skip "容器未安裝 rsyslogd"
+    s here
+    mkdir -p "$T/log/apt"
+    sed -E "s#/var/log/(dpkg.log|apt/history.log)#$T/log/\\1#" "$filter" > "$T/filter.conf"
+    echo '2026-01-01 10:00:00 install old:amd64 <none> 1' > "$T/log/dpkg.log"
+    echo 'Commandline: old' > "$T/log/apt/history.log"
+    cat > "$T/rsyslog.conf" <<EOF
+global(workDirectory="$T")
+module(load="imtcp")
+template(name="wire" type="string" string="%rawmsg%\\n")
+template(name="original" type="string" string="%msg%\\n")
+ruleset(name="nas") { action(type="omfile" file="$T/remote" template="wire") }
+input(type="imtcp" address="127.0.0.1" port="16514" ruleset="nas")
+module(load="imuxsock" SysSock.Use="off")
+input(type="imuxsock" Socket="$T/log.sock" CreatePath="on")
+include(file="$T/filter.conf")
+action(type="omfile" file="$T/kept" template="original")
+EOF
+    "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
+    "$real_rsyslogd" -n -i "$T/rsyslog.pid" -f "$T/rsyslog.conf" 3>&- &
+    syslog_pid=$!
+    for _ in {1..100}; do [ -S "$T/log.sock" ] && break; sleep 0.05; done
+    sleep 0.5
+}
+
+feed() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            user:*) logger -u "$T/log.sock" -p user.info -t audispd -- "${line#user:}" ;;
+            *) logger -u "$T/log.sock" -p authpriv.info -t "${1:-audispd}" -- "$line" ;;
+        esac
+    done
+    logger -u "$T/log.sock" -p authpriv.info -t done -- "FEED-END"
+    for _ in {1..100}; do grep -q FEED-END "$T/kept" 2>/dev/null && break; sleep 0.05; done
+    sed -i '/FEED-END/d;s/^ //' "$T/kept"
+}
+
+ev() {
+    local id="$1" key="$2" exe="$3" subj="${4:-unconfined}" user="${5:-root}" at="10:00:${1//[!0-9]/}"
+    echo "type=SYSCALL msg=audit(01/01/27 $at) : arch=x86_64 syscall=openat success=yes exit=3 items=1 ppid=10 pid=$id auid=alice uid=$user gid=Domain Users euid=$user suid=$user fsuid=$user egid=root tty=(none) ses=2 comm=tool exe=$exe subj=$subj key=$key "
+    echo "type=CWD msg=audit(01/01/27 $at) : cwd=/$id "
+    echo "type=PATH msg=audit(01/01/27 $at) : item=0 name=/etc/$id nametype=NORMAL "
+    echo "type=PROCTITLE msg=audit(01/01/27 $at) : proctitle=tool $id "
+}
+
+@test "hostaudit:dpkg 逐檔異動與附屬紀錄不送,前後夾雜的其他異動整組照送" {
+    replay_filter
+    {
+        ev k1 etc-change /usr/bin/vim
+        ev d11 etc-change /usr/bin/dpkg
+        ev k2 systemd-change /usr/bin/vim
+        ev d12 etc-change /usr/bin/dpkg
+        ev d13 etc-change /usr/bin/dpkg
+        ev d14 etc-change /usr/bin/dpkg | sed 's/success=yes exit=3/success=no exit=ENOENT(No such file or directory)/'
+        ev k3 etc-change /usr/bin/perl
+    } > "$T/in"
+    feed < "$T/in"
+    { ev k1 etc-change /usr/bin/vim; ev k2 systemd-change /usr/bin/vim; ev k3 etc-change /usr/bin/perl; } > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:dpkg 改重要路徑、systemd、cron 或 sshd 照送" {
+    replay_filter
+    { ev c1 crit-/etc/passwd /usr/bin/dpkg; ev c2 cron-change /usr/bin/dpkg; ev c3 sshd-change /usr/bin/dpkg; ev c4 systemd-change /usr/bin/dpkg; } > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:假冒 dpkg 的程式名稱、路徑或標記都照送" {
+    replay_filter
+    {
+        ev f1 etc-change /usr/local/bin/dpkg
+        ev f2 etc-change /usr/bin/dpkg-evil
+        ev f3 etc-change '/tmp/a exe=/usr/bin/dpkg'
+        ev f4 etc-change '/tmp/a exe=/usr/bin/dpkg subj=unconfined key=etc-change'
+        ev f5 etc-change '/tmp/a subj=rootlesskit key=etc-change exe=/usr/bin/dpkg'
+        ev f6 etc-change /tmp/evil | sed 's/comm=tool/comm=dpkg/'
+        ev f7 etc-change /usr/bin/dpkg | sed 's/comm=tool/comm=a exe=b/'
+        ev f8 etc-change-x /usr/bin/dpkg
+        ev f9 etc-change /usr/bin/dpkg docker-default
+        ev f12 etc-change /usr/bin/dpkg | sed 's/success=yes exit=3/success=no exit=EACCES(Permission denied)/'
+        ev f10 etc-change /usr/bin/dpkg runc
+        ev f11 etc-change /usr/bin/dpkg | sed 's/subj=unconfined //'
+    } > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:rootless Docker 改自己的網路規則不送,root 或一般程式改防火牆照送" {
+    replay_filter
+    {
+        ev r11 '(null)' /usr/sbin/xtables-nft-multi rootlesskit alice
+        ev r12 '(null)' /usr/sbin/nft runc alice
+        ev r13 '(null)' /usr/bin/dockerd rootlesskit alice
+        ev r14 '(null)' /usr/lib/openssh/sshd-session
+        ev k1 '(null)' /usr/sbin/nft
+        ev k2 '(null)' /usr/sbin/xtables-nft-multi rootlesskit root
+        ev k3 '(null)' /usr/sbin/xtables-nft-multi runc root
+        ev k4 '(null)' /usr/sbin/nft unconfined alice
+        ev k5 '(null)' /usr/bin/other rootlesskit alice
+        ev k6 '(null)' '/tmp/a exe=/usr/sbin/nft subj=rootlesskit' unconfined alice
+        ev k7 '(null)' /usr/sbin/nft rootlesskit alice | sed 's/euid=alice/euid=root/'
+        ev k8 etc-change /usr/sbin/nft rootlesskit alice
+    } > "$T/in"
+    feed < "$T/in"
+    grep -vE 'key=\(null\)|(/|tool )r[0-9]' "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:漏掉 SYSCALL 或 PROCTITLE 時附屬紀錄照送" {
+    replay_filter
+    {
+        ev d11 etc-change /usr/bin/dpkg
+        ev k1 etc-change /usr/bin/vim | sed 1d
+        ev d12 etc-change /usr/bin/dpkg | sed '$d'
+        ev k2 etc-change /usr/bin/vim
+        ev d13 etc-change /usr/bin/dpkg
+        ev k3 etc-change /usr/bin/vim
+    } > "$T/in"
+    feed < "$T/in"
+    { ev k1 etc-change /usr/bin/vim | sed 1d; ev k2 etc-change /usr/bin/vim; ev k3 etc-change /usr/bin/vim; } > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:連續漏行時不同時間的附屬紀錄照送" {
+    replay_filter
+    {
+        ev d11 etc-change /usr/bin/dpkg | sed '$d'
+        ev k1 etc-change /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    grep k1 "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:假冒的 dpkg 紀錄藏不掉同一秒的真實異動" {
+    replay_filter
+    {
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    ev k5 crit-/etc/passwd /usr/bin/vim > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:先用不會送出的假紀錄蓋掉保留狀態,仍藏不掉真實異動" {
+    replay_filter
+    {
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev x9 '(null)' /usr/bin/vim | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed 1d
+        ev k6 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev x9 etc-change /usr/bin/vim | sed -n '1s/^/user:/p'
+        ev d6 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k6 crit-/etc/passwd /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    { ev k5 crit-/etc/passwd /usr/bin/vim; ev k6 crit-/etc/passwd /usr/bin/vim; } > "$T/want"
+    grep -v ' pid=x9 ' "$T/kept" | diff "$T/want" -
+}
+
+@test "hostaudit:假冒的 dpkg 紀錄藏不掉同一秒 root 改防火牆的指令" {
+    replay_filter
+    {
+        ev k5 '(null)' /usr/sbin/nft | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 '(null)' /usr/sbin/nft | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    ev k5 '(null)' /usr/sbin/nft | sed 1d > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:指令參數或目錄名稱夾帶 key=(null) 時照送" {
+    replay_filter
+    ev k5 crit-/etc/passwd /usr/bin/vim | sed -E '/CWD|PROCTITLE/s/$/type=SYSCALL x key=(null)/' > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:缺少 uid 欄位時不當成一般使用者" {
+    replay_filter
+    ev r1 '(null)' /usr/sbin/nft rootlesskit alice | sed 's/ uid=alice//' > "$T/in"
+    feed < "$T/in"
+    grep -vF 'key=(null)' "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:路徑夾帶 key=(null) 的紀錄照送" {
+    replay_filter
+    ev n1 crit-/etc/passwd '/tmp/a key=(null) b' > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:--no-forward 不送套件摘要" {
+    s here
+    grep -q 'dpkg.log' "$filter"
+    run s here --no-forward
+    [ "$status" -eq 0 ]
+    ! grep -q 'dpkg.log' "$filter" || false
+}
+
+@test "hostaudit:其他程式的同樣文字不會被略過" {
+    replay_filter
+    ev x1 etc-change /usr/bin/dpkg > "$T/want"
+    feed other < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:套件摘要只送新的動作、指令與執行者,等級不觸發寄信" {
+    replay_filter
+    sleep 1
+    cat >> "$T/log/dpkg.log" <<'EOF'
+2027-01-01 10:00:00 startup archives unpack
+2027-01-01 10:00:01 install foo:amd64 <none> 1.0
+2027-01-01 10:00:01 status half-installed foo:amd64 1.0
+2027-01-01 10:00:02 upgrade bar:amd64 1.0 1.1
+2027-01-01 10:00:03 remove baz:amd64 1.0 <none>
+2027-01-01 10:00:04 purge baz:amd64 1.0 <none>
+EOF
+    cat >> "$T/log/apt/history.log" <<'EOF'
+
+Start-Date: 2027-01-01  10:00:00
+Commandline: apt-get install foo
+Requested-By: alice (5001)
+Install: foo:amd64 (1.0)
+End-Date: 2027-01-01  10:00:05
+EOF
+    for _ in {1..100}; do [ "$(cat "$T/remote" 2>/dev/null | wc -l)" -ge 6 ] && break; sleep 0.1; done
+    sleep 0.5
+    cat "$T/remote"
+    [ "$(wc -l < "$T/remote")" -eq 6 ]
+    ! grep -q old "$T/remote" || false
+    ! grep -v '^<86>' "$T/remote" || false
+    grep -Eq ' dpkg: 2027-01-01 10:00:01 install foo:amd64 <none> 1.0$' "$T/remote"
+    grep -Eq ' apt: Commandline: apt-get install foo$' "$T/remote"
+    grep -Eq ' apt: Requested-By: alice \(5001\)$' "$T/remote"
+    [ ! -s "$T/kept" ]
+}
+
+@test "hostaudit:套件紀錄輪替後仍繼續送" {
+    replay_filter
+    sleep 1
+    mv "$T/log/dpkg.log" "$T/log/dpkg.log.1"
+    : > "$T/log/dpkg.log"
+    sleep 1
+    echo '2027-02-01 10:00:01 install after:amd64 <none> 1.0' >> "$T/log/dpkg.log"
+    for _ in {1..100}; do grep -q after "$T/remote" 2>/dev/null && break; sleep 0.1; done
+    grep -q 'install after:amd64' "$T/remote"
 }

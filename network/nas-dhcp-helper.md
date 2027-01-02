@@ -32,7 +32,7 @@ add-host.sh 讀回 ◀── results/<id>.res   status=ok|error、qs_util 結束
 3. 新增或刪除保留時，小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，並把這兩個設定檔的權限恢復成呼叫前的樣子(只去掉群組與別人可寫;QTS 寫入後會變成 666;呼叫前檔案不存在就設成 644),讀回確認。寫入後被中斷(TERM、INT、HUP)時結束前也會修正。
 4. 結果寫到 `results/<id>.res`,每筆請求送一筆 syslog(local0.notice,不會觸發寄信的錯誤等級)。
 5. 還原租期時，小幫手改用 `qs_util -M dhcp -A edit`。管理電腦收到成功結果後會再次讀回驗證。
-6. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、hosts、ssh。
+6. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、ssh。
 
 ## 安裝、檢查、移除
 
@@ -61,7 +61,7 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 
 | 項目 | 說明 |
 |---|---|
-| `HELPER_DIR` | 小幫手在 NAS 上的資料夾。**上層每一層都要只有 root 可寫**(例如儲存池的根目錄),安裝時會檢查，不符合就不裝。直接上層不能是 `/tmp` 這類 sticky 的公用資料夾(重開機清空後別人可以搶先建同名資料夾),更上層的 sticky 資料夾(例如 `/share`)可以 |
+| `HELPER_DIR` | 小幫手在 NAS 上的資料夾。**上層每一層都要只有 root 可寫**(例如儲存池的根目錄),安裝時會檢查，不符合就不裝。直接上層不能是 `/tmp` 這類 sticky 的公用資料夾,更上層的 sticky 資料夾(例如 `/share`)可以 |
 | `HELPER_NET` | 實驗室網段的前三段，例如 `192.0.2`。add-host 在 `helper` 模式也會用它和 `HELPER_RANGE` 先擋小幫手不會接受的 IP |
 | `HELPER_RANGE` | 可以保留的最後一段號碼範圍，例如 `4-149`。DHCP 動態範圍、閘道、DNS 不管在不在範圍內都不能保留 |
 | `EXCLUDE` | 和 add-host 同一個項目;這些號碼小幫手也拒絕 |
@@ -70,7 +70,7 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 
 ## 為什麼這樣比較安全
 
-管理帳號只需 SSH 金鑰即可送件。能寫入請求目錄的帳號可以新增、刪除範圍內的保留，也能改變整個介面的租期。請妥善保護金鑰。
+管理帳號用 SSH 金鑰送件，請妥善保護金鑰。
 
 - **限制輸入**。root 排程只接受下列兩種格式，每個欄位先用白名單檢查。請求內容不當成指令執行，租期請求也不能指定網卡、閘道或 DNS。
 - **root 不寫使用者可寫的地方**:請求資料夾只有管理帳號能寫，小幫手先把請求檔搬進只有 root 能進的工作資料夾再讀;結果寫在只有 root 能寫的 `results/`。符號連結、硬連結、別人的檔案、過大的檔案都拒絕。
@@ -78,7 +78,7 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 - **改的是 NAS 自己的工具**:實際修改交給 QTS 的 `qs_util`,採用網頁後端對應的操作，不自己編輯設定檔。
 - **每次只新增或刪除一筆保留**:暫存檔裡只有這一筆的新增或刪除;改完後其他保留、動態範圍、閘道、DNS 都要和改之前完全相同，否則回 error 並在 syslog 記錄，讓管理者對照備份處理(小幫手不會自動改回去)。
 
-要注意的是：管理帳號本來就能用 sudo(要密碼)取得 root。小幫手不是用來限制這個帳號，而是讓 add-host 這條日常路徑不需要密碼和 root;帳號本身的保護仍然靠 SSH 金鑰與密碼。
+小幫手讓 add-host 這條日常路徑不需要密碼和 root。管理帳號的保護靠 SSH 金鑰與密碼。
 
 ## 請求格式與檢查
 
@@ -100,8 +100,8 @@ lease 86400
 
 - `add`:名稱、MAC、IP 任一個已經保留給別的項目就拒絕;三個都一樣就回 ok、不呼叫 `qs_util`。
 - `del`:三個都要和現有保留完全相同才刪;本來就沒有就回 ok。
-- `lease` 從現有介面讀取設定。非空的 IP 欄位須為 IPv4，網域只接受英數字、點和連字號，開機檔名另可含底線和斜線。通過檢查後用陣列逐項傳給 `qs_util -M dhcp -A edit`，對應 NAS 的 `PUT /api/dhcpd`。
-- 寫入前在 `work/backup-<時間>-<隨機字串>/` 保存兩份設定檔，目錄權限 700、檔案 600。寫入後恢復原設定檔權限，核對 `max_lease_time`、`default-lease-time`、`max-lease-time`，確認其他網路設定與所有保留不變。租期已相同也會檢查 dhcpd 設定和程序，通過才回「沒有變更」。
+- `lease` 從現有介面讀取設定。非空的 IP 欄位須為 IPv4，設定次要 DNS 前須先設定主要 DNS。網域只接受英數字、點和連字號，開機檔名另可含底線和斜線，兩者都不可用連字號開頭。通過檢查後用陣列逐項傳給 `qs_util -M dhcp -A edit`，對應 NAS 的 `PUT /api/dhcpd`。
+- 寫入前在 `work/backup-<時間>-<隨機字串>/` 以 `nm_dhcpd.conf` 和 `dhcpd_<網卡>.conf` 備份兩份設定檔，目錄權限 700、檔案 600。寫入後恢復原設定檔權限，核對 `max_lease_time`、`default-lease-time`、`max-lease-time`，確認其他網路設定與所有保留不變，並比對 dhcpd 設定的動態範圍、閘道、DNS 與所有 `host` 區塊。租期已相同也會檢查 dhcpd 設定和程序，通過才回「沒有變更」。
 - `qs_util` 回 0 之後仍要讀回確認，設定沒變、其他保留或 DHCP 設定被改到、`dhcpd -t` 沒過或 dhcpd 沒在跑都回 error。
 - 「已經有」或「本來就沒有」而不呼叫 `qs_util` 時，也要 dhcpd 設定裡有(或沒有)對應的 host 區塊、`dhcpd -t` 通過、dhcpd 在跑才回 ok。
 - 每次處理前自己讀 `nm_dhcpd.conf`:`ifname` 是 `DHCP_IF` 而且有動態範圍的區段要剛好一份、DHCP 要啟用、遮罩要是 /24、動態範圍兩端都要在 `HELPER_NET` 網段內，不符合就拒絕(網段換了要重新 `install`)。

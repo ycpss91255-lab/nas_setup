@@ -269,7 +269,7 @@ full_config() {
     echo NAS_DNS2= >> conf
     invoke cutover --dry-run
     [ "$status" = 0 ]
-    for bad in NAS_DNS=x NAS_DNS2=x PROBE_IP=x DNS_SERVER=x CORP_PROBE=x:53 CORP_PROBE=192.0.2.8; do
+    for bad in LAB_NET=x LAB_NET=192.0.2.1/24 NAS_DNS=x NAS_DNS2=x PROBE_IP=x DNS_SERVER=x CORP_PROBE=x:53 CORP_PROBE=192.0.2.8; do
         echo "$bad" >> conf
         invoke cutover --dry-run
         [ "$status" != 0 ]
@@ -279,9 +279,12 @@ full_config() {
 }
 
 @test "還原租期拒絕不安全的路徑和超出範圍的秒數" {
-    echo 'HELPER_DIR=/tmp/a&b' >> conf
-    invoke restore-lease --seconds 600
-    [ "$status" != 0 ]
+    for path in '/tmp/a&b' /tmp/../helper /tmp/..; do
+        echo "HELPER_DIR=$path" >> conf
+        invoke restore-lease --seconds 600
+        [ "$status" != 0 ]
+        [[ "$output" == *HELPER_DIR* ]]
+    done
     echo "HELPER_DIR=$T/helper" >> conf
     for n in 599 604801 0600; do
         invoke restore-lease --seconds "$n"

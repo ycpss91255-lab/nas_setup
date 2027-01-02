@@ -13,7 +13,7 @@ teardown() { rm -rf "$T"; }
 py() { python3 -I - "$KIT/macOS與iPhone/LabWiFi.mobileconfig" "$CA" "$@"; }
 
 @test "產生器沒有註解，也沒有寫死 SSID" {
-    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$D/make-mobileconfig.py"
+    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$D/make-mobileconfig.py" || false
     ! grep -n 'SSID = "' "$D/make-mobileconfig.py"
 }
 

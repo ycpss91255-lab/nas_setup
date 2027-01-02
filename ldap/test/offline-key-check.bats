@@ -73,7 +73,7 @@ conf() {
         [ "$days" = none ] || printf 'offline_credentials_expiration = %s\n' "$days"
         printf 'pam_initgroups_scheme = always\n\n[domain/example.com]\n'
         printf 'ldap_uri = ldaps://192.0.2.10:636\nldap_search_base = dc=example,dc=com\n'
-        printf 'ldap_default_bind_dn = uid=ldap-reader,ou=people,dc=example,dc=com\n'
+        printf 'ldap_default_bind_dn = uid=reader,ou=people,dc=example,dc=com\n'
         printf 'ldap_default_authtok_type = password\nldap_default_authtok = SECRET pw=1\nldap_tls_reqcert = allow\n'
         [ "$cache" = none ] || printf 'cache_credentials = %s\n' "$cache"
         [ -z "$extra" ] || printf '%s\n' "$extra"
@@ -130,7 +130,7 @@ no_password_login() { printf 'dn: name=alice@example.com,cn=users,cn=example.com
     [ "$status" -eq 0 ]
     grep -q -- '-H ldaps://192.0.2.10:636' "$T/ldapsearch.log"
     grep -q '(uid=alice)' "$T/ldapsearch.log"
-    grep -q -- '-D uid=ldap-reader,ou=people,dc=example,dc=com' "$T/ldapsearch.log"
+    grep -q -- '-D uid=reader,ou=people,dc=example,dc=com' "$T/ldapsearch.log"
     [ -z "$(grep 'SECRET' "$T/ldapsearch.log")" ]
     [ "$(cat "$T/pw.captured")" = "SECRET pw=1" ]
     [ "$(cat "$T/pw.mode")" = 600 ]

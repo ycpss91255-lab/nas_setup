@@ -1,0 +1,129 @@
+#!/usr/bin/python3
+import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ["S"])
+cfg = json.loads((root / "fixture").read_text())
+cmd = Path(sys.argv[0]).name
+args = sys.argv[1:]
+line = " ".join([cmd, *args])
+
+
+def log(value):
+    with (root / "trace").open("a") as stream:
+        print(value, file=stream)
+
+
+def locked(name):
+    path = root / "run" / f"lab-device-{name}.lock"
+    if not path.exists():
+        return False
+    with path.open() as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+log(line)
+rules = root / "etc/udev/rules.d/71-lab-device.rules"
+files = [rules, root / "etc/lab-device", root / "var/lib/lab-device/state.json",
+         root / "etc/systemd/system/lab-device-sync.timer",
+         root / "etc/systemd/system/lab-device-sync.service"]
+if cmd in ("udevadm", "systemctl") and cfg["action"] in ("install", "remove-all", "sync"):
+    if not locked("sync"):
+        log("互斥錯誤")
+if line == "udevadm control --reload" and not any(p.exists() for p in files if p != files[1]):
+    if all((files[1] / name).exists() for name in ("devices.csv", "config")):
+        log("移除後僅保留設定與表")
+if cmd in ("sssctl", "sss_cache", "getent"):
+    if locked("state") or not locked("sync"):
+        log("鎖錯誤")
+if line == cfg.get("fail"):
+    sys.exit(1)
+if cmd == "sss_cache":
+    sys.exit(cfg.get("cache_status", 0))
+if cmd == "logger":
+    if cfg.get("logger_failure"):
+        sys.exit(1)
+    if not all(k in args and args[args.index(k)+1:args.index(k)+2] == [v]
+               for k, v in [("-t", "lab-device"), ("-p", "authpriv.notice")]):
+        log("紀錄錯誤")
+elif line == "sssctl domain-list":
+    print("fixture.test")
+elif line == "sssctl domain-status fixture.test --online":
+    count = root / "count"
+    i = int(count.read_text())
+    count.write_text(str(i + 1))
+    statuses = cfg["statuses"]
+    print("Online status:", statuses[min(i, len(statuses)-1)])
+elif cmd == "getent":
+    kind, key = args[-2:]
+    if kind == "group":
+        value = cfg["groups"].get(key) if args[:-2] == ["-s", "sss"] else "2000:localfake"
+        if value is None:
+            sys.exit(2)
+        print(f"{key}:x:{value}")
+    elif kind == "passwd" and key in cfg["users"]:
+        uid = cfg["users"][key]
+        print(f"{key}:x:{uid}:2000::/:/bin/false")
+    else:
+        sys.exit(2)
+elif cmd == "udevadm" and args[:1] == ["trigger"]:
+    if "--action=add" in args:
+        for entry in cfg["db"]:
+            base = root / "sys" / entry["DEVPATH"].lstrip("/")
+            if any(f"--parent-match={parent}" in args for parent in (base, *base.parents)):
+                path = Path(entry["DEVNAME"])
+                if (root / ("acl-" + path.name)).read_text() or path.stat().st_mode & 0o777 != 0o600 or path.stat().st_gid or path.stat().st_uid:
+                    log("還原前權限錯誤")
+                os.chown(path, 0, 2000)
+                path.chmod(0o660)
+elif line == "udevadm info --export-db":
+    for entry in cfg["db"]:
+        print("P:", entry.get("DEVPATH", "/devices/fixture"))
+        for k, v in entry.items():
+            print(f"E: {k}={v}")
+        print()
+elif line.startswith("udevadm info ") and "--name" in line:
+    name = line.replace("--name=", "--name ").split("--name ")[1].split()[0]
+    entry = next((e for e in cfg["db"] if e.get("DEVNAME") == name), None)
+    if not entry:
+        sys.exit(1)
+    for k, v in (entry | cfg.get("live", {})).items():
+        print(f"{k}={v}")
+elif cmd == "setfacl":
+    path = Path(args[-1])
+    if path.parent != Path("/proc/self/fd") or not path.exists():
+        log("描述符錯誤")
+        sys.exit(1)
+    node = path.resolve().name
+    log("修改 " + node)
+    acl = root / ("acl-" + node)
+    if not locked("state") and cfg["action"] != "apply":
+        log("鎖錯誤")
+    if args[:-1] == ["-b"]:
+        if locked("state"):
+            log("鎖內關閉")
+        if rules.exists() and "apply cam " in rules.read_text():
+            log("原規則存在")
+        if all(p.exists() for p in files):
+            log("移除前檔案齊全")
+        acl.write_text("")
+    elif args[0].split("=")[0] == "--set":
+        if not locked("state"):
+            log("授權鎖錯誤")
+        if path.stat().st_mode & 0o777 != 0o600 or path.stat().st_uid or path.stat().st_gid:
+            log("授權前模式錯誤")
+        acl.write_text(args[0].split("=", 1)[1] if "=" in args[0] else args[1])
+        path.chmod(0o660)
+        if cfg.get("partial") or cfg.get("broken") == node:
+            sys.exit(1)
+    else:
+        sys.exit(2)
+elif cmd not in ("systemctl", "udevadm", "sss_cache"):
+    sys.exit(2)
