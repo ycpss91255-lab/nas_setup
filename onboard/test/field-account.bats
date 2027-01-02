@@ -278,6 +278,25 @@ deploy_stubs() {
     [ "$status" -ne 0 ]
 }
 
+@test "field-account deploy:只接受 publickey 一種驗證方式" {
+    deploy_stubs
+    new
+    eff fieldop 198.51.100.5 authenticationmethods | grep -qx 'authenticationmethods publickey'
+}
+
+@test "field-account deploy:帳號已在 sudo 或 docker 群組時,重跑 add 不回報成功" {
+    deploy_stubs
+    groupadd docker
+    new
+    for g in sudo docker; do
+        gpasswd -a fieldop "$g"
+        run new
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$g"* ]]
+        gpasswd -d fieldop "$g"
+    done
+}
+
 @test "field-account deploy:remove 後和建立前完全一樣,關 linger" {
     deploy_stubs
     before="$(snapshot)"
