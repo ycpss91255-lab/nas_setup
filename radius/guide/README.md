@@ -4,11 +4,11 @@
 
 - [登記裝置](#登記裝置)
 - [連線](#連線)
-- [Windows](#windows)：一鍵設定、手動設定、疑難雜症
-- [Linux](#linux)：一鍵設定、手動設定、疑難雜症
-- [macOS](#macos)：一鍵設定、疑難雜症
-- [Android](#android)：手動設定、疑難雜症
-- [iPhone](#iphone)：一鍵設定、疑難雜症
+- [Windows](#windows)：[一鍵設定](#windows一鍵設定)、[手動設定](#windows手動設定)、[疑難雜症](#windows疑難雜症)
+- [Linux](#linux)：[一鍵設定](#linux一鍵設定)、[手動設定](#linux手動設定)、[疑難雜症](#linux疑難雜症)
+- [macOS](#macos)：[一鍵設定](#macos一鍵設定)、[疑難雜症](#macos疑難雜症)
+- [Android](#android)：[手動設定](#android手動設定)、[疑難雜症](#android疑難雜症)
+- [iPhone](#iphone)：[手動設定](#iphone手動設定)、[疑難雜症](#iphone疑難雜症)
 
 ## 登記裝置
 
@@ -89,14 +89,14 @@ bash wifi-mac-macos.command
 
 適用 Windows 11。檔案都在 `Windows` 資料夾。下載資料夾會拿到 ZIP 壓縮檔，先解壓縮整個資料夾，再打開解壓縮後的 `Windows` 資料夾；不要在壓縮檔裡直接點。
 
-### 一鍵設定
+### Windows一鍵設定
 
 1. 點兩下 `wifi-windows.cmd`。
 2. 輸入 `2`，也就是「設定 Wi-Fi (Set up Wi-Fi)」。
 3. 跳出憑證警告時，指紋 (sha1) 是 `48C70EE90812DD1D78C63A028F5FA4D08ED3FE3C` 才選「是 (Yes)」。
 4. 輸入實驗室帳號和密碼。
 
-### 手動設定
+### Windows手動設定
 
 一鍵設定失敗才用。
 
@@ -140,7 +140,7 @@ bash wifi-mac-macos.command
 1. 從 Wi-Fi 清單點 `YOUR_SSID`。
 2. 輸入實驗室帳號和密碼。
 
-### 疑難雜症
+### Windows疑難雜症
 
 - 確認裝置已登記。
 - 確認「管理已知的網路 (Manage known networks)」裡 `YOUR_SSID` 的「隨機硬體位址 (Random hardware addresses)」是「關閉 (Off)」。
@@ -151,7 +151,7 @@ bash wifi-mac-macos.command
 
 檔案都在 `Linux` 資料夾。
 
-### 一鍵設定
+### Linux一鍵設定
 
 1. 在 `Linux` 資料夾開啟終端機。
 2. 不加 sudo 執行下面的指令：
@@ -168,7 +168,7 @@ bash wifi-setup-linux.sh
      1. 修正畫面列出的原因。
      2. 重跑腳本。
 
-### 手動設定
+### Linux手動設定
 
 一鍵設定無法使用時才用。
 
@@ -210,7 +210,7 @@ bash wifi-setup-linux.sh
 1. 選「否 (No)」。
 2. 告訴實驗室管理員。
 
-### 疑難雜症
+### Linux疑難雜症
 
 以下都試過還是不行時請找實驗室管理員。
 
@@ -229,7 +229,7 @@ bash wifi-setup-linux.sh
 
 需要 macOS 13 以上。檔案都在 `macOS與iPhone` 資料夾。
 
-### 一鍵設定
+### macOS一鍵設定
 
 憑證和連線設定都在描述檔裡，所以沒有手動設定。
 
@@ -246,7 +246,7 @@ bash wifi-setup-linux.sh
 
 安裝描述檔之後，連線時若又跳出視窗，要你信任或驗證憑證，選「取消 (Cancel)」，找管理員。
 
-### 疑難雜症
+### macOS疑難雜症
 
 - 確認裝置已登記。
 - 確認 `YOUR_SSID` 的「專用 Wi-Fi 位址 (Private Wi-Fi Address)」是「關閉 (Off)」（macOS 15 以上）。
@@ -259,7 +259,7 @@ bash wifi-setup-linux.sh
 
 檔案在 `Android` 資料夾。各廠牌的選單名稱可能不同。
 
-### 手動設定
+### Android手動設定
 
 1. 下載 [Android/wifi-ca.crt](Android/wifi-ca.crt) 到手機。
 2. 安裝實驗室憑證。
@@ -284,7 +284,7 @@ bash wifi-setup-linux.sh
 | 欄位 | 填 |
 |---|---|
 | 網路名稱 (Network name) | `YOUR_SSID` |
-| 安全性 (Security) | WPA2-Enterprise（選有 WPA2 和 Enterprise 的那一項） |
+| 安全性 (Security) | WPA2-Enterprise |
 | EAP 方法 (EAP method) | TTLS |
 | 階段 2 驗證 (Phase 2 authentication) | PAP |
 | CA 憑證 (CA certificate) | 剛才安裝的那張 |
@@ -298,7 +298,7 @@ bash wifi-setup-linux.sh
 
 裝好憑證之後，連線時若又跳出「這是受信任的網路嗎？ (Is this network trusted?)」，選「否，不要連線 (No, don't connect)」，找管理員。
 
-### 疑難雜症
+### Android疑難雜症
 
 - 確認裝置已登記、「隱私 (Privacy)」是「使用裝置 MAC (Use device MAC)」。
 - 一直要密碼：
@@ -311,9 +311,7 @@ bash wifi-setup-linux.sh
 
 適用 iPhone 和 iPad，需要 iOS / iPadOS 16 以上。檔案在 `macOS與iPhone` 資料夾。
 
-### 一鍵設定
-
-憑證和連線設定都在描述檔裡，所以沒有手動設定。
+### iPhone手動設定
 
 1. 用 Safari 下載 `YOUR_SSID.mobileconfig`。
 2. 跳出詢問時點「允許 (Allow)」。
@@ -330,7 +328,7 @@ bash wifi-setup-linux.sh
 
 安裝描述檔之後，連線時若又跳出視窗，要你信任或驗證憑證，選「取消 (Cancel)」，找管理員。
 
-### 疑難雜症
+### iPhone疑難雜症
 
 - 確認裝置已登記。
 - 確認 `YOUR_SSID` 的「專用 Wi-Fi 位址 (Private Wi-Fi Address)」是「關閉 (Off)」。

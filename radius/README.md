@@ -760,7 +760,7 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 | `Android/wifi-ca.crt` | Android | CA(DER),手動設定時安裝。Android 的選檔畫面依檔案類型過濾，`.pem` 可能選不到 |
 | `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `Linux/wifi-ca.pem` | Linux | 手動設定用 |
-| `README.md`、`README.pdf` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。先是登記裝置和連線，再來各系統一章(順序：一鍵設定、手動設定、疑難雜症)。Apple 只有描述檔，Android 只有手動設定 |
+| `README.md`、`README.pdf` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。先是登記裝置和連線，再來各系統一章(順序：一鍵設定、手動設定、疑難雜症)。macOS 是一鍵設定，iPhone 和 Android 只有手動設定(iPhone 的手動設定是自己下載並安裝描述檔) |
 | `管理員用/SHA256SUMS` | 管理員 | 列出全部檔案(相對於成品最上層)。發佈時用來核對。自己複製的話在最上層執行 `sha256sum -c 管理員用/SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
