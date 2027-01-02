@@ -405,6 +405,7 @@ bash ldap/trust-lab-ca-browser.sh --remove
 - 執行前先關閉瀏覽器,完成後再開。Firefox 要先開過一次,才有設定檔可以匯入;有多個設定檔時每個都匯入。
 - 換過 CA 時,要先移除舊的那張才能匯入新的;腳本會停下並列出是哪一張。Firefox 有設主密碼時,執行中會要你輸入。
 - 缺 `libnss3-tools` 時會先問再安裝。含私鑰的檔案會拒絕。重跑不會重複匯入。
+- 系統語言是中文時顯示中文,其他顯示英文。要指定時加 `--lang en` 或 `--lang zh`。
 - `--check` 和 `--remove` 只看名稱是 `lab CA` 的憑證;用網頁手動匯入的名稱不同,要在瀏覽器裡刪。
 
 要自己手動匯入,照下面做。
@@ -647,6 +648,17 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --bind-user <查詢帳號> --us
 - `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
+要恢復原狀，在腳本名稱後加 `remove`，其餘選項和建立時相同。
+
+```sh
+bash init-nas-home.sh remove --config <站點設定檔> --user <帳號>
+bash init-nas-home.sh remove --nas <NAS 的 ssh 名稱> --entry <帳號>:<uid>:<gid>
+```
+
+只刪除空的家目錄，且擁有者、群組、權限、ACL 和 default ACL 都必須和建立時相同。目錄不存在也算成功。符號連結、設定不符或有資料（含隱藏檔）都會保留並列出原因，其他帳號照常處理，最後回傳非零結束碼。要刪除有資料的家目錄，請用 NAS 網頁處理。誤刪請用 NAS 快照還原。
+
+只看目錄現在的樣子，不分是不是這支腳本建立的，所以只給要移除的帳號。帳號已經從 LDAP 刪除時查不到編號，改用 `--entry`。
+
 帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。`homes` 最上層照 QTS 的設定。
 
 「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
@@ -655,11 +667,12 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --bind-user <查詢帳號> --us
 
 # ldap-user
 
-新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號;需要腳本化或批次處理時用這支。
+新增、刪除 LDAP 帳號，重設密碼，建立空群組與增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號;需要腳本化或批次處理時用這支。
 
 ```sh
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> add       --user <帳號> --group <群組>,<群組>
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> passwd    --user <帳號>
+bash ldap-user.sh --nas <NAS> --domain <網域> group-create --group <名稱> [--dry-run]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-add --group <群組> --user <帳號>[,<帳號>...]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-del --group <群組> --user <帳號>[,<帳號>...]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> del       --user <帳號>
@@ -672,6 +685,11 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
   - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
 - `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
+- `group-create` 一次建立一個空群組。名稱以英數字或底線開頭，其餘可用英數字、底線、點、連字號及空格，結尾不可有空格。
+  - 加上 `--dry-run` 只預覽編號。GID 取自 `ou=idpoolconf` 下 `cn=curid` 的 `gidNumber`，須在 `cn=minid` 到 `cn=maxid` 之間（含兩端）。SID 由唯一一筆 `sambaDomain` 的 `sambaSID` 接上連字號與 `sambaNextUserRid` 組成。
+  - 名稱與任何 `cn` 或 `uid` 重複，或 GID、SID 已被使用時，停止且不寫入。檢查 GID 時只略過上述三筆編號設定，以完整 DN 比對，不分大小寫。其他項目即使含有 `sambaUnixIdPool` 也會檢查。
+  - 確認後依序更新 GID 與 RID，各自在同一筆修改中刪除舊值並加入遞增後的新值。舊值不符就停止，已更新的編號不會回退。
+  - 建立後會重新查詢群組，確認 `objectClass` 包含 `top`、`posixGroup`、`sambaGroupMapping`、`sambaIdmapEntry` 和 `apple-group`，`cn` 與 `displayName` 都是指定名稱，`gidNumber` 與 `sambaSID` 符合預期，`sambaGroupType` 為 `2`，且沒有 `memberUid`。
 - 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設為所有帳號的主要群組)。
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
@@ -716,6 +734,8 @@ NAS <帳號> 的密碼:
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
 | `--yes` | 不再確認 |
+
+`add` 與 `remove` 會先在 NAS 上建立鎖 `/tmp/nas-nfs-access.lock`,做完刪掉自己的那一個。同時有兩份在執行時(包含從不同電腦),後來的最多等 600 秒(可用環境變數 `NFS_LOCK_WAIT` 改秒數),不會互相蓋掉。執行中斷電或斷線時鎖可能留著,下次執行會停下並說明怎麼刪。
 
 `list` 的輸出(名稱先用 NAS 的 DNS 反查，查不到用本機解析，都查不到只顯示 IP):
 
@@ -849,6 +869,7 @@ sudo bash install-rootless-docker.sh remove
 | cgroup 委派 | `/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf`:`Delegate=cpu cpuset io memory pids`,新的 user manager 才生效 | #64 決定 3、#203 沒有 cpuset/io |
 | `DOCKER_HOST` | `/etc/profile.d/rootless-docker.sh` 對 rootless 帳號設成 `unix:///run/user/<uid>/docker.sock`;已經有 `DOCKER_HOST` 時不動 | |
 | `docker` 指令 | `/usr/local/bin/docker` 連到 `/usr/local/sbin/lab-rootless-docker`:rootless 帳號沒設 `DOCKER_HOST`/`DOCKER_CONTEXT` 時指向自己的 socket,socket 不在就 `systemctl --user enable --now docker` 再等 socket;其他帳號(root、管理帳號)直接執行 `/usr/bin/docker` | |
+| `docker-clean` 指令 | [`docker-clean.sh`](docker-clean.sh)：使用者清理自己的 rootless docker，用法見 [USAGE.md](../USAGE.md#清理-docker-空間)。不接受 root，不會自動執行，也不會連到系統 docker。預設裝系統一份 `/usr/local/bin/docker-clean`，由 `here` 一起裝；已部署的主機可以只執行 `sudo bash docker-clean.sh install`。移除用 `sudo docker-clean remove`。使用者也能自己裝在 `~/.local/bin`，兩種的程式相同 | #752 決定 |
 | GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86、Jetson 實機 OK |
 | AppArmor | 不改。Ubuntu 26.04 的 `apparmor` 套件內建 `/etc/apparmor.d/rootlesskit`(路徑 `/usr/bin/rootlesskit`),`kernel.apparmor_restrict_unprivileged_userns=1` 時不用調整就能啟動;`check` 只回報狀態 | #64 實測 |
 

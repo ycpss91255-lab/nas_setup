@@ -126,6 +126,48 @@ source_container server zabbix \
     "   123:20261223:084444.000 cannot send list of active checks: error MARK-ZBX-WORD" \
     "time=2026-12-23T08:44:44Z level=error msg=MARK-KV-ERR" \
     '{"level":"error","msg":"MARK-JSON-ERR"}' \
+    $'\033[1;31mERROR:\033[0m MARK-ANSI' \
+    "2026-12-23 08:44:44+08 ERROR: MARK-TZ-EAST" \
+    "2026-12-23 08:44:44 -05 NOTICE: MARK-TZ-WEST" \
+    "[2026-12-23 08:44:44] ERROR: MARK-BRACKET" \
+    "[2026/12/23T08:44:44.123] DEBUG: MARK-SLASH" \
+    "Dec  3 08:44:44 nas app[42]: ERROR: MARK-SYS-PID" \
+    "Jan 23 08:44:44 nas app: NOTICE: MARK-SYS-APP" \
+    "Foo 23 08:44:44 nas app: ERROR: MARK-SYS-MONTH" \
+    "[27] Dec 23 08:44:44 nas app: ERROR: MARK-SYS-MID" \
+    "panic: MARK-PANIC" \
+    "Fatal error: MARK-FATAL" \
+    "PHP Fatal error: MARK-PHP" \
+    "ERROR MARK-BARE" \
+    "I1223 08:44:44.123456 MARK-KLOG-I" \
+    "W1223 08:44:44.123456 MARK-KLOG-W" \
+    "E1223 08:44:44.123456 MARK-KLOG-E" \
+    "F1223 08:44:44.123456 MARK-KLOG-F" \
+    '{"req":{"level":"error"},"level":"info","msg":"MARK-JSON-INNER"}' \
+    '{"msg":"x \"level\":\"error\" MARK-JSON-TEXT","level":"info"}' \
+    '{"msg":"MARK-JSON-OUTER","req":{"level":"info"},"level" : "error"}' \
+    '{"req":{"level":"error"},"msg":"MARK-JSON-ONLY"}' \
+    '{"req":[{"level":"error"}],"level":"debug","msg":"MARK-JSON-ARRAY"}' \
+    '{"msg":"MARK-JSON-CUT","req":{"level":"error"},"level":"err' \
+    'msg="a level=error b" level=info tag=MARK-KV-TEXT' \
+    'msg="a level=info b MARK-KV-OUTER" level=error' \
+    'msg="a \" level=error b" level="notice" tag=MARK-KV-ESC' \
+    'msg="MARK-KV-CUT level=error more' \
+    'msg=two words level=debug tag=MARK-KV-LOOSE' \
+    'time=2026-12-23T08:44:44Z retry failed level=error tag=MARK-KV-TIME' \
+    'time="2026-12-23T08:44:44Z" ERROR: MARK-KV-QTIME' \
+    'level=error, msg=MARK-KV-COMMA' \
+    'time=t ERROR: invalid level=info MARK-KV-MARKED' \
+    'Dec  3 08:44:44 host app: time=t retry failed level=error tag=MARK-KV-SYSLOG' \
+    "WARN something MARK-WARN" \
+    "CRIT something MARK-CRIT" \
+    "CRIT ERROR: MARK-KEEP-CRIT" \
+    "GET ERROR: MARK-KEEP-GET" \
+    "2026-12-23 08:44:44 WARN ERROR: MARK-KEEP-WARN" \
+    "level=error - x [y MARK-ACCESS-KV" \
+    "ERROR: - x [y] MARK-ACCESS-ERR" \
+    "RETRY failed: MARK-RETRY" \
+    "upload failed: MARK-UPLOAD" \
     "level=warning msg=MARK-KV-WARN"
 source_container access zabbix \
     '192.0.2.9 - - [23/Dec/2026:08:44:44 +0000] "GET /[EMERG]/MARK-URL-EMERG HTTP/1.1" 404 153 "-" "curl"' \
@@ -157,6 +199,14 @@ dc up -d receiver >/dev/null 2>&1
 ALL=(MARK-DNS-INFO MARK-DNS-QUERY MARK-DNS-ERR MARK-PG-LOG MARK-PG-ERR MARK-PG-FATAL MARK-PG-WARN
      MARK-NGX-ERR MARK-NGX-WARN MARK-NGX-NOTICE MARK-FPM-NOTICE MARK-STDERR-PLAIN
      MARK-ZBX-INFO MARK-ZBX-WORD MARK-KV-ERR MARK-JSON-ERR MARK-KV-WARN
+     MARK-ANSI MARK-TZ-EAST MARK-TZ-WEST MARK-BRACKET MARK-SLASH
+     MARK-SYS-PID MARK-SYS-APP MARK-SYS-MONTH MARK-SYS-MID
+     MARK-PANIC MARK-FATAL MARK-PHP MARK-BARE
+     MARK-KLOG-I MARK-KLOG-W MARK-KLOG-E MARK-KLOG-F
+     MARK-JSON-INNER MARK-JSON-TEXT MARK-JSON-OUTER MARK-JSON-ONLY MARK-JSON-ARRAY MARK-JSON-CUT
+     MARK-KV-TEXT MARK-KV-OUTER MARK-KV-ESC MARK-KV-CUT MARK-KV-LOOSE MARK-KV-TIME MARK-KV-QTIME MARK-KV-COMMA MARK-KV-MARKED MARK-KV-SYSLOG
+     MARK-WARN MARK-CRIT MARK-KEEP-CRIT MARK-KEEP-GET MARK-KEEP-WARN
+     MARK-ACCESS-KV MARK-ACCESS-ERR MARK-RETRY MARK-UPLOAD
      MARK-URL-EMERG MARK-URL-LEVEL MARK-UA-FATAL MARK-NGX-404 MARK-NGX-FORBIDDEN
      MARK-PY-ERR MARK-PY-FAILED MARK-PY-DIE "Traceback (most recent call last):" MARK-MID-ERR MARK-NO-ERROR)
 check "接收端恢復後補送暫存的紀錄" yes "$(wait_for "${ALL[@]}" && echo yes || echo no)"
@@ -167,6 +217,14 @@ declare -A WANT=(
     [MARK-PG-LOG]=30 [MARK-PG-ERR]=28 [MARK-PG-FATAL]=28 [MARK-PG-WARN]=28
     [MARK-NGX-ERR]=28 [MARK-NGX-WARN]=28 [MARK-NGX-NOTICE]=29 [MARK-FPM-NOTICE]=29 [MARK-STDERR-PLAIN]=30
     [MARK-ZBX-INFO]=30 [MARK-ZBX-WORD]=30 [MARK-KV-ERR]=28 [MARK-JSON-ERR]=28 [MARK-KV-WARN]=28
+    [MARK-ANSI]=28 [MARK-TZ-EAST]=28 [MARK-TZ-WEST]=29 [MARK-BRACKET]=28 [MARK-SLASH]=31
+    [MARK-SYS-PID]=28 [MARK-SYS-APP]=29 [MARK-SYS-MONTH]=30 [MARK-SYS-MID]=30
+    [MARK-PANIC]=28 [MARK-FATAL]=28 [MARK-PHP]=28 [MARK-BARE]=28
+    [MARK-KLOG-I]=30 [MARK-KLOG-W]=28 [MARK-KLOG-E]=28 [MARK-KLOG-F]=28
+    [MARK-JSON-INNER]=30 [MARK-JSON-TEXT]=30 [MARK-JSON-OUTER]=28 [MARK-JSON-ONLY]=30 [MARK-JSON-ARRAY]=31 [MARK-JSON-CUT]=30
+    [MARK-KV-TEXT]=30 [MARK-KV-OUTER]=28 [MARK-KV-ESC]=29 [MARK-KV-CUT]=30 [MARK-KV-LOOSE]=31 [MARK-KV-TIME]=28 [MARK-KV-QTIME]=28 [MARK-KV-COMMA]=28 [MARK-KV-MARKED]=28 [MARK-KV-SYSLOG]=28
+    [MARK-WARN]=30 [MARK-CRIT]=30 [MARK-KEEP-CRIT]=30 [MARK-KEEP-GET]=30 [MARK-KEEP-WARN]=30
+    [MARK-ACCESS-KV]=28 [MARK-ACCESS-ERR]=28 [MARK-RETRY]=30 [MARK-UPLOAD]=30
     [MARK-URL-EMERG]=30 [MARK-URL-LEVEL]=30 [MARK-UA-FATAL]=30 [MARK-NGX-404]=28 [MARK-NGX-FORBIDDEN]=28
     [MARK-PY-ERR]=28 [MARK-PY-FAILED]=28 [MARK-PY-DIE]=28 ["Traceback (most recent call last):"]=28 [MARK-MID-ERR]=30 [MARK-NO-ERROR]=30
 )
@@ -174,6 +232,7 @@ for m in "${ALL[@]}"; do
     check "等級 $m" "${WANT[$m]}" "$(pri_of "$m")"
     check "只送一次 $m" 1 "$(count_of "$m")"
 done
+check "ANSI 顏色碼只把控制字元換成空白" yes "$(line_of MARK-ANSI | grep -qF ' [1;31mERROR: [0m MARK-ANSI' && echo yes || echo no)"
 check "主機名稱是容器名稱" "$PFX-db" "$(host_of MARK-PG-ERR)"
 check "程式名稱也是容器名稱" "$PFX-db" "$(app_of MARK-PG-ERR)"
 check "主機名稱是容器名稱(DNS)" "$PFX-dns" "$(host_of MARK-DNS-INFO)"

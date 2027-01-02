@@ -101,4 +101,5 @@ n="$(gateway_requests)"
 check "迴圈的查詢數有上限(實際 $n)" yes "$([ "$n" -gt 0 ] && [ "$n" -le 5000 ] && echo yes || echo no)"
 check "迴圈時實驗室名稱仍可查" 192.0.2.21 "$(dig_short node-01.lab.internal)"
 
+bash deploy.sh || FAILED=1
 exit "$FAILED"

@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import sys
+import termios
+import time
+
+root = Path(os.environ["S"])
+secret = (root / "pw").read_bytes()
+pid, fd = pty.fork()
+if pid == 0:
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    os.execvp("bash", ["bash", str(root / "devices/deploy.sh"), "sync",
+                       "--host", "box1", "--conf", str(root / "conf")])
+output = bytearray()
+sent = False
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    if select.select([fd], [], [], 0.05)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        output.extend(data)
+    if not sent and not termios.tcgetattr(fd)[3] & termios.ECHO:
+        os.write(fd, secret)
+        sent = True
+else:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.exit("終端機輸入逾時")
+status = os.waitpid(pid, 0)[1]
+assert sent and status == 0 and secret.strip() not in output, "終端機密碼讀取失敗"
