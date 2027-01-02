@@ -71,27 +71,30 @@ chrony_files() {
     done < <(awk '$1=="confdir"{for(i=2;i<=NF;i++) print $i}' "$CHRONY_CONF")
 }
 
-keep_service() {
-    local service="$1" active=restart enabled=enable rc=0 state
+probe_service() {
+    local rc=0 state
+    SVC="$1"; SVC_ACTIVE=restart; SVC_ENABLED=enable
     [ ! -f "$STATE_DIR/values/$IMPL-service" ] || return 0
-    if [ "$service" = chrony ] && [ "$(systemctl show -p LoadState --value chrony 2>/dev/null)" = not-found ]; then
-        service=chronyd
+    if [ "$SVC" = chrony ] && [ "$(systemctl show -p LoadState --value chrony 2>/dev/null)" = not-found ]; then
+        SVC=chronyd
     fi
-    systemctl is-active --quiet "$service" || rc=$?
+    systemctl is-active --quiet "$SVC" || rc=$?
     case "$rc" in
         0) ;;
-        3|4) active=stop ;;
-        *) die "查不到 $service 是否在執行(systemctl 結束碼 $rc)" ;;
+        3) SVC_ACTIVE=stop ;;
+        *) die "查不到 $SVC 是否在執行(systemctl 結束碼 $rc)" ;;
     esac
-    if [ "$IMPL" = timesyncd ]; then
-        if ! state="$(systemctl is-enabled "$service" 2>/dev/null)"; then
-            [ -n "$state" ] || die "查不到 $service 是否啟用"
-            enabled=disable
-        fi
-        state_put "$IMPL-enabled" "$enabled"
+    if [ "$IMPL" = timesyncd ] && ! state="$(systemctl is-enabled "$SVC" 2>/dev/null)"; then
+        [ -n "$state" ] || die "查不到 $SVC 是否啟用"
+        SVC_ENABLED=disable
     fi
-    state_put "$IMPL-active" "$active"
-    state_put "$IMPL-service" "$service"
+}
+
+keep_service() {
+    [ ! -f "$STATE_DIR/values/$IMPL-service" ] || return 0
+    [ "$IMPL" != timesyncd ] || state_put "$IMPL-enabled" "$SVC_ENABLED"
+    state_put "$IMPL-active" "$SVC_ACTIVE"
+    state_put "$IMPL-service" "$SVC"
 }
 
 restore() {
@@ -124,6 +127,7 @@ chrony_here() {
     grep -Eqs "^[[:space:]]*sourcedir[[:space:]]+${CHRONY_DIR}/?([[:space:]]|$)" "${confs[@]}" \
         || die "$CHRONY_CONF(含 confdir)沒有讀 ${CHRONY_DIR}(sourcedir),請手動改成只向 NAS 校時"
     local changed=0 f want="server ${SERVER} iburst"
+    [ "$DRY" -eq 1 ] || probe_service chrony
     if [ "$(cat "$CHRONY_DIR/nas.sources" 2>/dev/null)" != "$want" ]; then
         log "寫入 $CHRONY_DIR/nas.sources:$want"
         if [ "$DRY" -eq 0 ]; then
@@ -155,7 +159,7 @@ chrony_here() {
     if [ "$changed" -eq 1 ]; then
         log "重新啟動 chrony"
         if [ "$DRY" -eq 0 ]; then
-            keep_service chrony
+            keep_service
             systemctl restart chrony 2>/dev/null || systemctl restart chronyd
         fi
     else
@@ -171,7 +175,8 @@ timesyncd_here() {
     fi
     log "寫入 $TSD_FILE(NTP、FallbackNTP 都是 ${SERVER})"
     [ "$DRY" -eq 1 ] && return 0
-    keep_service systemd-timesyncd
+    probe_service systemd-timesyncd
+    keep_service
     state_keep "$TSD_FILE"
     install -d -m0755 "$TSD_DIR"
     printf '%s\n' "$want" > "$TSD_FILE"
