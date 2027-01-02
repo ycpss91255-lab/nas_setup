@@ -773,8 +773,7 @@ def run():
     titles = [DASHBOARD_NAME_PREFIX + e["name"] for e in entries if e["dashboard"]]
     for board in call("dashboard.get", {"output": ["dashboardid", "name"]}, auth):
         if board["dashboardid"] == DASHBOARD_ID or board["name"] in titles:
-            state.record("dashboard", {"dashboardid": board["dashboardid"], "name": None, "private": None,
-                                       "users": [], "userGroups": [], "pages": []}, auth)
+            state.keep_dashboard(board["dashboardid"], auth)
     state.save()
     if password:
         auth = change_admin_password(auth, password)

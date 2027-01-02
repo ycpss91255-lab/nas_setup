@@ -430,7 +430,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 <docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps setup python -u /opt/zabbix/zabbix-setup.py remove
 ```
 
-`<docker 路徑>` 是 Container Station 的 docker 執行檔完整路徑。移除後不要從 Container Station 重新啟動整個應用程式，否則 `setup` 和 `alert` 可能再執行一次而重新套用。
+`<docker 路徑>` 是 Container Station 的 docker 執行檔完整路徑。移除後不要從 Container Station 重新啟動整個應用程式，否則 `setup` 和 `alert` 可能再執行一次而重新套用。要重新套用時先只啟動 `setup`,log 出現 `setup done` 後再啟動 `alert`:兩個同時跑時,`alert` 可能先解除伺服器範本,讓 `setup` 記到少了欄位的儀表板,之後 `remove` 還原不回來。
 
 - alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。alert 解除範本時會清除該範本的監控項與歷史資料，`remove` 重新連結範本後無法還原歷史資料，儀表板會改指向新建立的監控項。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
 - provision 使用唯讀掛載，服務角色只能呼叫 `user.get` 和 `user.provision`。其 `remove` 只印說明，不呼叫 API。

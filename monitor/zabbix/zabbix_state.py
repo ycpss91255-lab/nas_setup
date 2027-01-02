@@ -271,6 +271,18 @@ class State:
             raise StateError(f"{method} would overwrite or delete secret macro {', '.join(lost)}. The API cannot "
                              "read its value and remove cannot restore it. Change it to a text macro or delete it first.")
 
+    def keep_dashboard(self, ident, auth):
+        if ident in self.data["created"].get("dashboard", []) or ident in self.data["before"].get("dashboard", {}):
+            return
+        snapshots = self.data.setdefault("snapshots", {})
+        if ident in snapshots:
+            return
+        row = self.call("dashboard.get", {"dashboardids": [ident], "output": "extend", **SELECT["dashboard"]}, auth)[0]
+        old = original("dashboard", row, dict.fromkeys(("name", "private", "users", "userGroups", "pages")))
+        self.data.setdefault("dashboard_refs", {})[ident] = dashboard_refs(self.call, auth, old)
+        snapshots[ident] = {"dashboardid": ident, **old}
+        self.save()
+
     def record(self, obj, params, auth):
         key = KEYS.get(obj, obj + "id")
         if params[key] in self.data["created"].get(obj, []):
@@ -278,6 +290,8 @@ class State:
         before = self.data["before"]
         ident = params[key]
         saved = before.setdefault(obj, {})
+        if obj == "dashboard" and ident not in saved and ident in self.data.get("snapshots", {}):
+            saved[ident] = self.data["snapshots"].pop(ident)
         baseline = saved.get(ident, {})
         if "status" in baseline and "status" not in params:
             params = dict(params, status=baseline["status"])
