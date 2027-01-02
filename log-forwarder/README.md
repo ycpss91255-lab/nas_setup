@@ -82,16 +82,18 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 不轉送的例行訊息
 
-下面這些 Zabbix 的紀錄不送到 NAS(#762),容器本身的紀錄照樣保留。只認 compose 專案名稱含 `zabbix` 的容器，依 compose 服務名稱比對整行，多一個字或格式不同就照送。
+下面這些 Zabbix 的紀錄不送到 NAS(#762),容器本身的紀錄照樣保留。只認 compose 專案名稱以 `zabbix` 或 `zabbix-https` 結尾的容器，依 compose 服務名稱比對整行，多一個字或格式不同就照送。
 
 | 服務 | 不送的紀錄 |
 |---|---|
 | `db` | `LOG:  checkpoint starting: time`(定時存檔)、`LOG:  checkpoint complete: ...` |
 | `server` | `executing housekeeper`、`housekeeper [deleted ... idle for N hour(s)]` |
-| `web`、`frontend` | 瀏覽器開著監控網頁時的輪詢，回應 200 的 `POST`:`notifications.get`、`dashboard.config.hash`、`widget.*.view`、`jsrpc.php?output=json-rpc` |
-| `frontend` | 容器健康檢查的 `GET /`(來自容器本機的 curl,回應 200) |
+| `web`、`frontend` | 瀏覽器(User-Agent 是 `Mozilla/`)開著監控網頁時的輪詢，回應 200 的 `POST`:`notifications.get`、`dashboard.config.hash`、`widget.*.view`、`jsrpc.php?output=json-rpc` |
+| `frontend` | `zabbix-https` 代理健康檢查轉來的 `GET /`(來源是容器本機、curl,回應 200) |
 
 照送的包括：抓取失敗(`Cannot perform request`)、監控項目變成支援或不支援、資料庫的 `ERROR`／`FATAL`／`STATEMENT`、非 200 的回應、`/index.php` 和 `/api_jsonrpc.php`(登入失敗也回 200,從存取紀錄分不出來)。
+
+限制：`checkpoint complete` 看不出觸發原因，所以停機等非定期存檔的完成行也不送(開始行照送)。登入階段過期後，瀏覽器的輪詢若仍回 200,也會一起濾掉。
 
 ## 部署
 

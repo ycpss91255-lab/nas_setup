@@ -249,7 +249,8 @@ local function severity_of(msg)
 end
 
 local pg_log = "^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d%.%d+ %u+ %[%d+%] LOG:  checkpoint "
-local pg_done = pg_log .. "complete: wrote %d+ buffers %(.*; sync files=%d+, longest=%d+%.%d+ s, average=%d+%.%d+ s"
+local pg_done = pg_log .. "complete: wrote %d+ buffers %(%d+%.%d+%%%); %d+ WAL file%(s%) added, %d+ removed, %d+ recycled; "
+    .. "write=%d+%.%d+ s, sync=%d+%.%d+ s, total=%d+%.%d+ s; sync files=%d+, longest=%d+%.%d+ s, average=%d+%.%d+ s"
 local zbx_log = "^ *%d+:%d%d%d%d%d%d%d%d:%d%d%d%d%d%d%.%d+ "
 local access_log = "^%d+%.%d+%.%d+%.%d+ %- %- %[[^%]]+%] "
 
@@ -260,7 +261,7 @@ for _, path in ipairs({
     "zabbix%.php%?action=widget%.%a+%.view",
     "jsrpc%.php%?output=json%-rpc",
 }) do
-    local request = access_log .. '"POST /' .. path .. ' HTTP/1%.1" 200 %d+ "[^"]*" "[^"]*"'
+    local request = access_log .. '"POST /' .. path .. ' HTTP/1%.1" 200 %d+ "[^"]*" "Mozilla/[^"]*"'
     table.insert(polls, request .. "$")
     table.insert(polls, request .. ' "[^"]*"$')
 end
@@ -273,7 +274,9 @@ local routine = {
     },
     server = {
         zbx_log .. "executing housekeeper$",
-        zbx_log .. "housekeeper %[deleted %d+ hist/trends, [%w_, ]+ in %d+%.%d+ sec, idle for %d+ hour%(s%)%]$",
+        zbx_log .. "housekeeper %[deleted %d+ hist/trends, %d+ events, %d+ problems, %d+ sessions, %d+ alarms, "
+            .. "%d+ audit, %d+ autoreg_host, %d+ records, %d+ sets, %d+ expired device authentication records "
+            .. "in %d+%.%d+ sec, idle for %d+ hour%(s%)%]$",
     },
     web = polls,
     frontend = {
@@ -283,7 +286,7 @@ local routine = {
 }
 
 local function is_routine(m, msg)
-    if not string.find(m.project, "zabbix", 1, true) then
+    if not (string.find(m.project, "zabbix$") or string.find(m.project, "zabbix%-https$")) then
         return false
     end
     for _, p in ipairs(routine[m.service] or {}) do
