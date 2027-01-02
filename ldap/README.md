@@ -23,6 +23,7 @@
     - [場域主機:離線不過期](#場域主機離線不過期)
 - [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
   - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
+  - [更換 CA](#更換-ca)
   - [NAS 匯入](#nas-匯入)
   - [主機改成驗證](#主機改成驗證)
   - [換發與到期](#換發與到期)
@@ -298,9 +299,27 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 
 - `--dns`、`--ip` 要包含**所有用戶端連 NAS 時用的名稱與 IP**(主機 `sssd.conf` 的 `ldap_uri`、管理腳本用的名稱)。沒寫進去的名稱,驗證會失敗。
 - IPv4 回送位址:RADIUS 容器用 `ldaps://<IPv4回送位址>` 連 NAS 自己。
+- CA 帶有名稱限制(critical):只准簽 `--permit-dns` 的名稱(含底下的名稱)與 `--permit-ip` 的網段,超出範圍的憑證簽不出來,用戶端也不接受。沒給時只准 `--dns`、`--ip` 和回送網段。名稱限制寫在 CA 裡,事後要改就得換 CA。
+- 同一張 CA 還要簽別的服務(例如監控網頁)時,那個名稱要落在 `--permit-dns` 裡,否則換發會失敗。
+- 想要「換網段只改 IP」,建 CA 時 `--permit-ip` 給全部私有網段(三段私有網段加回送網段),`--permit-dns` 給實驗室網域與主機短名稱。
 - 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
 - **`ca.key` 不能上傳到主機或 GitHub**。只留在管理者自己才讀得到的位置(資料夾 700、檔案 600)與加密備份,換發憑證要用它。用 [`monitor/zabbix-https`](../monitor/zabbix-https/README.md) 自動換發監控網頁憑證時,要放在 NAS 上只有管理者讀得到的資料夾。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
 - 產生的資料夾要放在 repo 外面(onboard 複製腳本時會排除 `*.key`,但不要依賴這點)。
+
+## 更換 CA
+
+1. 用新的資料夾建立新 CA,`--ca-name` 取和舊的不同的名稱,`--permit-dns` 要包含監控網頁等同一張 CA 會簽的名稱。先不匯入 NAS。
+2. 把新舊 `ca.pem` 接成一個檔案(新的放前面):`cat 新/ca.pem 舊/ca.pem > both.pem`。
+3. 所有信任舊 CA 的地方換成 `both.pem`:
+   - 每台主機:`install-ldap-ca.sh install --ca both.pem`;新機器上線設定的 `LDAP_CA` 指向同一個檔案。
+   - RADIUS 的 `certs/ldap-ca.pem`(歡迎信容器共用時一起),重建容器。
+   - Zabbix 的 `ldap-ca.pem`,重建 web、provision、agent 等有掛載的容器。
+   - 其他給過 CA 檔的地方:gateway 的 `NAS_CACERT`、`network/add-host.sh`、還原演練的 `--ca`。
+4. 每台主機確認新的伺服器憑證驗得過(先把 `server.pem` 複製到主機):`openssl verify -CAfile /etc/ssl/nas-ldap-ca.pem -verify_hostname <NAS 名稱> server.pem`。
+5. 全部通過後才在 NAS 匯入新的伺服器憑證。
+6. 監控網頁([`monitor/zabbix-https`](../monitor/zabbix-https/README.md)):NAS 的 `CA_DIR` 換成新的資料夾(單張新 `ca.pem` 與 `ca.key`),管理電腦的 `CA_FILE` 指向同一張新 `ca.pem`(這兩個不能用 `both.pem`),重新部署。
+7. 發佈新的 `ca.pem` 給使用者。瀏覽器匯入過舊 CA 的,先 `trust-lab-ca-browser.sh --remove` 再匯入。
+8. 確認都正常後拿掉舊 CA:第 3 步的每個地方改用只有新 CA 的 `ca.pem` 再做一次,Zabbix 重建後重跑 `zabbix-alert` 的 `cert` 更新 CA 到期日。
 
 ## NAS 匯入
 
