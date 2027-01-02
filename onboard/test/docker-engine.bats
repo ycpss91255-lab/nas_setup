@@ -2,6 +2,8 @@
 
 load helper
 
+STATE=/var/lib/onboard/restore/docker-engine
+
 S=/repo/onboard/docker-engine.sh
 SRC=/etc/apt/sources.list.d/docker.sources
 KEY=/etc/apt/keyrings/docker.asc
@@ -14,10 +16,10 @@ Pin-Priority: 700'
 
 setup() {
     common_setup
+    rm -rf "$STATE"
     rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN"
     stub curl 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo "fake key" > "$2"; fi; shift; done'
     stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"; echo "fpr:::::::::${FAKE_FPR:-'"$FPR"'}:"'
-    stub date 'echo "${T##*/}"'
     stub apt-get
     stub systemctl
     stub docker 'echo nas-node-exporter'
@@ -26,8 +28,8 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
+    rm -rf "$STATE"
     rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN" /etc/apt/sources.list.d/zz-test-*
-    rm -rf "/var/backups/docker-apt-${T##*/}"
     common_teardown
 }
 dgx_source() { mkdir -p /etc/apt/sources.list.d; printf 'Types: deb\nURIs: https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/\nSuites: noble\nComponents: common\n' > /etc/apt/sources.list.d/zz-test-dgx.sources; }
@@ -195,7 +197,7 @@ stub_extra_key() {
     ! calls | grep -q '^apt-get' || false
 }
 
-@test "docker-engine：舊格式的 zz-test-docker.list 移到 /var/backups，只留 deb822 的來源" {
+@test "docker-engine：舊格式的 zz-test-docker.list 直接刪除，只留 deb822 的來源" {
     export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
     echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu jammy stable' > /etc/apt/sources.list.d/zz-test-docker.list
     echo 'deb https://example.org/other stable main' > /etc/apt/sources.list.d/zz-test-other.list
@@ -204,7 +206,8 @@ stub_extra_key() {
     [ "$status" -eq 0 ]
     [ ! -e /etc/apt/sources.list.d/zz-test-docker.list ]
     [ -e /etc/apt/sources.list.d/zz-test-other.list ]
-    [ -f "/var/backups/docker-apt-${T##*/}/zz-test-docker.list" ]
+    ! compgen -G '/var/backups/docker-apt-*' || false
+    [ -z "$(find /etc/apt -name '*.bak-*' -print -quit)" ]
     [ -f "$SRC" ]
 }
 
@@ -480,7 +483,8 @@ assert_pin_unchanged_on_rerun() {
     run bash "$S" here
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^apt-get update')" -eq 2 ]
-    [[ "$output" == *"$LEGACY"*"/var/backups/docker-apt-"* ]]
+    [ ! -e "$LEGACY" ]
+    ! compgen -G '/var/backups/docker-apt-*' || false
 }
 
 @test "docker-engine：新舊來源並存時，check 列出所有舊檔，執行 here 後通過" {
@@ -519,4 +523,132 @@ assert_pin_unchanged_on_rerun() {
     [ "$status" -eq 0 ]
     run bash "$S" check
     [ "$status" -eq 0 ]
+}
+
+@test "docker-engine:restore 沒有備份時失敗並說明原因" {
+    run bash "$S" restore
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*(備份|記錄|紀錄)|(備份|記錄|紀錄).*不存在 ]]
+}
+
+@test "docker-engine:here 建立 restore 備份，重跑後還原最初的來源、金鑰與 pin，保留既有套件" {
+    official_installed
+    mkdir -p /etc/apt/keyrings /etc/apt/preferences.d
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$legacy"
+    cp "$legacy" "$T/legacy"
+    echo old-source > "$SRC"
+    echo old-key > "$KEY"
+    echo old-pin > "$PIN"
+    bash "$S" here
+    [ "$(stat -c %a "$STATE")" = 700 ]
+    [ -n "$(find "$STATE" -type f -print -quit)" ]
+    bash "$S" here
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    cmp "$T/legacy" "$legacy"
+    [ "$(cat "$SRC")" = old-source ]
+    [ "$(cat "$KEY")" = old-key ]
+    [ "$(cat "$PIN")" = old-pin ]
+    ! calls | grep -Eq '^apt-get (.* )?(remove|purge) ' || false
+}
+
+@test "docker-engine:原本是 docker.io 時 restore 只還原 apt 設定，不動套件與服務" {
+    export FAKE_INSTALLED=docker.io,containerd,runc
+    bash "$S" here
+    official_installed
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    ! calls | grep -Eq '^apt-get ' || false
+    ! calls | grep -Eq '^systemctl ' || false
+}
+
+@test "docker-engine:restore 不接受多餘參數，不移除套件" {
+    export FAKE_INSTALLED=
+    bash "$S" here
+    official_installed
+    : > "$T/log/calls"
+    run bash "$S" restore --dry-run
+    [ "$status" -ne 0 ]
+    ! calls | grep -Eq '^apt-get ' || false
+    [ -e "$SRC" ]
+}
+
+@test "docker-engine:pin 是符號連結時 restore 還原連結與內容" {
+    official_installed
+    mkdir -p /etc/apt/preferences.d
+    echo old-pin > "$T/real-pin"
+    ln -sfn "$T/real-pin" "$PIN"
+    bash "$S" here
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    [ -L "$PIN" ]
+    [ "$(readlink "$PIN")" = "$T/real-pin" ]
+    [ "$(cat "$T/real-pin")" = old-pin ]
+}
+
+@test "docker-engine:restore 移除新增的設定，不移除套件、不動服務" {
+    export FAKE_INSTALLED=
+    bash "$S" here
+    official_installed
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    [ ! -e "$SRC" ]
+    [ ! -e "$KEY" ]
+    [ ! -e "$PIN" ]
+    ! calls | grep -Eq '^apt-get ' || false
+    ! calls | grep -Eq '^systemctl ' || false
+}
+
+@test "docker-engine:金鑰與舊版來源是符號連結時 restore 還原連結與內容" {
+    official_installed
+    mkdir -p /etc/apt/keyrings
+    echo old-key > "$T/real-key"
+    chmod 640 "$T/real-key"
+    cp "$T/real-key" "$T/before"
+    ln -sfn "$T/real-key" "$KEY"
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$T/real-list"
+    ln -sfn "$T/real-list" "$legacy"
+    bash "$S" here
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    [ -L "$KEY" ]
+    [ "$(readlink "$KEY")" = "$T/real-key" ]
+    cmp "$T/before" "$KEY"
+    [ "$(stat -Lc %a "$KEY")" = 640 ]
+    [ -L "$legacy" ]
+    [ "$(readlink "$legacy")" = "$T/real-list" ]
+    [ ! -e "$STATE" ]
+}
+
+@test "docker-engine:金鑰與來源內容正確時 here 仍修正權限，restore 還原原有權限" {
+    official_installed
+    bash "$S" here
+    rm -rf "$STATE"
+    chmod 0600 "$KEY"
+    chmod 0664 "$SRC"
+    bash "$S" here
+    [ "$(stat -c %a "$KEY")" = 644 ]
+    [ "$(stat -c %a "$SRC")" = 644 ]
+    bash "$S" restore
+    [ "$(stat -c %a "$KEY")" = 600 ]
+    [ "$(stat -c %a "$SRC")" = 664 ]
+}
+
+@test "docker-engine:已是目標狀態時不重寫金鑰、來源與 pin，也沒有可還原的記錄" {
+    official_installed
+    export FAKE_INSTALLED="$FAKE_INSTALLED,ca-certificates,curl,gpg"
+    bash "$S" here
+    rm -rf "$STATE"
+    touch -t 200001010000 "$KEY" "$SRC" "$PIN"
+    before="$(stat -c '%i %y' "$KEY" "$SRC" "$PIN")"
+    bash "$S" here
+    [ "$(stat -c '%i %y' "$KEY" "$SRC" "$PIN")" = "$before" ]
+    [ ! -e "$STATE" ]
+    run bash "$S" restore
+    [ "$status" -ne 0 ]
 }

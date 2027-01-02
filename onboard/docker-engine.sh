@@ -8,8 +8,12 @@ usage() {
 
 用法:
   sudo bash docker-engine.sh here     設定官方來源與 apt pin 並安裝(可以重複執行)
+  sudo bash docker-engine.sh restore  還原 apt 來源、金鑰與 pin(不動套件)
   sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
   sudo bash docker-engine.sh check    檢查官方套件、來源與 pin
+
+here 在各項設定第一次修改前記錄原狀。沒有記錄表示尚未修改,restore 會報錯。
+restore 成功後刪除記錄,失敗時保留供重試。
 TXT
     exit "${1:-1}"
 }
@@ -17,6 +21,8 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
+. "$(dirname "${BASH_SOURCE[0]}")/restore-state.sh"
+readonly STATE_DIR=/var/lib/onboard/restore/docker-engine
 FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 URL=https://download.docker.com/linux/ubuntu
 KEY=/etc/apt/keyrings/docker.asc
@@ -53,40 +59,55 @@ fetch_key() (
     if [ "$got" != "$FPR" ]; then
         die "Docker 金鑰指紋不符(拿到 ${got:-空的},應該是 $FPR)"
     fi
+    cmp -s "$tmp" "$KEY" && [ "$(stat -Lc %a "$KEY")" = 644 ] && return 0
+    state_keep "$KEY"
     install -m0755 -d "$(dirname "$KEY")"
     install -m0644 "$tmp" "$KEY"
+    log "寫入 $KEY"
 )
 
 is_legacy_list() {
     [ -f "$1" ] && grep -q 'download\.docker\.com' "$1"
 }
 
-move_legacy_lists() {
-    local f bak=""
+remove_legacy_lists() {
+    local f
     for f in /etc/apt/sources.list.d/*.list; do
         is_legacy_list "$f" || continue
-        [ -n "$bak" ] || { bak="/var/backups/docker-apt-$(date +%Y%m%d-%H%M%S)"; install -m0700 -d "$bak"; }
-        mv "$f" "$bak/"
+        state_keep "$f"
+        rm -f "$f"
         trap 'echo "警告：舊來源已移走，Docker 來源可能暫時無法使用。排除錯誤後請重跑 sudo bash onboard/docker-engine.sh here。" >&2' EXIT
-        log "舊格式的來源 $f 移到 $bak/"
+        log "移除舊格式的來源 $f"
     done
+}
+
+restore_main() {
+    need_root
+    state_has || die "找不到 Docker 記錄($STATE_DIR)"
+    log "還原 Docker 的 apt 來源、金鑰與 pin"
+    state_restore_files
+    state_clear
 }
 
 here_main() {
     need_root
     local p rm=()
-    move_legacy_lists
+    remove_legacy_lists
     if ! installed ca-certificates || ! installed curl || ! installed gpg; then
         apt-get update -q || die "apt-get update 失敗"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl gpg </dev/null \
             || die "安裝 ca-certificates、curl、gpg 失敗"
     fi
     fetch_key
-    sources_text > "$SRC"
-    chmod 0644 "$SRC"
+    if ! cmp -s "$SRC" <(sources_text) || [ "$(stat -Lc %a "$SRC")" != 644 ]; then
+        state_keep "$SRC"
+        sources_text > "$SRC"
+        chmod 0644 "$SRC"
+        log "寫入 $SRC"
+    fi
     trap - EXIT
-    log "寫入 $KEY、$SRC"
     if ! cmp -s "$PIN" <(pin_text); then
+        state_keep "$PIN"
         pin_text > "$PIN"
         chmod 0644 "$PIN"
         log "寫入 $PIN"
@@ -170,6 +191,7 @@ check_main() {
 
 case "${1:-}" in
     here)  here_main ;;
+    restore) restore_main ;;
     upgrade) upgrade_main ;;
     check) check_main ;;
     -h|--help) usage 0 ;;

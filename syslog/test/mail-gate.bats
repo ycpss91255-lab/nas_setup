@@ -42,7 +42,11 @@ teardown() {
 receiver_start() {
     local host="${1:-127.0.0.1}" port="${2:-$PORT}"
     python3 - "$host" "$port" "$S/received" >/dev/null 2>&1 3>&- <<'PY' &
-import socket, sys
+import socket, sys, threading
+def receive(c):
+    with c, c.makefile("rb") as lines:
+        for line in lines:
+            out.write(line)
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind((sys.argv[1], int(sys.argv[2])))
@@ -50,12 +54,7 @@ s.listen(5)
 out = open(sys.argv[3], "ab", 0)
 while True:
     c, _ = s.accept()
-    while True:
-        d = c.recv(65536)
-        if not d:
-            break
-        out.write(d)
-    c.close()
+    threading.Thread(target=receive, args=(c,), daemon=True).start()
 PY
     echo $! > "$S/receiver.pid"
     for _ in $(seq 50); do (exec 3<>/dev/tcp/$host/$port) 2>/dev/null && return 0; sleep 0.1; done
@@ -121,7 +120,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
 }
 
 @test "白名單包含已知的告警來源" {
-    for t in lab-uplink zabbix-alert wifi-radius nas-crit-change welcome-mail corp-routes lab-split sim-watchdog login-watch syslog-watch expiry-reminder; do
+    for t in lab-uplink zabbix-alert wifi-radius nas-crit-change welcome-mail corp-routes lab-split sim-watchdog login-watch syslog-watch expiry-reminder etcd-backup; do
         grep -qx -- "$t" /repo/syslog/alert-tags.conf
     done
 }
@@ -144,6 +143,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     ls -la /var/spool/rsyslog
     ls /var/spool/rsyslog/nas_fwd* >/dev/null
     receiver_start
+    exec 4<>"/dev/tcp/127.0.0.1/$PORT"
     systemctl start rsyslog
     wait_mark MARK-Q-WL
     wait_mark MARK-Q-NOISE
@@ -152,6 +152,54 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     [ "$(pri_of MARK-Q-NOISE)" = 12 ]
     [ "$(pri_of MARK-Q-INFO)" = 38 ]
     ! grep -aq '^<>' "$S/received" || false
+}
+
+@test "斷線時停止 rsyslog，重新啟動後一筆都不漏" {
+    install_syslog
+    systemctl stop rsyslog
+    rm -f /var/spool/rsyslog/nas_fwd*
+    systemctl start rsyslog
+    for i in $(seq -w 20); do logger -t lab-uplink -p user.err "MARK-ALL-$i"; done
+    sleep 1
+    systemctl restart rsyslog
+    sleep 1
+    systemctl stop rsyslog
+    receiver_start
+    systemctl start rsyslog
+    for i in $(seq -w 20); do wait_mark "MARK-ALL-$i"; done
+    sleep 1
+    [ "$(grep -ac MARK-ALL- "$S/received")" = 20 ]
+    [ "$(pri_of MARK-ALL-01)" = 11 ]
+}
+
+@test "執行中才斷線後停止 rsyslog，重新啟動後每次最多漏一筆" {
+    local round got
+    install_syslog
+    for round in $(seq 6); do
+        systemctl stop rsyslog
+        rm -f /var/spool/rsyslog/nas_fwd*
+        receiver_stop
+        receiver_start
+        systemctl start rsyslog
+        logger -t lab-uplink -p user.err "MARK-READY-$round"
+        wait_mark "MARK-READY-$round"
+        receiver_stop
+        sleep 0.3
+        seq -f "MARK-DROP-$round-%03g" 300 > "$S/drop"
+        logger -t lab-uplink -p user.err -f "$S/drop"
+        sleep 2
+        systemctl stop rsyslog
+        receiver_start
+        systemctl start rsyslog
+        logger -t lab-uplink -p user.err "MARK-END-$round"
+        wait_mark "MARK-END-$round"
+        sleep 2
+        got="$(grep -ao "MARK-DROP-$round-[0-9]*" "$S/received" | sort -u | wc -l)"
+        echo "第 $round 輪收到 $got 筆"
+        [ "$got" -ge 299 ] || bad=1
+        [ "$(grep -ac "MARK-DROP-$round-" "$S/received")" = "$got" ]
+    done
+    [ -z "${bad:-}" ]
 }
 
 write_legacy_conf() {
@@ -299,6 +347,26 @@ prepare_upgrade() {
     [ "$(grep -cE '^restart rsyslog$' "$S/calls")" -eq 2 ]
     logger -t some-noise -p user.err "MARK-ROLLBACK-OLD-DEST"
     wait_mark MARK-ROLLBACK-OLD-DEST
+}
+
+@test "斷線時升級被中斷而還原，提醒重跑，重跑後送出中斷前的暫存" {
+    write_legacy_conf
+    systemctl restart rsyslog
+    for i in $(seq -w 5); do logger -t some-noise -p user.err "MARK-RB-$i"; done
+    sleep 1
+    wrap_first_service_op '"$S/systemctl.real" "$@"; sleep 1; kill -TERM "$PPID"; exit 0' restart
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ls /var/spool/rsyslog/nas_fwd.out.*
+    [[ $output == *"重跑"*"補送"* ]]
+    receiver_start
+    install_syslog
+    [[ $output != *"重跑"* ]]
+    for i in $(seq 5); do wait_mark "MARK-RB-$i"; done
+    sleep 1
+    [ "$(grep -ac MARK-RB- "$S/received")" = 5 ]
+    [ "$(pri_of MARK-RB-5)" = 12 ]
 }
 
 @test "在 enable rsyslog 時被 SIGTERM 中斷，還原舊設定、不重啟原本的 rsyslog" {

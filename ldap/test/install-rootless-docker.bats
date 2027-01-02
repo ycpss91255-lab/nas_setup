@@ -45,8 +45,9 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
-    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
+    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/local/bin/docker-clean /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
     rm -f "$BOOT" /var/lib/systemd/linger/rlgone
+    [ ! -e "$T/fake-flock" ] || rm -f /usr/sbin/flock
     rm -rf /run/rootless-docker
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
     rm -rf /var/lib/rootless-docker /run/user/1000005 /etc/nvidia-container-runtime /etc/rootless-docker
@@ -1327,4 +1328,69 @@ case "$*" in "is-active --quiet user@"*) [ -e "$T/active" ] ;; "is-active --quie
     run s linger-boot
     [ "$status" -eq 0 ]
     [ -e "$T/active" ]
+}
+
+@test "rootless:prepare 等鎖時 remove 已經執行，就不再開 linger(#715)" {
+    s subid --user rlu5
+    install -d -m0700 /run/rootless-docker
+    ( exec 8>/run/rootless-docker/linger.lock; flock 8; sleep 3 ) &
+    sleep 0.5
+    s prepare 1000005 &
+    p=$!
+    sleep 1
+    touch /run/rootless-docker/removed
+    wait "$p"
+    wait
+    sleep 1
+    [ ! -e /etc/rootless-docker/auto-linger ]
+    if calls | grep -q enable-linger; then return 1; fi
+}
+
+@test "rootless:prepare 背景開 linger 前名單被 remove 清掉，就不開(#715)" {
+    touch "$T/fake-flock"
+    cat > /usr/sbin/flock <<SH
+#!/bin/sh
+[ "\$4" = sh ] || exec /usr/bin/flock "\$@"
+rm -f /etc/rootless-docker/auto-linger
+/usr/bin/flock "\$@"
+touch $T/bg
+SH
+    chmod 755 /usr/sbin/flock
+    s prepare 1000005
+    for i in $(seq 1 50); do [ ! -e "$T/bg" ] || break; sleep 0.1; done
+    [ -e "$T/bg" ]
+    if calls | grep -q enable-linger; then return 1; fi
+}
+
+@test "rootless:remove 留下已移除的標記，重新安裝時清掉，prepare 恢復開 linger(#715)" {
+    export FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session acl"
+    s here
+    s remove
+    [ -e /run/rootless-docker/removed ]
+    s here
+    [ ! -e /run/rootless-docker/removed ]
+    s prepare 1000005
+    wait_call 'loginctl enable-linger rlu5'
+}
+
+@test "rootless:remove 會等正在寫 auto-linger 的 prepare，寫好的名單一併清掉(#715)" {
+    stub flock '[ "$*" != "-w 10 8" ] || { mkdir -p /etc/rootless-docker; echo rlu5 > /etc/rootless-docker/auto-linger; }; shift 3; [ $# -eq 0 ] || exec "$@"'
+    run s remove
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/rootless-docker/auto-linger ]
+    calls | grep -q 'loginctl disable-linger rlu5'
+}
+
+@test "rootless:重新安裝中途失敗時保留已移除的標記(#715)" {
+    export FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session acl"
+    s here
+    s remove
+    stub systemctl '[ "$*" != daemon-reload ]'
+    run s here
+    [ "$status" -ne 0 ]
+    [ -e /run/rootless-docker/removed ]
+    stub systemctl '[ "$1" != enable ]'
+    run s here
+    [ "$status" -ne 0 ]
+    [ -e /run/rootless-docker/removed ]
 }

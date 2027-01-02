@@ -120,6 +120,7 @@
      chmod 700 secrets/provision
      ```
      zabbix-server / zabbix-web 不是用 root 跑(uid 1997),compose 用 `group_add: ["0"]` 讓它們以 administrators 群組(gid 0)讀資料庫密碼。
+   - compose 只把每個服務用得到的檔案掛進去:`db`、`server`、`web` 只有 `db_password`,`setup` 有 `admin_password`、`ldap_bind_password` 和 `provision/`,`provision` 只讀 `provision/`。所以三個密碼檔要在建立應用程式**之前**就存在。換過密碼檔後,重新啟動用到它的容器。
 4. **機器清單**:把 [`nodes.yml.example`](nodes.yml.example) 複製成 NAS 上的 `Container/monitor/zabbix/nodes.yml`(私有檔,不進 repo),每台一筆:
    - `targets`:`<IP>:<node-exporter 的埠>`(預設 9100)。
    - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
@@ -247,7 +248,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只算一則) |
 | `cert` | 主機 `Lab certificates`(host group `Services`,和 DNS 共用 agent)。每個埠用 `web.certificate.get` 取得伺服器憑證，兩個 dependent item 分別取到期時間與驗證結果。到期前 60 天和 14 天、驗證結果不是 `valid`、連續 3 個檢查間隔取不到到期時間都會告警。另在 LDAP CA 到期前 180 天提醒。嚴重性 High，若 `ALERT_MIN_SEVERITY=disaster` 則用 Disaster |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
-| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink, certificates`(只納入有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`、`Lab certificates`，或事件標籤 `lab-mail` 等於 `host-down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
+| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink, certificates`(只納入有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`、`Lab certificates`，或事件標籤 `lab-mail` 等於 `host-down` 或 `disk-full`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
 | `all` | 上面五項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
 
 - 伺服器憑證的 trigger 名稱以 `Lab certificates: nas.example.test:636` 這樣的主機名稱和埠號開頭。正常跨過兩個門檻時，每個門檻各寄一次。`CERT_WARN_DAYS` 的 trigger 依賴 `CERT_CRIT_DAYS` 的 trigger，後者和驗證失敗的 trigger 都依賴同一埠的沒資料告警。沒資料用 `nodata()` 檢查 `cert.not_after[636]`，連不上或 JSONPath 取不到值都能發現。
@@ -273,7 +274,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 不用 RFC 5424:NAS 的 Syslog 伺服器收到 5424 時會把訊息存成 `zabbix-alert- …`(多一個 `-`),收到 3164 時存成 `zabbix-alert: …`,和其他節點一致(實測)。
   - RFC 3164 的時間沒有時區,NAS 當成自己的當地時間。server 容器是 UTC,所以時間用 `SYSLOG_TZ` 換算成 NAS 的當地時間(固定差距，不處理夏令時間)。
 - 一次性執行的 `zabbix-alert`(`docker compose run`)本身的輸出也會被 log-forwarder 送進 Syslog,tag 是容器名稱 `zabbix-alert-run-<亂碼>`,等級 info,不會寄信。
-- 範圍：有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、`Lab certificates`,以及機器下線,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
+- 範圍：有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、`Lab certificates`,以及機器下線和磁碟快滿,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
 - 對外線路中斷不再經過 Zabbix 寄信，改由 lab-uplink 處理(lab_resource#74)。
 - 避免洗信:
   - 每個問題發生時送一則(一個 escalation step),未恢復前不重送;恢復時送一則，帶發生時間。恢復後馬上再發生是新的問題，照樣送。
@@ -310,6 +311,22 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - `LAB_DNS_INTERVAL` 不要超過 1 分鐘，否則主機可能比 DNS 先被判定下線。
 - 沒有設定 DNS 檢查，或 `zabbix-agent` 停掉時，沒有這層保護。
 - 第一次安裝時，`zabbix-alert` 若印出 `no host down trigger`，等 `zabbix-setup` 完成後再執行一次 `zabbix-alert`。
+
+### 磁碟快滿告警
+
+主機的磁碟使用量連續 5 分鐘超過 90% 就寄一封，恢復再寄一封。只看範本收集的本機檔案系統(ext4、xfs、btrfs、zfs 等)，不含 NFS 和開機分割區(vfat)。
+
+| 事件 | Syslog 訊息內容 |
+|---|---|
+| 快滿 | `Disk almost full: node-01 /home is over 90% used since 08:00.` |
+| 恢復 | `Disk space recovered: node-01 /home has enough free space since 09:00 (problem since 2024-01-01 08:00).` |
+
+- **不反覆寄**：要連續 15 分鐘都低於 85% 才算恢復，所以在 90% 附近來回不會一直寄。
+- **門檻**：範本 macro `{$VFS.FS.PUSED.MAX.CRIT}`，預設 90。恢復門檻固定比它低 5%。
+- **做法**：`zabbix-setup` 在範本 `Linux by Prom` 的磁碟 trigger 加上事件標籤 `lab-mail=disk-full` 和恢復條件。重新匯入範本會還原成預設，要再跑一次 `zabbix-setup`。
+- **已有的主機最慢約 1 小時才生效**：掛載清單沒變時，Zabbix 每小時才更新一次各主機的 trigger。這段期間才超過 90% 的磁碟不會寄信，要等它恢復後再次超過才寄。
+- **套用順序**：先換 `zabbix-syslog.sh`，再跑 `zabbix-setup`，最後跑 `zabbix-alert syslog`。
+- **NAS 不經過這裡**：儲存池用 QNAP 內建的容量警示（預設 80%），由 NAS 的通知規則寄信。
 
 ### 設定檔 `alert.env`(私有檔，不進 repo)
 

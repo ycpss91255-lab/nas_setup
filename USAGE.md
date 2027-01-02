@@ -14,6 +14,7 @@
 - [從外部(公司)連入](#從外部公司連入)
 - [資料夾](#資料夾)
 - [docker](#docker)
+  - [清理 docker 空間](#清理-docker-空間)
 - [GPU](#gpu)
 - [監控網頁](#監控網頁)
 - [改密碼](#改密碼)
@@ -145,6 +146,28 @@ docker run --rm --mount type=bind,src="$HOME/nas-home/",dst=/data ubuntu:24.04 l
 - `id` 看不到 `docker` 群組是正常的。
 - 系統的 docker(`/run/docker.sock`)只給管理帳號與系統服務，一般帳號連不上。
 - 要用自己的 docker 跑 GitLab CI，見[一般使用者自建 GitLab Runner](doc/gitlab-runner.md)。
+
+### 清理 docker 空間
+
+自己的 docker 不會自動清理，用久了建置快取和舊映像會占滿節點的硬碟，要自己定期清。在要清理的節點執行，不用 `sudo`:
+
+```sh
+docker-clean
+```
+
+- 會先列出目前用量和會刪的項目，輸入 `y` 才刪，直接按 Enter 就取消。
+- **會刪**：建置快取、沒有名稱也沒有容器使用的映像。刪了之後，下次建置會比較慢。
+- **不會動**：容器、volume、有名稱的映像。這些不用時請自己刪。
+- 只清這一台、你自己的 docker，每台節點要各自執行。
+- 找不到 `docker-clean` 時，可以用 [docker-clean.sh](ldap/docker-clean.sh) 裝在自己的目錄，只有自己能用，不用 `sudo`，裝完重新登入:
+
+  ```sh
+  bash docker-clean.sh install
+  ```
+
+- 看裝了哪個版本、會用到哪一份：`docker-clean status`。兩份都有時，通常會用自己目錄那份。兩份版本不同時，會顯示更新自己那份的指令。
+- 移除自己那份：`docker-clean remove`。
+- 連到實驗室主機時預設顯示英文。想看中文，加 `--lang zh`，或自己設定語言（例如 `export LC_MESSAGES=zh_TW.UTF-8`）。
 
 ## GPU
 
