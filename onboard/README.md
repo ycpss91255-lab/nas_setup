@@ -37,6 +37,7 @@
 - [主機降噪](#主機降噪)
 - [記錄被拒絕的 SSH 公鑰](#記錄被拒絕的-ssh-公鑰)
 - [Docker 空間清理](#docker-空間清理)
+- [系統紀錄與套件快取](#系統紀錄與套件快取)
 
 ## 一個指令上線
 
@@ -341,6 +342,7 @@ bash monitor/zabbix/add-node.sh remove --host box-01
 - `apthold` 確認 APT 和 snap 已[停止自動更新](#停止自動更新)，可用 `--skip apthold` 跳過
 - `language` 確認[主機語言](#主機語言)是英文，可用 `--skip language` 跳過
 - `dockergc` 確認 [Docker 空間清理](#docker-空間清理)已啟用，可用 `--skip dockergc` 跳過
+- `sysclean` 確認[系統紀錄與套件快取](#系統紀錄與套件快取)的設定，可用 `--skip sysclean` 跳過
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載，類別設定應該掛的資料夾沒有缺少，來源是設定的 NAS，實際掛載和 `/etc/fstab` 一致;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - 已安裝的 SSH 公鑰離線檢查程式和登入時處理 NAS 資料夾的程式,要和 repo 產生的版本相同;不同時重跑 `ldap`、`folders` 步驟(跟著 `--skip ldap`、`--skip folders` 一起跳過)
@@ -454,6 +456,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `dockergc` | 限制系統 Docker 的[建置快取與清理舊映像](#docker-空間清理)，不重啟 Docker | [`docker-gc.sh`](docker-gc.sh) |
+| `sysclean` | [系統紀錄與套件快取](#系統紀錄與套件快取)的定期清理 | [`system-clean.sh`](system-clean.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
@@ -1204,3 +1207,26 @@ bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/doc
 - 用 `docker-container` 這類 builder 建置時，快取放在 volume 裡，不會清。
 
 清理紀錄用 `journalctl -u lab-docker-gc` 看。
+
+## 系統紀錄與套件快取
+
+`system-clean.sh` 只管系統層。使用者的家目錄、rootless Docker 和映像都不碰。
+
+| 項目 | 做法 | 影響 |
+| --- | --- | --- |
+| 系統紀錄 (journald) | 上限 500 MB | 超過時刪掉最舊的本機紀錄，無法復原；送到 NAS 的紀錄不受影響 |
+| apt 下載的套件檔 | 每週執行 `apt-get clean` | 重裝時要重新下載 |
+
+```bash
+sudo bash onboard/system-clean.sh here
+sudo bash onboard/system-clean.sh check
+sudo bash onboard/system-clean.sh remove
+```
+
+多台一起執行，用管理用電腦上的多台執行模組。
+
+```bash
+bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/system-clean.sh here
+```
+
+`here` 只在上限設定有變動時重啟 journald。apt 正在使用時，這次清理略過，只記一行警告。
