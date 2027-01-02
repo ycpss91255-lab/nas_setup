@@ -44,8 +44,8 @@ Options
   -h, --help      show this help
 
 Exit status
-  0 nothing seen on every device
-  1 something found or suspicious, or a device could not be judged
+  0 every listed device has nothing, or only allowed items
+  1 something not allowed, a device could not be judged, or no device listed
   2 bad arguments or settings''', '''從區網探測裝置上有沒有 VPN。不登入、不安裝任何東西。
 
 用法
@@ -58,8 +58,8 @@ Exit status
   -h, --help      顯示說明
 
 結束碼
-  0 每台裝置都沒看到
-  1 有、可疑，或有裝置無法判斷
+  0 列出的裝置都沒看到，或只有允許的項目
+  1 有未允許的項目、有裝置無法判斷，或沒有列出任何裝置
   2 參數或設定錯誤''')
 
 
@@ -274,17 +274,22 @@ def main(arguments):
         seen = result['found'] + result['suspicious']
         accepted = [name for name in seen if allowed(rules, address, name)]
         permitted += [f'{address}  {name}' for name in accepted]
-        exceptions += len(accepted) < len(seen)
-        note = text('allowed', '已允許') if seen and len(accepted) == len(seen) else ''
-        if result['found']:
-            key, status, kinds = 'found', text('found', '有'), result['found']
-        elif result['suspicious']:
-            key, status, kinds = 'suspicious', text('suspicious', '可疑'), result['suspicious']
+        found = [name for name in result['found'] if name not in accepted]
+        suspicious = [name for name in result['suspicious'] if name not in accepted]
+        exceptions += bool(found or suspicious or result['unknown'])
+        note = ''
+        if seen and not found and not suspicious:
+            found, suspicious = result['found'], result['suspicious']
+            note = text('some probes got no answer', '部分探測沒有回應') if result['unknown'] \
+                else text('allowed', '已允許')
+        if found:
+            key, status, kinds = 'found', text('found', '有'), found
+        elif suspicious:
+            key, status, kinds = 'suspicious', text('suspicious', '可疑'), suspicious
         else:
             key, status, kinds = 'none', text('not seen', '沒看到'), []
             if result['unknown']:
                 count['unknown'] += 1
-                exceptions += 1
                 note = text('undetermined: some probes got no answer (blocked by a firewall, or offline)',
                             '無法判斷：部分探測沒有回應（被防火牆擋住或離線）')
             else:
