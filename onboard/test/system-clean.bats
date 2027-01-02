@@ -93,5 +93,6 @@ time.sleep(30)' "$T/locked" 3>&- &
 }
 
 @test "system-clean:不碰 Docker、家目錄與使用者資料" {
+    [ -f "$S" ]
     ! grep -Eq 'docker|/home|rootless-docker' <(sed -n '/^usage/,/^}/!p' "$S") || false
 }
