@@ -1609,3 +1609,13 @@ PY
     [ "$(local_snapshot)" = "$before" ]
     ! grep -q 'box-02' "$T/nas/lab.hosts" || false
 }
+
+@test "add-host:SSH_CONF 唯讀時 add 和 remove 的 --dry-run 照常預覽" {
+    chmod 400 "$T/home/.ssh/config.d/02-lab.conf"
+    run setpriv --bounding-set=-dac_override,-dac_read_search bash /repo/network/add-host.sh add box-02 02:00:00:00:00:01 --config "$T/add-host.conf" --password-file "$T/pw" --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    run setpriv --bounding-set=-dac_override,-dac_read_search bash /repo/network/add-host.sh remove box-01 --config "$T/add-host.conf" --password-file "$T/pw" --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
