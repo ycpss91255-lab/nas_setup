@@ -395,29 +395,107 @@ EOF
     errors 0
 }
 
-@test "路由器一開始就 ping 不到，不登入、不重開，只記錄一次，恢復也不寄信" {
+@test "路由器一開始就 ping 不到，不登入、不重開，只記錄一次，恢復後寄一封" {
+    mail_listener
     touch "$S/router-down"
     through 300
     calls UserLogin 0
     calls Reboot 0
-    [ "$(grep -c 'SIM router unreachable from NAS, skipping recovery' "$S/syslog.log")" -eq 1 ]
+    errors 0
+    [ "$(grep -c 'SIM router unreachable from NAS, skipping recovery' "$S/received")" -eq 1 ]
     rm "$S/router-down"
     echo up > "$S/net"
-    through 330
-    errors 0
+    through 360
+    calls UserLogin 0
+    calls Reboot 0
+    errors 1 "$(mail 0 315 0)"
+    grep -F "$(mail 0 315 0)" "$events"
 }
 
-@test "路由器重新可達時從頭計時，開機中恢復不重開也不寄信" {
+@test "路由器重新可達時從頭計時，開機中恢復不重開，總時間滿 75 秒仍寄一封" {
+    mail_listener
     touch "$S/router-down"
     through 90
     rm "$S/router-down"
     through 105
-    calls UserLogin 0
-    calls Reboot 0
     echo up > "$S/net"
     through 135
+    calls UserLogin 0
     calls Reboot 0
+    errors 1 "$(mail 0 120 0)"
+}
+
+@test "路由器不可達但斷線未滿 75 秒就恢復，不寄信" {
+    touch "$S/router-down"
+    through 45
+    rm "$S/router-down"
+    echo up > "$S/net"
+    through 120
     errors 0
+    grep -Fx 'down_since=' "$state"
+}
+
+@test "路由器不可達後短暫恢復又斷，最後恢復只寄一封並沿用最初時間" {
+    mail_listener
+    touch "$S/router-down"
+    through 90
+    rm "$S/router-down"
+    echo up > "$S/net"
+    through 105
+    echo down > "$S/net"
+    through 135
+    echo up > "$S/net"
+    through 180
+    calls Reboot 0
+    errors 1 "$(mail 0 150 0)"
+}
+
+@test "路由器不可達事件短暫恢復後又斷，重開前仍要重新等滿 75 秒" {
+    touch "$S/router-down"
+    through 15
+    rm "$S/router-down"
+    through 75
+    echo up > "$S/net"
+    through 90
+    echo down > "$S/net"
+    through 165
+    calls UserLogin 0
+    calls Reboot 0
+    through 180
+    calls Reboot 1
+}
+
+@test "路由器不可達事件首次恢復後監控中斷超過 180 秒，仍寄一封" {
+    mail_listener
+    touch "$S/router-down"
+    through 75
+    rm "$S/router-down"
+    echo up > "$S/net"
+    through 90
+    t=285
+    through 300
+    errors 1 "$(mail 0 90 0)"
+}
+
+@test "路由器重新可達後重開才恢復，信中保留最初斷線時間" {
+    mail_listener
+    touch "$S/router-down"
+    through 90
+    rm "$S/router-down"
+    through 180
+    calls Reboot 1
+    echo up > "$S/net"
+    through 210
+    errors 1 "$(mail 0 195 1)"
+}
+
+@test "監控中斷超過 180 秒，未成立的路由器不可達紀錄不沿用" {
+    printf 'last_tick=%s\ndown_since=%s\nlost_since=%s\n' \
+        "$((start - 181))" "$((start - 7200))" "$((start - 7200))" > "$state"
+    echo up > "$S/net"
+    through 30
+    errors 0
+    grep -Fx 'lost_since=' "$state"
 }
 
 @test "路由器重新可達後外網仍不通，滿 75 秒才重開" {

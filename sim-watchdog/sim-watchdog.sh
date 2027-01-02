@@ -80,7 +80,7 @@ online() {
 
 write_state() {
     local key
-    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at login_fail_count login_hash up_since up_checks unreachable sms_checked_at sms_python_missing login_rejected_hash login_rejected_at login_mail sms_parse_failed; do
+    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at login_fail_count login_hash up_since up_checks unreachable lost_since sms_checked_at sms_python_missing login_rejected_hash login_rejected_at login_mail sms_parse_failed; do
         printf '%s=%s\n' "$key" "${!key}" || return 1
     done
 }
@@ -376,28 +376,31 @@ clear_event() {
     up_since=
     up_checks=0
     unreachable=0
+    lost_since=
 }
 
 recover() {
-    local msg
-    if [[ $confirmed == 1 ]]; then
+    local msg since=${lost_since:-$down_since}
+    if [[ $confirmed == 1 ]] ||
+        { [[ -n $lost_since ]] && (( ${up_since:-$now} - lost_since >= DOWN_SECONDS )); }; then
         if [[ -z $up_since ]]; then up_since=$now; fi
         up_checks=$((up_checks + 1))
         (( up_checks >= RECOVER_CHECKS )) || return 0
-        msg="Lab uplink was down from $(fmt "$down_since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
+        msg="Lab uplink was down from $(fmt "$since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
         queue_mail "$msg"
         append_event "$msg"
         clear_event
         save_state
         return
     elif [[ -n $down_since ]]; then
-        say notice "uplink recovered after $((now - down_since)) seconds, no action needed"
+        say notice "uplink recovered after $((now - since)) seconds, no action needed"
     fi
     clear_event
 }
 
 outage() {
     local a recent= count=0
+    if [[ $confirmed != 1 && -n $up_since ]]; then down_since=$now; fi
     up_since=
     up_checks=0
     if [[ -z $down_since ]]; then
@@ -405,6 +408,7 @@ outage() {
         say notice 'uplink down detected'
     fi
     if ! ping -c 1 -W 3 "$router_host" >/dev/null 2>&1; then
+        lost_since=${lost_since:-$down_since}
         if [[ $unreachable != 1 ]]; then
             record 'SIM router unreachable from NAS, skipping recovery'
             unreachable=1
@@ -514,8 +518,9 @@ if [[ -f $state ]]; then . "$state"; fi
 for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     check_start=$SECONDS
     now=${SW_NOW:-$(date +%s)}
-    if [[ $confirmed != 1 && -n $last_tick ]] && (( now - last_tick > 180 )); then
+    if [[ $confirmed != 1 && -z $up_since && -n $last_tick ]] && (( now - last_tick > 180 )); then
         down_since=
+        lost_since=
         say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
     fi
     last_tick=$now
