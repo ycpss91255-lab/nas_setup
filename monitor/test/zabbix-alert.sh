@@ -140,8 +140,9 @@ CA_EXPIRES="$(expiry "$WORK/trusted.pem")"
 cat > "$WORK/tls/server.py" <<'TLS'
 import socket
 import ssl
+import sys
 
-with socket.create_server(("", 636)) as server:
+with socket.create_server(("", int(sys.argv[1]))) as server:
     while True:
         conn, _ = server.accept()
         with conn:
@@ -164,9 +165,18 @@ services:
   tls:
     image: $PY
     container_name: $P-tls
-    command: ["python", "-u", "/tls/server.py"]
+    command: ["python", "-u", "/tls/server.py", "636"]
     volumes:
       - $WORK/tls:/tls:ro
+  site:
+    image: $PY
+    container_name: $P-site
+    command: ["python", "-u", "/tls/server.py", "443"]
+    volumes:
+      - $WORK/tls:/tls:ro
+    networks:
+      default:
+        aliases: [nas.example.test]
   ldap:
     build: $REPO/radius/test
     command: ["sh", "/ldap.sh"]
@@ -270,6 +280,12 @@ CA_WARN='Lab certificates: CA expires in less than {$CA_WARN_DAYS} days'
 INVALID="$PREFIX not valid for the lab CA"
 MISSING="$PREFIX has no data"
 cert_trigger() { zcheck trigger "Lab certificates" "$1" "$2" 120; }
+write_env 192.0.2.10 $'CERT_WARN_DAYS=2\nCERT_CRIT_DAYS=1\nCA_WARN_DAYS=5\nCERT_SITES=nas.example.test'
+alert cert >/dev/null
+check "CERT_SITES 的網站也檢查到期時間與驗證結果" zcheck healthy "Lab certificates" 90 "cert.not_after[nas.example.test,443]=$EXPIRES" "cert.result[nas.example.test,443]=valid"
+write_env 192.0.2.10 $'CERT_WARN_DAYS=2\nCERT_CRIT_DAYS=1\nCA_WARN_DAYS=5'
+alert cert >/dev/null
+check "拿掉 CERT_SITES 後設定還原" zcheck config
 check "CA 到期時間正確" zcheck ca-expiry "$CA_EXPIRES"
 check "剩餘超過 2 天不提醒" cert_trigger "$WARN" 0
 check "剩餘超過 1 天不提醒" cert_trigger "$CRIT" 0

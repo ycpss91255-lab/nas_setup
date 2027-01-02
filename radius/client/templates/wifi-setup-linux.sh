@@ -109,7 +109,16 @@ check_own() {
 
 delete_own() {
     [ -n "$OWN_UUID" ] || return 0
-    nmcli connection delete "$OWN_UUID" >/dev/null
+    local detail error
+    if ! detail="$(LC_ALL=C nmcli connection delete "$OWN_UUID" 2>&1 >/dev/null)"; then
+        rm -f "$CA_FILE.tmp"
+        case "${detail,,}" in
+            *"insufficient privileges"*|*"not authorized"*)
+                die "You don't have permission to delete a network connection. The old connection was not deleted. Log in to the desktop on this computer, open a terminal and run this script again without SSH." "沒有權限刪除網路連線，舊連線沒有刪除。請在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行。" ;;
+        esac
+        error="$(grep -m1 '^Error:' <<< "$detail" || true)"
+        die "The old connection was not deleted. Fix the problem and run this script again. $error" "舊連線沒有刪除，請排除問題後重跑這個腳本。$error"
+    fi
     say "Deleted old connection '$CON_NAME'" "已刪除舊的連線「$CON_NAME」"
 }
 
@@ -207,7 +216,27 @@ select_device() {
     fi
     die "Invalid device choice. Use --ifname to specify a Wi-Fi device." "網卡選擇無效，請用 --ifname 指定無線網卡"
 }
+
+check_ssid() {
+    local attempt ssids answer
+    nmcli device wifi rescan ifname "$IFNAME" ssid "$SSID" </dev/null >/dev/null 2>&1 || true
+    for attempt in {1..8}; do
+        if ssids="$(LC_ALL=C nmcli -t -e no -f SSID device wifi list ifname "$IFNAME" --rescan no </dev/null 2>/dev/null)" &&
+            grep -Fxq -- "$SSID" <<< "$ssids"; then
+            return
+        fi
+        [ "$attempt" = 8 ] || sleep 1
+    done
+    say "Could not find Wi-Fi '$SSID'. You may be out of range." "找不到 Wi-Fi「$SSID」，可能不在訊號範圍內。" >&2
+    if [ -t 0 ]; then
+        t "If this Wi-Fi network does not broadcast its name, continue anyway? [y/N] " "如果這個 Wi-Fi 沒有廣播名稱，仍要繼續嗎？[y/N] " >&2
+        IFS= read -r answer || exit 1
+        [[ "$answer" == [yY] ]] || exit 1
+    fi
+}
+
 select_device
+if [ "$ASK" = 1 ] && [ "$CONNECT" = 1 ]; then check_ssid; fi
 
 if [ -z "$USER_NAME" ]; then
     [ -t 0 ] && t "LDAP account: " "LDAP 帳號：" >&2
@@ -234,14 +263,21 @@ case "$(stat -f -c %T "$HOME" 2>/dev/null || true)" in
     nfs*|cifs|smb*|ceph|afs|9p)
         die "NetworkManager cannot read the CA from a network home directory. Follow the manual setup instructions and put the CA in /etc/ssl/wifi-radius-ca.pem" "家目錄在網路磁碟上，NetworkManager 讀不到這裡的 CA。請照連線說明手動設定（CA 放 /etc/ssl/wifi-radius-ca.pem）" ;;
 esac
+new_state=0; new_cert=0; new_ca=0
+[ -d "$STATE_DIR" ] || new_state=1
+[ -d "$CERT_DIR" ] || new_cert=1
+[ -e "$CA_FILE" ] || [ -L "$CA_FILE" ] || new_ca=1
 mkdir -p "$STATE_DIR" "$CERT_DIR"
 umask 022
 ca_pem > "$CA_FILE.tmp"
 [ "$(sha256sum "$CA_FILE.tmp" | cut -d' ' -f1)" = "$CA_SHA256" ] || { rm -f "$CA_FILE.tmp"; die "CA checksum mismatch. Download a fresh copy of the script" "CA 憑證內容不對，腳本可能被改過，請重新下載"; }
-mv -f "$CA_FILE.tmp" "$CA_FILE"
+delete_own
+if ! mv -f "$CA_FILE.tmp" "$CA_FILE"; then
+    rm -f "$CA_FILE.tmp" "$RECORD"
+    die "Could not write the CA file $CA_FILE. No connection was created. Check the file permissions and run this script again." "無法寫入 CA 檔 $CA_FILE，沒有建立連線。請檢查檔案權限後重跑這個腳本。"
+fi
 if command -v restorecon >/dev/null 2>&1; then restorecon -R "$CERT_DIR" >/dev/null 2>&1 || true; fi
 
-delete_own
 rm -f "$RECORD"
 
 flags=1
@@ -264,7 +300,17 @@ args=(connection add type wifi con-name "$CON_NAME" ssid "$SSID"
     802-1x.ca-cert "$CA_FILE"
     "$MATCH_PROP" "$SERVER_NAME"
     802-1x.password-flags "$flags")
-nmcli "${args[@]}" >/dev/null
+if ! detail="$(LC_ALL=C nmcli "${args[@]}" 2>&1 >/dev/null)"; then
+    if [ "$new_ca" = 1 ]; then rm -f "$CA_FILE"; fi
+    if [ "$new_state" = 1 ]; then rmdir "$STATE_DIR" 2>/dev/null || true; fi
+    if [ "$new_cert" = 1 ]; then rmdir "$CERT_DIR" 2>/dev/null || true; fi
+    case "${detail,,}" in
+        *"insufficient privileges"*|*"not authorized"*)
+            die "You don't have permission to add a network connection. Log in to the desktop on this computer, open a terminal and run this script again without SSH." "沒有權限新增網路連線，請在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行。" ;;
+    esac
+    error="$(grep -m1 '^Error:' <<< "$detail" || true)"
+    die "Failed to create the connection. $error" "建立連線失敗。$error"
+fi
 NEW_UUID="$(current_uuid)" || die "Failed to create the connection" "建立連線失敗"
 printf '%s\n' "$NEW_UUID" > "$RECORD"
 say "Created connection '$CON_NAME' for $USER_NAME on $IFNAME" "已建立連線「$CON_NAME」（帳號 $USER_NAME，網卡 $IFNAME）"

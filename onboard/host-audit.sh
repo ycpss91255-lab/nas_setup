@@ -28,7 +28,7 @@ PLUGIN=/etc/audit/plugins.d/syslog.conf
 DROPIN=/etc/systemd/system/auditd.service.d/nas-killmode.conf
 FILTER=/etc/rsyslog.d/40-nas-audit-filter.conf
 STOP_LINE="$(cat <<'CONF'
-if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
+if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "^ ?type=SYSCALL .* key=\"?[(]null[)]\"? ?\$")) then stop
 CONF
 )"
 
@@ -103,6 +103,7 @@ render_rules() {
 render_all_rules() {
     echo '-b 8192'
     echo '-a always,exclude -F msgtype=BPF'
+    echo '-i'
     local name uid home shell
     watch_paths crit /etc/{sudoers,passwd,shadow,group,gshadow,ssh/sshd_config,nsswitch.conf,nftables.conf}
     watch_paths critdir /etc/{sudoers.d,ssh/sshd_config.d,pam.d,sssd,nftables.d,audit}
@@ -116,21 +117,28 @@ render_all_rules() {
     watch_paths etc-change /etc
 }
 
-check_keys() {
-    local loaded key
+check_watches() {
+    local loaded watches flag path key
     loaded="$(auditctl -l 2>/dev/null)" || die "auditctl -l 讀不到核心稽核規則"
-    local keys
-    keys="$(awk '{for (i=1; i<=NF; i++) {
-        if ($i=="-k") print $(i+1)
-        if ($i ~ /^key=/) print substr($i,5)
-    }}' <<< "$loaded")"
-    while read -r key; do
-        grep -Fxq -- "$key" <<< "$keys" || die "核心稽核規則缺少 $key"
-    done < <(render_rules | awk '$1=="-w" && !seen[$NF]++ {print $NF}')
+    watches="$(awk '{
+        path=key=""
+        for (i=1; i<=NF; i++) {
+            if ($i=="-w") path=$(i+1)
+            if ($i ~ /^(path|dir)=/) path=substr($i,index($i,"=")+1)
+            if ($i=="-k") key=$(i+1)
+            if ($i ~ /^key=/) key=substr($i,5)
+        }
+        sub(/\/$/, "", path)
+        if (path && key) print key, path
+    }' <<< "$loaded")"
+    while read -r flag path _ _ _ key; do
+        [ "$flag" = -w ] || continue
+        grep -Fxq -- "$key ${path%/}" <<< "$watches" || die "核心稽核規則缺少 $key $path"
+    done <<< "$1"
     grep -Eq -- 'msgtype=BPF' <<< "$loaded" || die "核心稽核規則缺少 BPF 排除規則"
 }
 
-rules_loaded() { ( check_keys ) >/dev/null 2>&1; }
+rules_loaded() { ( check_watches "$1" ) >/dev/null 2>&1; }
 
 settle_rules() {
     local _
@@ -160,7 +168,8 @@ template(name="nas-crit-change" type="string"
 if ($programname == "audispd" or $programname == "audisp-syslog")
     and re_match($msg, "^ ?type=SYSCALL ")
     and re_match($msg, " success=yes ")
-    and re_match($msg, " key=\"?crit-") then {
+    and re_match($msg, " key=\"?crit-")
+    and not re_match($msg, " ppid=1 .* auid=(unset|4294967295|-1) .* exe=\"?/usr/(bin|lib/cargo/bin/coreutils)/ch(own|mod)\"? (.* )?key=\"?crit-/etc/sssd([\"[:space:]]|\$)") then {
     set $!path = re_extract($msg, " key=\"?crit-([^\" ]+)", 0, 1, "");
     set $!user = re_extract($msg, " auid=([^ ]+)", 0, 1, "");
     if ($!user == "" or $!user == "unset" or $!user == "4294967295" or $!user == "-1") then {
@@ -179,6 +188,49 @@ CONF
            action.execOnlyOnceEveryInterval="300"
            queue.type="LinkedList" queue.filename="nas-crit-change"
            queue.saveOnShutdown="on" action.resumeRetryCount="-1")
+}
+if ($programname == "audispd" or $programname == "audisp-syslog") and $syslogfacility-text == "authpriv"
+    and re_match($msg, "^ ?type=(SYSCALL|CWD|PATH|PROCTITLE) ") then {
+    set $.nas_event = re_extract($msg, "msg=audit[(]([^)]+)[)]", 0, 1, "");
+    if (re_match($msg, "^ ?type=SYSCALL ")) then {
+        set $/nas_audit_skip = "";
+        if (not re_match($msg, " (exe|subj|key)=.* exe=")
+            and ((re_match($msg, "^ ?type=SYSCALL msg=audit[(][^)]*[)] ?: arch=[^ ]+ syscall=[^ ]+ success=(yes|no exit=(ENOENT|ENOTDIR|ENOTEMPTY)[(])")
+                    and re_match($msg, " exe=\"?/usr/bin/dpkg\"? subj=unconfined key=\"?etc-change\"? ?\$"))
+                or re_match($msg, " exe=\"?(/usr/lib/openssh/sshd-session|/usr/sbin/sshd)\"? subj=unconfined key=[(]null[)] ?\$")
+                or (re_match($msg, " exe=\"?/[^ ]*/(xtables-nft-multi|xtables-legacy-multi|nft|dockerd)\"? subj=(rootlesskit|runc) key=[(]null[)] ?\$")
+                    and re_match($msg, " auid=[^ ]+ uid=[^ ]+ .* euid=[^ ]+ suid=[^ ]+ fsuid=[^ ]+ ")
+                    and not re_match($msg, " (uid|euid|suid|fsuid)=(root|0|unset) ")))) then {
+            set $/nas_audit_skip = $.nas_event;
+            stop
+        } else if (re_match($msg, " key=\"?[(]null[)]\"? ?\$")) then {
+            set $/nas_audit_keep_null = $.nas_event;
+        } else {
+            set $/nas_audit_keep = $.nas_event;
+        }
+    }
+    if ($.nas_event != "" and $/nas_audit_skip == $.nas_event and $/nas_audit_keep != $.nas_event
+        and $/nas_audit_keep_null != $.nas_event) then {
+        if (re_match($msg, "^ ?type=PROCTITLE ")) then {
+            set $/nas_audit_skip = "";
+        }
+        stop
+    }
+}
+CONF
+    [ "$1" = no ] || cat <<'CONF'
+module(load="imfile")
+template(name="nas-package" type="string" string="<86>%TIMESTAMP:::date-rfc3339% %HOSTNAME% %syslogtag% %msg%")
+input(type="imfile" File="/var/log/dpkg.log" Tag="dpkg:" ruleset="nas-package" freshStartTail="on")
+input(type="imfile" File="/var/log/apt/history.log" Tag="apt:" ruleset="nas-package" freshStartTail="on")
+CONF
+    [ "$1" = no ] || cat <<CONF
+ruleset(name="nas-package") {
+    if (re_match(\$msg, "^([0-9-]+ [0-9:]+ (install|upgrade|remove|purge) |(Commandline|Requested-By): )")) then {
+        action(type="omfwd" $destination protocol="tcp" template="nas-package"
+               queue.type="LinkedList" queue.filename="nas-package" queue.maxDiskSpace="20m"
+               queue.saveOnShutdown="on" action.resumeRetryCount="-1")
+    }
 }
 CONF
     printf '%s\n' "$STOP_LINE"
@@ -247,7 +299,7 @@ restart_auditd() {
 }
 
 here() {
-    local cmdline status rules plugin_changed
+    local cmdline status rules plugin_changed reload=no
     cmdline="$(cat /proc/cmdline)"
     if [[ "$cmdline" =~ (^|[[:space:]])(audit=(0|off))([[:space:]]|$) ]]; then
         die "核心不支援稽核(${BASH_REMATCH[2]})"
@@ -272,23 +324,30 @@ here() {
     configure_plugin "$1"
     mkdir -p /etc/audit/rules.d
     rules="$(render_rules)"
-    cmp -s "$RULES" <<< "$rules" || printf '%s\n' "$rules" > "$RULES"
+    if ! cmp -s "$RULES" <<< "$rules"; then
+        if [ -f "$RULES" ]; then reload=yes; fi
+        printf '%s\n' "$rules" > "$RULES"
+    fi
     mkdir -p "$(dirname "$DROPIN")"
     [ "$(cat "$DROPIN" 2>/dev/null)" = $'[Service]\nKillMode=mixed' ] || printf '[Service]\nKillMode=mixed\n' > "$DROPIN"
     systemctl daemon-reload
     systemctl enable --now auditd
-    if [ "$plugin_changed" = yes ] || ! rules_loaded; then restart_auditd; fi
+    if [ "$plugin_changed" = yes ] || ! rules_loaded "$rules"; then restart_auditd; fi
     settle_rules
-    rules_loaded || augenrules --load || die "載入稽核規則失敗"
-    check_keys
+    if [ "$reload" = yes ] || ! rules_loaded "$rules"; then
+        augenrules --load || die "載入稽核規則失敗"
+    fi
+    check_watches "$rules"
     install_history
     log "已設定主機稽核與 Bash 歷史紀錄(syslog 轉送 $1)"
 }
 
 check() {
-    local content
+    local content rules
     systemctl is-active --quiet auditd 2>/dev/null || die "auditd 沒有在執行"
-    check_keys
+    rules="$(render_rules)"
+    cmp -s "$RULES" <<< "$rules" || die "$RULES 和目前應有的內容不同，請重跑 host-audit.sh here"
+    check_watches "$rules"
     find_plugin
     grep -Eqs '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes[[:space:]]*$' "$PLUGIN" || die "稽核轉送未啟用"
     pgrep -x audisp-syslog >/dev/null 2>&1 || die "audisp-syslog 沒有在執行"

@@ -33,7 +33,7 @@
 bash network/add-host.sh add <名稱> <MAC>
 ```
 
-腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。DHCP 保留交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)（首次使用先安裝）,不用 NAS 密碼和兩步驟驗證碼;設定檔 `DHCP_MODE=api` 才改走網頁 API 並詢問帳密。一次加多台就接著寫 `名稱 MAC`。先看會做什麼加 `--dry-run`;移除方式見下方。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
+腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 ssh 設定，再逐項驗證。DHCP 保留交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)（首次使用先安裝）,不用 NAS 密碼和兩步驟驗證碼;設定檔 `DHCP_MODE=api` 才改走網頁 API 並詢問帳密。一次加多台就接著寫 `名稱 MAC`。先看會做什麼加 `--dry-run`;移除方式見下方。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
 
 ```bash
 bash network/add-host.sh remove <名稱>

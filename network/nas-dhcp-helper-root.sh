@@ -419,7 +419,12 @@ live_ok() {
 lease_settings() {
     netcfg | grep -v '^max_lease_time='
     printf '%s\n' "$SECT" | grep -E '^(next_server|file_name|netbios_name_servers)=' | sort
-    awk '/^\[/ { section=$0 } /^[ \t]*reserved_ip[ \t]*=/ { print section, $0 }' "$NM_CONF"
+    awk '/^\[/ { section=$0 } /^[ \t]*reserved_ip[ \t]*=/ { print section, $0 }' "$NM_CONF" || return 1
+    awk '
+        $1 == "host" { host = 1 }
+        host || $1 == "range" || ($1 == "option" && ($2 == "routers" || $2 == "domain-name-servers")) { print }
+        host && /}/ { host = 0 }
+    ' "$DHCPD_CONF"
 }
 
 lease_matches() {
@@ -442,14 +447,15 @@ edit_lease() {
     for key in dhcp_ip_range_s dhcp_ip_range_e dhcp_mask next_server file_name domain_name netbios_name_servers DNS_primary DNS_secondary option_routers; do
         v=$(val "$key")
         case "$key" in
-            file_name) [[ "$v" =~ ^[A-Za-z0-9._/-]*$ ]] ;;
-            domain_name) [[ "$v" =~ ^[A-Za-z0-9.-]*$ ]] ;;
+            file_name) [[ "$v" != -* && "$v" =~ ^[A-Za-z0-9._/-]*$ ]] ;;
+            domain_name) [[ "$v" != -* && "$v" =~ ^[A-Za-z0-9.-]*$ ]] ;;
             *) [ -z "$v" ] || ipok "$v" ;;
         esac || { reject "$id" "$key 格式不符"; return; }
         case "$key" in
             DNS_primary) dns=$v ;;
             DNS_secondary)
-                [ -z "$v" ] || dns="${dns:+$dns,}$v"
+                [ -n "$dns" ] || [ -z "$v" ] || { reject "$id" "設定 DNS_secondary 前須先設定 DNS_primary"; return; }
+                [ -z "$v" ] || dns="$dns,$v"
                 args+=(--domain_name_servers "$dns") ;;
             *) args+=("--$key" "$v") ;;
         esac
@@ -457,25 +463,27 @@ edit_lease() {
     before=$(lease_settings) || { reject "$id" "無法讀取保留"; return; }
     if [ "$(val max_lease_time)" != "$n" ]; then
         backup=$(mktemp -d "$WORK/backup-$(date +%Y%m%d-%H%M%S)-XXXXXX") &&
-            (umask 077; cp "$NM_CONF" "$DHCPD_CONF" "$backup/" && chmod 600 "$backup"/*) ||
+            (umask 077; cp "$NM_CONF" "$backup/nm_dhcpd.conf" &&
+                cp "$DHCPD_CONF" "$backup/dhcpd_${IFACE}.conf" && chmod 600 "$backup"/*) ||
             { reject "$id" "無法備份 DHCP 設定"; return; }
         snap_modes
         WROTE=1
         "$QS_UTIL" "${args[@]}" >/dev/null 2>&1
         rc=$?
         msg="租期已改為 $n 秒"
-        for ((i = 0; i <= WAIT_SECONDS; i++)); do
-            fix_modes
-            [ "$rc" = 0 ] || break
-            load_sect && lease_matches "$n" && break
-            [ "$i" -lt "$WAIT_SECONDS" ] && sleep 1
-        done
-        [ "$rc" = 0 ] || err="qs_util 失敗"
     fi
-    if [ -z "$err" ]; then
+    for ((i = 0; i <= WAIT_SECONDS; i++)); do
+        [ -z "$backup" ] || fix_modes
+        if [ "$rc" != 0 ]; then err="qs_util 失敗"; break; fi
         if ! load_sect || ! lease_matches "$n"; then err="租期讀回不符"
         elif ! after=$(lease_settings) || [ "$after" != "$before" ]; then err="其他 DHCP 設定或保留被改到"
-        elif ! "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1; then err="dhcpd 設定檢查沒過"
+        else err=""; break
+        fi
+        [ -n "$backup" ] && [ "$i" -lt "$WAIT_SECONDS" ] || break
+        sleep 1
+    done
+    if [ -z "$err" ]; then
+        if ! "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1; then err="dhcpd 設定檢查沒過"
         elif ! dhcpd_up; then err="dhcpd 沒有在跑"
         fi
     fi

@@ -52,6 +52,16 @@ set -e
 echo "\$*" >> "$WORK/nas.log"
 key() { printf '%s' "\$1" | tr '/:@' '___'; }
 case "\$1" in
+    ps)
+        [ ! -e "$WORK/ps-fail" ] || exit 1
+        if [ "\$*" = "ps -a -q --filter ancestor=$I1" ] && [ -e "$WORK/stopped" ]; then echo stopped123; fi ;;
+    rmi)
+        [ "\$#" = 2 ] || exit 1
+        if grep -qxF "\$2" "$WORK/nas-in-use" 2>/dev/null; then
+            echo "image is being used by container test-container" >&2
+            exit 1
+        fi
+        rm "$WORK/nas/\$(key "\$2")" ;;
     load)
         [ ! -e "$WORK/nas-load-fail" ] || { echo "load error" >&2; exit 1; }
         s="\$(mktemp -d)"
@@ -66,9 +76,14 @@ case "\$1" in
     image)
         [ "\$2" = inspect ] || exit 1
         ref="\${@: -1}"
+        if grep -qxF "\$ref" "$WORK/nas-inspect-fail" 2>/dev/null; then
+            echo "Cannot connect to the Docker daemon" >&2
+            exit 1
+        fi
         f="$WORK/nas/\$(key "\$ref")"
         [ -f "\$f" ] || { echo "No such image: \$ref" >&2; exit 1; }
-        cat "\$f" ;;
+        cat "\$f"
+        if [ -e "$WORK/retag" ]; then mv "$WORK/retag" "\$f"; fi ;;
     *) exit 1 ;;
 esac
 STUB
@@ -97,4 +112,4 @@ check() {
 has() { grep -qF -- "$1" <<<"$2" && echo yes || echo no; }
 count() { local n=0; [ ! -f "$2" ] || n="$(grep -cF -- "$1" "$2")"; echo "${n:-0}"; }
 nas_id() { cat "$WORK/nas/$(key "$1")" 2>/dev/null || echo none; }
-reset_nas() { rm -f "$WORK/nas/"* "$WORK/nas.log" "$WORK/local.log" "$WORK/nas-corrupt" "$WORK/nas-load-fail"; }
+reset_nas() { rm -f "$WORK/nas/"* "$WORK/nas.log" "$WORK/local.log" "$WORK/nas-corrupt" "$WORK/nas-load-fail" "$WORK/nas-in-use" "$WORK/nas-inspect-fail"; }
