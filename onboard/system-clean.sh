@@ -64,7 +64,10 @@ here() {
         mkdir -p "$(dirname "$CONF")"
         conf_text > "$CONF"
         chmod 644 "$CONF"
-        systemctl restart systemd-journald.service
+        if ! systemctl restart systemd-journald.service; then
+            : > "$CONF"
+            die "journald 重啟失敗，重跑 here 會再套用"
+        fi
     fi
     service_text > "$SERVICE"
     timer_text > "$TIMER"
