@@ -9,16 +9,18 @@ usage() {
 依各主機的實際設定產生機器說明，按群組分資料夾發佈到 NAS。
 
 用法:
-  bash host-guide.sh collect --hosts FILE --facts DIR [--password-file FILE] [--cluster-host DEST]
-  bash host-guide.sh build --hosts FILE --map FILE --facts DIR --domain DOMAIN --out DIR [--admin-code CODE] [--pdf-cmd CMD] [--port-note TEXT]
+  bash host-guide.sh collect --hosts FILE --facts DIR [--password-file FILE] [--collect-cmd CMD] [--cluster-host DEST]
+  bash host-guide.sh build --hosts FILE --map FILE --facts DIR --domain DOMAIN --out DIR [--admin-code CODE] [--pdf-cmd CMD] [--port-note TEXT] [--purpose FILE]
   bash host-guide.sh publish --out DIR --map FILE --nas DEST --dest DIR --gid-host DEST [--admin-group NAME] [--dry-run|--diff]
   bash host-guide.sh run --config FILE [--dry-run]
 
-  collect  主機清單每行「主機名稱 ssh目的地」，唯讀讀取後每台寫一個檔。讀不到的不沿用舊檔，結束碼 3。
+  collect  主機清單每行「主機名稱 ssh目的地」，唯讀讀取後每台寫一個檔。讀不到的不沿用舊檔，結束碼 3；一台都沒讀到是 4。
+           --collect-cmd 用自己的指令以 root 執行腳本，呼叫方式是「CMD ssh目的地 腳本檔」。
            --cluster-host 指定 k3s 控制節點，另外讀取節點和 runner 狀態。
   build    對照檔每行「代號=群組」。代號 admin(或 --admin-code)產生管理者文件，其他代號只列該群組能登入的主機。
   publish  用 ssh-guide.sh 把各代號的 README.md 和 README.pdf 發佈到 NAS。
   run      讀設定檔，依序 collect、build、publish。--dry-run 只比對，不寫入 NAS。
+           一台都沒讀到就停止。
 TXT
     exit "${1:-1}"
 }
@@ -28,6 +30,7 @@ quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
 hosts="" facts="" password="" cluster="" map="" domain="" out="" admin_code=admin pdf="" port_note=""
 nas="" dest="" gid_host="" admin_group=administrators config="" mode=()
+collect_cmd="" purpose="" preview=""
 work=""
 
 cleanup() { [[ -z $work ]] || rm -rf -- "${work:?}"; }
@@ -51,6 +54,8 @@ parse() {
             --admin-code) admin_code=$2 ;;
             --pdf-cmd) pdf=$2 ;;
             --port-note) port_note=$2 ;;
+            --purpose) purpose=$2 ;;
+            --collect-cmd) collect_cmd=$2 ;;
             --nas) nas=$2 ;;
             --dest) dest=$2 ;;
             --gid-host) gid_host=$2 ;;
@@ -65,7 +70,11 @@ parse() {
 remote_root() {
     local target=$1 script=$2
     local ssh=(ssh -o BatchMode=yes -o ConnectTimeout=8 -- "$target")
-    if [[ -n $password ]]; then
+    if [[ -n $collect_cmd ]]; then
+        [[ -n $work ]] || work=$(mktemp -d)
+        printf '%s\n' "$script" > "$work/remote.sh"
+        timeout 120 bash -c "$collect_cmd \"\$@\"" collect "$target" "$work/remote.sh" </dev/null
+    elif [[ -n $password ]]; then
         { cat -- "$password" && echo; } | "${ssh[@]}" "sudo -S -p '' sh -c $(quote "$script")"
     else
         "${ssh[@]}" "sh -c $(quote "$script")" </dev/null
@@ -79,22 +88,25 @@ k3s kubectl get autoscalingrunnersets -A -o jsonpath="{range .items[*]}runner{\"
 '
 
 collect() {
-    local name target extra status=0 probe result
+    local name target extra status=0 probe result found=0
     [[ -f $hosts && -n $facts ]] || die "要給 --hosts 和 --facts"
     [[ -z $password || -r $password ]] || die "讀不到密碼檔:$password"
     mkdir -p -- "$facts"
+    [[ -n $work ]] || work=$(mktemp -d)
     probe=$(<"$here/host-probe.sh")
     while read -r name target extra <&3 || [[ -n $name ]]; do
         [[ -z $name || $name == '#'* ]] && continue
         [[ $name =~ ^[a-z0-9-]+$ && -n $target && -z $extra ]] || die "主機清單格式不對:$name"
         if result=$(remote_root "$target" "$probe") && [[ $result == *$'\nallow\t'* ]]; then
             printf '%s\n' "$result" > "$facts/$name"
+            found=$((found + 1))
         else
             rm -f -- "${facts:?}/${name:?}" || die "刪不掉舊資料:$name"
             echo "略過 $name:連線失敗或讀不到可登入群組" >&2
             status=3
         fi
     done 3< "$hosts"
+    ((found)) || { echo "一台都沒讀到" >&2; return 4; }
     if [[ -n $cluster ]]; then
         if result=$(remote_root "$cluster" "$cluster_probe"); then
             printf '%s\n' "$result" > "$facts/_cluster"
@@ -114,7 +126,8 @@ build() {
     [[ -f $map && -n $out ]] || die "要給 --map 和 --out"
     [[ -n $work ]] || work=$(mktemp -d)
     python3 "$here/host-guide.py" --hosts "$hosts" --map "$map" --facts "$facts" \
-        --domain "$domain" --out "$work/md" --admin-code "$admin_code" --port-note "$port_note"
+        --domain "$domain" --out "$work/md" --admin-code "$admin_code" --port-note "$port_note" \
+        --purpose "$purpose"
     if [[ -n $pdf ]]; then
         mkdir "$work/pdf"
         tar -C "$work/md" -cf - . | bash -c "$pdf" | tar -C "$work/pdf" --no-same-owner -xf -
@@ -149,7 +162,7 @@ run_all() {
         key=${BASH_REMATCH[1]}
         value=${BASH_REMATCH[2]}
         case "$key" in
-            HOSTS|MAP|FACTS|PASSWORD_FILE) [[ $value == /* ]] || value=$base/$value ;;
+            HOSTS|MAP|FACTS|PASSWORD_FILE|PURPOSE) [[ $value == /* ]] || value=$base/$value ;;
         esac
         case "$key" in
             HOSTS) hosts=$value ;;
@@ -159,6 +172,10 @@ run_all() {
             CLUSTER_HOST) cluster=$value ;;
             DOMAIN) domain=$value ;;
             PORT_NOTE) port_note=$value ;;
+            PURPOSE) purpose=$value ;;
+            COLLECT_CMD) collect_cmd=$value ;;
+            PDF_CMD) pdf=$value ;;
+            PREVIEW) preview=$value ;;
             NAS) nas=$value ;;
             DEST) dest=$value ;;
             GID_HOST) gid_host=$value ;;
@@ -170,16 +187,30 @@ run_all() {
         [[ -n $value ]] || die "設定檔缺少必要欄位"
     done
     [[ $dest == /*[!/]* ]] || die "DEST 必須是絕對路徑"
+    export HOST_GUIDE_DIR=$here HOST_GUIDE_CONF_DIR=$base
     work=$(mktemp -d)
     out=$work/out
-    collect || { [[ $? == 3 ]] || exit 1; echo "有主機沒讀到，一般使用者文件不列出這些主機" >&2; }
-    docker build -q -t "$image" "$here/../radius/client/pdf" >/dev/null
-    pdf="docker run --rm -i --network none $image"
+    local result=0 command
+    collect || result=$?
+    case $result in
+        0) ;;
+        3) echo "有主機沒讀到，一般使用者文件不列出這些主機" >&2 ;;
+        4) die "一台都沒讀到，沒有產生也沒有發佈" ;;
+        *) exit 1 ;;
+    esac
+    if [[ -z $pdf ]]; then
+        docker build -q -t "$image" "$here/../radius/client/pdf" >/dev/null
+        pdf="docker run --rm -i --network none $image"
+    fi
     build
     if [[ ${mode[*]} == --dry-run ]]; then
         mode=(--diff)
     else
-        ssh -o BatchMode=yes -- "$nas" "[ -d $(quote "$dest") ] || { mkdir $(quote "$dest") && setfacl -m g::--- $(quote "$dest"); }" </dev/null
+        command="[ -d $(quote "$dest") ] || { mkdir $(quote "$dest") && setfacl -m g::--- $(quote "$dest"); }"
+        if [[ $preview == yes ]]; then
+            command+="; for g in \$(getfacl -cpn $(quote "$dest") | sed -n 's/^group:\([1-9][0-9]*\):.*/\1/p'); do setfacl -x g:\$g $(quote "$dest") && setfacl -d -x g:\$g $(quote "$dest"); done"
+        fi
+        ssh -o BatchMode=yes -- "$nas" "$command" </dev/null
         mode=()
     fi
     publish

@@ -9,3 +9,4 @@ DEST=/share/example/guides
 GID_HOST=sssd.example.org
 ADMIN_GROUP=example-admins
 PORT_NOTE=連接埠限制的套用日期與紀錄
+PURPOSE=purpose.tsv

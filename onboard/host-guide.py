@@ -157,13 +157,18 @@ def code(*commands):
     return "```bash\n" + "\n".join(commands) + "\n```"
 
 
+def purpose_table(names, facts, uses, extra=()):
+    head = ["主機", "用途", *[title for title, _ in extra]]
+    return table(head, [[n, uses.get(n, MISSING), *[value(facts.get(n)) for _, value in extra]] for n in names])
+
+
 def machine_table(names, facts):
     rows = []
     for name in names:
         f = facts[name]
         rows.append([name, cpu(f), f"{one(f, 'mem_gib') or '?'} GiB",
-                     gpu(f), disks(f), one(f, "os") or MISSING])
-    return table(["主機", "CPU", "記憶體", "GPU", "本機磁碟", "作業系統"], rows)
+                     gpu(f), disks(f)])
+    return table(["主機", "CPU", "記憶體", "GPU", "本機磁碟"], rows)
 
 
 def resource_table(names, facts, nodes):
@@ -199,7 +204,7 @@ def links(names, facts, group=None):
             for (kind, share, link, who), hosts in sorted(rows.items())]
 
 
-def user_doc(label, group, names, facts, nodes, domain, port_note):
+def user_doc(label, group, names, facts, nodes, domain, port_note, uses):
     limits = (resource_table(names, facts, nodes) + "\n\n"
               "- 記憶體上限是**那台主機上所有登入者加起來**的用量，不是每人一份。超過時自己的程式可能被結束。\n"
               "- CPU 沒有硬上限時，和 CI 依權重分配，CI 忙碌時可能變慢。\n"
@@ -246,7 +251,8 @@ def user_doc(label, group, names, facts, nodes, domain, port_note):
                           "- 能不能用 sudo 由管理員決定；需要裝系統套件找管理員。\n"
                           "- 用 USB、相機、序列埠等外接設備，要請管理員登錄設備並加入設備群組。"))
     sections = [
-        ("主機", [("你可以登入的主機", machine_table(names, facts)),
+        ("主機", [("你可以登入的主機", purpose_table(names, facts, uses, [("作業系統", lambda f: one(f, "os") or MISSING)])
+                 + "\n\n" + machine_table(names, facts)),
                 ("資源和 CI", limits), ("連接埠限制", port_text), ("資料夾", folder)]),
         ("可以做的事", usage),
     ]
@@ -254,15 +260,15 @@ def user_doc(label, group, names, facts, nodes, domain, port_note):
     return document("實驗室主機使用說明", intro, sections)
 
 
-def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_note):
+def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_note, uses):
     names = [n for n in every if n in facts]
     missing = [n for n in every if n not in facts]
     rows = [[n, cpu(facts[n]), f"{one(facts[n], 'mem_gib')} GiB", gpu(facts[n]), disks(facts[n])] for n in names]
     rows += [[n] + [MISSING] * 4 for n in missing]
     inventory = table(["主機", "CPU", "記憶體", "GPU", "本機磁碟"], rows)
-    rows = [[n, one(facts[n], "model"), one(facts[n], "os"), one(facts[n], "date")] for n in names]
-    rows += [[n] + [MISSING] * 3 for n in missing]
-    inventory += "\n\n" + table(["主機", "機型", "作業系統", "資料日期"], rows)
+    columns = [(title, lambda f, key=key: one(f, key) if f else MISSING)
+               for title, key in (("機型", "model"), ("作業系統", "os"), ("資料日期", "date"))]
+    inventory += "\n\n" + purpose_table(every, facts, uses, columns)
     inventory += f"\n\n完整名稱是 `<主機>.{domain}`。「{MISSING}」是收集時連不上或不在納管範圍。"
     login = table(["主機", "可登入群組", "sudo 群組"],
                   [[n, "、".join(groups_of(facts[n], "allow")), "、".join(groups_of(facts[n], "sudo")) or "無"]
@@ -325,6 +331,7 @@ def main():
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--admin-code", default="admin")
     parser.add_argument("--port-note", default="")
+    parser.add_argument("--purpose", default="")
     args = parser.parse_args()
     mapping = [tuple(line.split("=", 1)) for line in pathlib.Path(args.map).read_text().splitlines() if line]
     bad = [e for e in mapping if len(e) != 2 or not re.fullmatch(r"[a-z0-9-]+", e[0])]
@@ -335,6 +342,9 @@ def main():
     store = pathlib.Path(args.facts)
     facts = {n: read_facts(store / n) for n in every if (store / n).is_file()}
     nodes, runners = {}, []
+    uses = {}
+    if args.purpose:
+        uses = dict(line.split("\t", 1) for line in pathlib.Path(args.purpose).read_text().splitlines() if "\t" in line)
     if (store / "_cluster").is_file():
         for line in (store / "_cluster").read_text().splitlines():
             kind, *rest = line.split("\t")
@@ -346,13 +356,13 @@ def main():
     docs = {}
     for label, group in mapping:
         if label == args.admin_code:
-            docs[label] = admin_doc(every, facts, nodes, runners, args.domain, mapping, args.admin_code, args.port_note)
+            docs[label] = admin_doc(every, facts, nodes, runners, args.domain, mapping, args.admin_code, args.port_note, uses)
             continue
         names = [n for n in every if n in facts and group in groups_of(facts[n], "allow")]
         if not names:
             docs[label] = f"# 實驗室主機使用說明\n\n`{label}` 群組目前沒有可以登入的主機。\n"
             continue
-        docs[label] = user_doc(label, group, names, facts, nodes, args.domain, args.port_note)
+        docs[label] = user_doc(label, group, names, facts, nodes, args.domain, args.port_note, uses)
     for label, text in docs.items():
         target = pathlib.Path(args.out) / label
         target.mkdir(parents=True, exist_ok=True)

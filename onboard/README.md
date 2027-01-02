@@ -1132,7 +1132,11 @@ bash onboard/host-guide.sh run --config ~/host-guide/config
 ```
 
 - `--dry-run` 需要目的地已經存在(第一次發佈前不能用)。
-- 管理用電腦要有 docker(轉 PDF)。不在本機轉時,分開執行 `collect`、`build --pdf-cmd`、`publish`。
+- 管理用電腦要有 docker(轉 PDF)。不在本機轉時,設定 `PDF_CMD`(從標準輸入讀 tar、輸出含 PDF 的 tar)。
+- 管理帳號的 sudo 需要自己的連線方式時,設定 `COLLECT_CMD`:呼叫方式是「指令 ssh目的地 腳本檔」,要以 root 執行腳本。指令裡可以用 `$HOST_GUIDE_CONF_DIR`(設定檔所在資料夾)。
+- `PURPOSE` 是主機用途對照檔,每行「主機名稱、Tab、用途」,沒寫的主機顯示「未確認」。
+- `PREVIEW=yes` 時,`DEST` 上非管理員的群組權限會拿掉,只有管理員讀得到,用來給人確認內容。確認後把 `DEST` 換成正式路徑並拿掉這一行。
+- 一台主機都沒讀到時,不產生也不發佈。
 - 讀不到的主機不沿用舊資料(權限可能已經改過):一般使用者文件不列出,管理者文件列為「未確認」。修好後重跑。
 - File Station 看得到資料夾名稱,但打不開沒有權限的資料夾。
 
