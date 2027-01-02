@@ -13,7 +13,7 @@ setup() {
         HOOK="$S/hook"; CONF="$S/conf"; MNT_BASE="$S/nas"; write_hook' >/dev/null
 }
 
-teardown() { userdel axlin 2>/dev/null || true; userdel a.lin 2>/dev/null || true; rm -rf "$S" /home/a.lin; }
+teardown() { userdel axlin 2>/dev/null || true; userdel a.lin 2>/dev/null || true; groupdel lgrp-other 2>/dev/null || true; groupdel lgrp-member 2>/dev/null || true; rm -rf "$S" /home/a.lin; }
 
 login() { PAM_TYPE=open_session PAM_USER="$1" run bash "$S/hook"; echo "$output"; }
 
@@ -28,4 +28,68 @@ login() { PAM_TYPE=open_session PAM_USER="$1" run bash "$S/hook"; echo "$output"
     login a.lin
     sed -i '/^a\.lin:/d' /etc/passwd
     [ ! -L /home/a.lin/nas-share ]
+}
+
+group_env() {
+    GRP_OK="$(getent group 1000000 | cut -d: -f1 || true)"
+    [ -n "$GRP_OK" ] || { groupadd -g 1000000 lgrp-member; GRP_OK=lgrp-member; }
+    groupadd -g 1000555 lgrp-other 2>/dev/null || true
+    printf 'nas 127.0.0.1\nshared lab-share nas-lab-share\nshared public-share nas-public-share\nlink lab-share nas-share\n' > "$S/conf"
+    useradd -M -u 1000001 -g 1000000 -d /home/a.lin a.lin
+    sed -i '/^a\.lin:/d' /etc/passwd
+    printf '#!/bin/sh\ncase "$1 $2 $3" in "-s sss passwd") echo "$4:*:1000001:1000000:x:/home/$4:/bin/bash"; exit ;; esac\nexec /usr/bin/getent "$@"\n' > "$S/bin/getent"
+    printf '#!/bin/sh\necho 1000000\n' > "$S/bin/id"; chmod +x "$S/bin/id"
+    printf '#!/bin/sh\necho "$*" >> "%s/syslog"\n' "$S" > "$S/bin/logger"; chmod +x "$S/bin/logger"
+    bash -c 'source /repo/ldap/install-nas-folders.sh
+        HOOK="$S/hook"; CONF="$S/conf"; GROUPS_CONF="$S/groups"; MNT_BASE="$S/nas"; write_hook' >/dev/null
+}
+groups_of() { printf '%s\n' "$@" > "$S/groups"; }
+links() { (cd /home/a.lin && for l in nas-lab-share nas-public-share nas-share; do [ -L "$l" ] && printf '%s ' "$l"; done; true); }
+
+@test "登入:沒有群組對照檔時全部建立" {
+    group_env
+    login a.lin
+    [ "$(links)" = "nas-lab-share nas-public-share nas-share " ]
+}
+
+@test "登入:群組成員建立限定的連結,任一群組符合即可" {
+    group_env
+    groups_of "lab-share lgrp-other" "lab-share $GRP_OK"
+    login a.lin
+    [ "$(links)" = "nas-lab-share nas-public-share nas-share " ]
+}
+
+@test "登入:非成員不建立限定資料夾的連結,舊相容連結同一條件" {
+    group_env
+    groups_of "lab-share lgrp-other"
+    login a.lin
+    [ "$(links)" = "nas-public-share " ]
+}
+
+@test "登入:非成員已有的本系統連結移除,含指向舊 share 的相容連結" {
+    group_env
+    ln -s "$S/nas/lab-share" /home/a.lin/nas-lab-share
+    ln -s "$S/nas/share" /home/a.lin/nas-share
+    groups_of "lab-share lgrp-other"
+    login a.lin
+    [ "$(links)" = "nas-public-share " ]
+}
+
+@test "登入:非成員的同名連結指向 NAS 以外或同名檔案,不動它" {
+    group_env
+    ln -s /srv/other /home/a.lin/nas-lab-share
+    : > /home/a.lin/nas-share
+    groups_of "lab-share lgrp-other"
+    login a.lin
+    [ "$(readlink /home/a.lin/nas-lab-share)" = /srv/other ]
+    [ -f /home/a.lin/nas-share ]
+}
+
+@test "登入:查不到群組時維持原狀,已有的保留、沒有的不建" {
+    group_env
+    ln -s "$S/nas/lab-share" /home/a.lin/nas-lab-share
+    groups_of "lab-share lgrp-missing"
+    login a.lin
+    [ "$(links)" = "nas-lab-share nas-public-share " ]
+    grep -q '查不到群組' "$S/syslog"
 }

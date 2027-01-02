@@ -22,14 +22,14 @@ STUB
     cp -a /etc/pam.d/common-session "$T/cs.orig"
     cp -a /etc/passwd "$T/passwd.orig"
     sed -i '/^ubuntu:/d' /etc/passwd
-    rm -f /etc/nas-folders.conf
+    rm -f /etc/nas-folders.conf /etc/nas-folders-groups.conf
 }
 teardown() {
     cp -a "$T/fstab.orig" /etc/fstab
     cp -a "$T/cs.orig" /etc/pam.d/common-session
     cp -a "$T/passwd.orig" /etc/passwd
     rm -rf /home/ldapu
-    rm -rf /etc/nas-folders.conf /mnt/nas /usr/local/sbin/nas-folders-login /usr/share/pam-configs/nas-folders /etc/fstab.bak-nas-folders
+    rm -rf /etc/nas-folders.conf /etc/nas-folders-groups.conf /mnt/nas /usr/local/sbin/nas-folders-login /usr/share/pam-configs/nas-folders /etc/fstab.bak-nas-folders
     common_teardown
 }
 inst() { bash /repo/ldap/install-nas-folders.sh install --nas 192.0.2.10 --yes "$@"; }
@@ -176,4 +176,103 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     ask_settings
     run_on 0
     grep -q -- '--extra-link lab-share:nas-share' "$T/log/remote"
+}
+
+three() { mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share; }
+groups_conf() { grep -v '^#' /etc/nas-folders-groups.conf; }
+both() { inst --shared lab-share:nas-lab-share --shared public-share:nas-public-share "$@"; }
+
+@test "install-nas-folders:--shared-group 寫入對照檔,群組名稱可含空白" {
+    three
+    run both --shared-group lab-share:grp-a --shared-group "lab-share:Grp B"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(groups_conf)" = $'lab-share grp-a\nlab-share Grp B' ]
+    grep -q 'GROUPS_CONF=/etc/nas-folders-groups.conf' /usr/local/sbin/nas-folders-login
+}
+
+@test "install-nas-folders:沒給群組時不建立對照檔,重跑時保留原本的" {
+    three
+    run inst
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/nas-folders-groups.conf ]
+    run inst --shared-group lab-share:grp-a
+    [ "$status" -eq 0 ]
+    run inst
+    [ "$status" -eq 0 ]
+    [ "$(groups_conf)" = "lab-share grp-a" ]
+}
+
+@test "install-nas-folders:只給 --shared-group 時不套用預設的掛載與相容連結" {
+    three
+    run inst --shared lab-share:nas-lab-share
+    [ "$status" -eq 0 ]
+    mounted /mnt/nas/lab-share
+    run inst --shared-group lab-share:grp-a
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -v '^#' /etc/nas-folders.conf)" = $'nas 192.0.2.10\nshared lab-share nas-lab-share' ]
+    [ "$(groups_conf)" = "lab-share grp-a" ]
+}
+
+@test "install-nas-folders:--shared-group 取代該資料夾的群組;none 與 --remove-shared 拿掉" {
+    three
+    run both --shared-group lab-share:grp-a --shared-group public-share:grp-p
+    [ "$status" -eq 0 ]
+    run inst --shared-group lab-share:grp-c
+    [ "$status" -eq 0 ]
+    [ "$(groups_conf)" = $'public-share grp-p\nlab-share grp-c' ]
+    run inst --shared-group lab-share:none
+    [ "$status" -eq 0 ]
+    [ "$(groups_conf)" = "public-share grp-p" ]
+    mounted /mnt/nas/homes /mnt/nas/lab-share
+    run inst --remove-shared public-share
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/nas-folders-groups.conf ]
+}
+
+@test "install-nas-folders:--shared-group 指到沒有對應的資料夾就停下,不做任何修改" {
+    three
+    run both --shared-group lab-shar:grp-a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *lab-shar* ]]
+    [ ! -e /etc/nas-folders.conf ]
+    [ ! -e /etc/nas-folders-groups.conf ]
+}
+
+@test "install-nas-folders:查不到的群組要警告" {
+    three
+    run both --shared-group lab-share:grp-missing
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"查不到群組"*grp-missing* ]]
+}
+
+@test "install-nas-folders:check 列出對照與使用者的判定" {
+    three
+    groupadd -g 1999991 grp-no
+    useradd -M -d /home/ldapc -u 1999990 ldapc
+    run both --extra-link lab-share:nas-share --shared-group lab-share:grp-no
+    [ "$status" -eq 0 ]
+    run bash /repo/ldap/install-nas-folders.sh check ldapc
+    userdel ldapc; groupdel grp-no
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"lab-share grp-no"* ]]
+    [[ "$output" == *"~/nas-lab-share(shared):不在群組"* ]]
+    [[ "$output" == *"~/nas-share(link):不在群組"* ]]
+    [[ "$output" == *"~/nas-public-share(shared):不限群組"* ]]
+}
+
+@test "install-nas-folders:--shared-group 轉給機器" {
+    source /repo/ldap/install-nas-folders.sh
+    r_ssh() { [ "$2" = "umask 077; mktemp -d /tmp/nas-folders.XXXXXX" ] && echo /tmp/x; return 0; }
+    r_scp() { :; }
+    r_ssh_in() { shift; echo "$*" >> "$T/log/remote"; }
+    T_ROOT=(0); T_SHOW=(u@h); WORK="$T"; : > "$T/pw.0"
+    parse_opts --nas 192.0.2.10 --shared-group "lab-share:Grp B"
+    set_nas 192.0.2.10
+    ask_settings
+    run_on 0
+    grep -qF -- '--shared-group lab-share:Grp\ B' "$T/log/remote"
 }
