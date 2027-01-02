@@ -248,7 +248,7 @@ chrony_box() {
     chrony_box
     stub systemctl 'case "$1 ${@: -1}" in
         "is-active systemd-timesyncd") exit 3 ;;
-        "is-enabled systemd-timesyncd") [ -e "$T/ntp-enabled" ] || exit 1 ;;
+        "is-enabled systemd-timesyncd") [ -e "$T/ntp-enabled" ] || { echo disabled; exit 1; } ;;
     esac'
     stub timedatectl 'case "$*" in "set-ntp true") touch "$T/ntp-enabled" ;; esac'
     s here --server 192.0.2.10 --impl chrony
@@ -294,7 +294,7 @@ chrony_box() {
 }
 
 @test "time-sync:timesyncd 已移除時 restore 警告並跳過服務，清除記錄" {
-    stub systemctl 'case "$1" in is-active|is-enabled) exit 1 ;; esac'
+    stub systemctl 'case "$1" in is-active) exit 3 ;; is-enabled) echo disabled; exit 1 ;; esac'
     s here --server 192.0.2.10 --impl timesyncd
     stub systemctl 'case "$1" in
         show) echo not-found ;;
@@ -316,4 +316,17 @@ chrony_box() {
     run s restore
     [ "$status" -ne 0 ]
     [ -f "$STATE/values/chrony-service" ]
+}
+
+@test "time-sync:套用時查不到服務狀態就停止，不記成停止或停用" {
+    for q in is-active is-enabled; do
+        rm -rf "$STATE" /etc/systemd/timesyncd.conf.d
+        stub systemctl "case \"\$1\" in $q) exit 1 ;; esac"
+        : > "$T/log/calls"
+        run s here --server 192.0.2.10 --impl timesyncd
+        [ "$status" -ne 0 ]
+        [ ! -e "$STATE/values/timesyncd-service" ]
+        [ ! -e /etc/systemd/timesyncd.conf.d/zz-nas.conf ]
+        ! calls | grep -q '^systemctl restart' || false
+    done
 }
