@@ -1,0 +1,145 @@
+#!/usr/bin/env bats
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T="$(mktemp -d)"
+    export T
+    export PATH="$T/bin:$PATH"
+    script="$BATS_TEST_DIRNAME/../host-guide.sh"
+    mkdir -p "$T/bin" "$T/facts" "$T/remote"
+    printf 'lab=grp-lab\ngpu=grp-gpu\nadmin=grp-adm\n' > "$T/map"
+    printf 'node-a dest-a\nnode-g dest-g\nnode-x dest-x\n' > "$T/hosts"
+    facts node-a grp-adm,grp-lab 16106127360 none
+    facts node-g grp-adm,grp-gpu 8589934592 agent 'NVIDIA Test GPU, 16380 MiB'
+    printf 'node\tnode-g\tTrue\t5500m\t18114128Ki\ttrue\tnvidia.com/gpu\nrunner\tpool-cpu\t0\t3\n' > "$T/facts/_cluster"
+}
+
+teardown() { rm -rf "$T"; }
+
+facts() {
+    {
+        printf 'date\t2027-01-02\nos\tTest OS 1\narch\tx86_64\nmodel\tTest Box\ncpu\tTest CPU\nthreads\t8\nmem_gib\t31\n'
+        printf 'disk\tnvme0n1\t1000204886016\t0\tnvme\ndisk\tsda\t4000787030016\t1\tsata\n'
+        [ -z "${5:-}" ] || printf 'gpu\t%s\n' "$5"
+        printf 'allow\t%s\nsudo\tgrp-adm\nuser_mem\t%s\nuser_cpu\tinfinity\nk3s\t%s\nports\topen\n' "$2" "$3" "$4"
+        printf 'docker_system\tactive\nrootless\tyes\nauto_upgrade\t0\ndocker_gc\tenabled\n'
+        printf 'link\tpersonal\thomes\tnas-home\nlink\tshared\tshare-in\tnas-share-in\n'
+    } > "$T/facts/$1"
+}
+
+build() { bash "$script" build --hosts "$T/hosts" --map "$T/map" --facts "$T/facts" --domain example.org --out "$T/out" "$@"; }
+
+@test "build 每個代號只列出該群組能登入的主機" {
+    build
+    grep -q 'node-a\.example\.org' "$T/out/lab/README.md"
+    grep -q 'node-g\.example\.org' "$T/out/gpu/README.md"
+    run grep -r 'node-g\|node-x' "$T/out/lab"
+    [ "$status" -eq 1 ]
+    run grep -r 'node-a\|node-x' "$T/out/gpu"
+    [ "$status" -eq 1 ]
+}
+
+@test "build 使用者文件不含管理內容和群組名稱" {
+    build
+    run grep -rE '管理者操作|ldap-user\.sh|access-sync|grp-|cordon|pool-cpu' "$T/out/lab" "$T/out/gpu"
+    [ "$status" -eq 1 ]
+}
+
+@test "build 管理者文件列出全部主機、群組、CI 與操作" {
+    build
+    f="$T/out/admin/README.md"
+    grep -q 'node-a' "$f"
+    grep -q 'node-g' "$f"
+    grep -q '| node-x |.*未確認' "$f"
+    grep -q 'grp-gpu' "$f"
+    grep -q 'pool-cpu' "$f"
+    grep -q 'ldap-user.sh' "$f"
+    grep -q '暫停接 CI' "$f"
+}
+
+@test "build 依實際設定寫出硬體與資源上限" {
+    build
+    grep -q '15 GiB' "$T/out/lab/README.md"
+    grep -q 'SSD 1\.0 TB' "$T/out/lab/README.md"
+    grep -q 'HDD 4\.0 TB' "$T/out/lab/README.md"
+    grep -q '不接 CI' "$T/out/lab/README.md"
+    grep -q 'NVIDIA Test GPU' "$T/out/gpu/README.md"
+    grep -q '8 GiB' "$T/out/gpu/README.md"
+    grep -q '目前沒有限制' "$T/out/gpu/README.md"
+}
+
+@test "build 沒有 GPU 的群組不出現 GPU 用法" {
+    build
+    run grep -q 'nvidia.com/gpu' "$T/out/lab/README.md"
+    [ "$status" -eq 1 ]
+    grep -q -- '--device nvidia.com/gpu=all' "$T/out/gpu/README.md"
+}
+
+@test "build 大綱每個連結都對得到標題，指令都在獨立區塊" {
+    build
+    python3 - "$T/out" <<'PY'
+import pathlib, re, sys
+for f in pathlib.Path(sys.argv[1]).rglob('README.md'):
+    text = f.read_text()
+    body = re.sub(r'```.*?```', '', text, flags=re.S)
+    anchors = {re.sub(r'[^\w\- ]', '', t.strip().lower()).replace(' ', '-') for t in re.findall(r'^#{2,3} (.+)$', body, re.M)}
+    links = re.findall(r'\]\(#([^)]+)\)', body)
+    assert '## 大綱' in body and links, f
+    assert set(links) == anchors - {'大綱'}, (str(f), set(links) ^ (anchors - {'大綱'}))
+    assert re.search(r'^  - \[', body, re.M), f
+    assert not re.search(r'^[ \t]+\|', body, re.M), f
+    assert not re.search(r'`[^`\n]*(docker|sudo|ssh|bash) [^`\n]*`', body), f
+PY
+}
+
+@test "build 缺少某代號可登入的主機時失敗" {
+    printf 'none=grp-none\n' >> "$T/map"
+    run build
+    [ "$status" -ne 0 ]
+    [[ $output == *none* ]]
+}
+
+@test "build --pdf-cmd 替每個代號產生 PDF，缺檔就失敗" {
+    cat > "$T/bin/pdf" <<'SH'
+#!/bin/bash
+d=$(mktemp -d); tar -C "$d" -xf -
+for f in "$d"/*/README.md; do : > "${f%.md}.pdf"; done
+tar -C "$d" -cf - .
+SH
+    chmod +x "$T/bin/pdf"
+    build --pdf-cmd "$T/bin/pdf"
+    [ -f "$T/out/lab/README.pdf" ]
+    [ -f "$T/out/admin/README.pdf" ]
+    rm -rf "$T/out"
+    run build --pdf-cmd 'cat >/dev/null; tar -cf - -T /dev/null'
+    [ "$status" -ne 0 ]
+}
+
+@test "collect 讀到的內容存成每台一個檔，連不上的保留舊檔並回傳 3" {
+    cat > "$T/bin/ssh" <<'SH'
+#!/bin/bash
+while (($#)); do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done
+case "$1" in
+    dest-a) head -n1 > "$T/pw.got"; printf 'date\t2027-01-03\nallow\tgrp-adm\n' ;;
+    dest-g) printf 'date\t2027-01-03\n' ;;
+    *) exit 255 ;;
+esac
+SH
+    chmod +x "$T/bin/ssh"
+    printf 'secret\n' > "$T/pw"
+    printf 'old\n' > "$T/facts/node-x"
+    run bash "$script" collect --hosts "$T/hosts" --facts "$T/facts" --password-file "$T/pw"
+    [ "$status" -eq 3 ]
+    grep -q '2027-01-03' "$T/facts/node-a"
+    [ "$(cat "$T/pw.got")" = secret ]
+    grep -q 'grp-gpu' "$T/facts/node-g"
+    [ "$(cat "$T/facts/node-x")" = old ]
+}
+
+@test "publish 交給 ssh-guide，只放 README.md 和 README.pdf" {
+    build --pdf-cmd 'd=$(mktemp -d); tar -C "$d" -xf -; for f in "$d"/*/README.md; do : > "${f%.md}.pdf"; done; tar -C "$d" -cf - .'
+    run bash "$script" publish --out "$T/out" --map "$T/map" --nas host-nas --gid-host host-gid --dest /guides --dry-run
+    [ "$status" -eq 0 ]
+    [[ $output == *"mv \"\$tmp/lab/README.md\" \"\$tmp/lab/README.pdf\" './lab/'"* ]]
+    [[ $output != *known_hosts* ]]
+}

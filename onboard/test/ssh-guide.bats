@@ -727,3 +727,14 @@ KEYS
     [ "$status" -eq 1 ]
     [ ! -e "$T/ssh" ]
 }
+
+@test "publish --files 只發佈指定的檔案" {
+    mkdir -p "$T/out/b" "$T/out/team-1"
+    printf 'x\n' > "$T/out/b/README.md"
+    printf 'y\n' > "$T/out/team-1/README.md"
+    run guide publish --out "$T/out" --map "$T/map" --nas host-nas --gid-host host-gid --dest /guides --files README.md --dry-run
+    [ "$status" -eq 0 ]
+    [[ $output != *README.pdf* && $output != *user-ssh-key.sh* ]]
+    run guide publish --out "$T/out" --map "$T/map" --nas host-nas --gid-host host-gid --dest /guides --files '../x' --dry-run
+    [ "$status" -ne 0 ]
+}
