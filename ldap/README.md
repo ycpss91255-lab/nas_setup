@@ -29,6 +29,7 @@
   - [讓瀏覽器信任實驗室 CA](#讓瀏覽器信任實驗室-ca)
 - [install-nas-folders](#install-nas-folders)
   - [三層資料夾](#三層資料夾)
+  - [依群組建立連結](#依群組建立連結--shared-group)
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
   - [目標機器上做了什麼](#目標機器上做了什麼)
   - [移除](#移除-1)
@@ -468,7 +469,7 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
 | `--shared lab-share:nas-lab-share` | `~/nas-lab-share`(NAS 權限列出的伺服器群組共用) | `lab-share` 本身,權限由 NAS 決定 |
 | `--shared public-share:nas-public-share` | `~/nas-public-share`(所有人共用) | `public-share` 本身,權限由 NAS 決定 |
 
-不帶 `--personal`/`--shared` 時預設就是上面三組,掛在 `/mnt/nas/homes`、`/mnt/nas/lab-share`、`/mnt/nas/public-share`。
+不帶 `--personal`/`--shared` 時預設就是上面三組(只給 `--remove-shared` 或 `--shared-group` 時不套用),掛在 `/mnt/nas/homes`、`/mnt/nas/lab-share`、`/mnt/nas/public-share`。
 
 ### 三層資料夾
 

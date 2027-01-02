@@ -87,7 +87,7 @@ ARG_PERSONAL=()          # --personal FOLDER:REL as given
 ARG_SHARED=()            # --shared FOLDER:REL as given
 ARG_REMOVE=()
 ARG_LINK=()
-ARG_GROUP=()             # --shared-group FOLDER:GROUP as given
+ARG_GROUP=()
 G_FOLDER=()
 G_GROUP=()
 L_FOLDER=()
@@ -246,7 +246,6 @@ add_link() {
     L_FOLDER+=("$f"); L_REL+=("$r")
 }
 
-# add_group "FOLDER:GROUP" (GROUP may contain spaces; "none" = no restriction)
 add_group() {
     local f g
     [[ "$1" == *:* ]] || { warn "格式是 <NAS 資料夾>:<群組>:$1"; return 1; }
@@ -349,7 +348,6 @@ write_conf() {
     chmod 644 "$CONF"
 }
 
-# --shared-group may only name a folder this machine links as shared
 check_group_folders() {
     local f i x
     for f in "${G_FOLDER[@]}"; do
@@ -359,7 +357,6 @@ check_group_folders() {
     done
 }
 
-# folders given now replace their old groups, removed folders lose theirs
 write_groups() {
     local f g i x lines=()
     [ -e "$GROUPS_CONF" ] || [ ${#G_FOLDER[@]} -gt 0 ] || return 0
@@ -378,19 +375,19 @@ write_groups() {
         echo "# Managed by install-nas-folders.sh (${STAMP})."
         echo "# <NAS folder> <group allowed to get its links>"
         printf '%s\n' "${lines[@]}"
-    } > "$GROUPS_CONF"
-    chmod 644 "$GROUPS_CONF"
+    } > "$GROUPS_CONF.new"
+    chmod 644 "$GROUPS_CONF.new"
+    mv "$GROUPS_CONF.new" "$GROUPS_CONF"
 }
 
 warn_unknown_groups() {
     local f g
     [ -f "$GROUPS_CONF" ] || return 0
     while read -r f g; do
-        getent group "$g" >/dev/null 2>&1 || warn "查不到群組 $g($f):非成員的連結會維持原狀,請確認群組名稱與 LDAP 連線"
+        getent -s sss group "$g" >/dev/null 2>&1 || warn "查不到群組 $g($f):非成員的連結會維持原狀,請確認群組名稱與 LDAP 連線"
     done < <(grep -v '^#' "$GROUPS_CONF")
 }
 
-# group_allowed USER FOLDER: 0 = gets the links, 1 = does not, 2 = cannot tell
 group_allowed() {
     [ -e "$GROUPS_CONF" ] || return 0
     [ -r "$GROUPS_CONF" ] || return 2
@@ -399,7 +396,7 @@ group_allowed() {
         [ "$f" = "$2" ] || continue
         restricted=1
         ids="${ids:-$(id -G "$1")}" || return 2
-        line="$(getent group "$g")" || { unknown=1; continue; }
+        line="$(getent -s sss group "$g")" || { unknown=1; continue; }
         IFS=: read -r _ _ gid _ <<< "$line"
         [[ " $ids " != *" $gid "* ]] || return 0
     done < <(grep -v '^#' "$GROUPS_CONF")

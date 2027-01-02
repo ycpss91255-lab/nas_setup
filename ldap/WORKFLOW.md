@@ -300,7 +300,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 |---|---|---|
 | 帳號、群組 | NAS「LDAP 伺服器」 | 所有節點共用同一套帳號 |
 | `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，不要放敏感資料(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
-| `~/nas-lab-share` | NAS `lab-share` | NAS 權限列出的伺服器群組共用;其他帳號沒有這個連結([依群組建立連結](README.md#依群組建立連結--shared-group)) |
+| `~/nas-lab-share` | NAS `lab-share` | NAS 權限列出的伺服器群組共用;設定了群組限制的主機上,其他帳號沒有這個連結([依群組建立連結](README.md#依群組建立連結--shared-group)) |
 | `~/nas-public-share` | NAS `public-share` | 所有 LDAP 帳號共用 |
 | 節點上的設定 | sssd、`/etc/fstab`、PAM | 由腳本安裝，NFS 4.1 自動掛載到 `/mnt/nas/` |
 
