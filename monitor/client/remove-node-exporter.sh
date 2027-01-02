@@ -24,6 +24,7 @@ usage() { sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'; exit "
 remove_here() {
     command -v docker >/dev/null 2>&1 || { log "$(hostname):沒有 docker,不用移除"; return 0; }
     local d=(docker); docker info >/dev/null 2>&1 || d=(sudo docker)
+    "${d[@]}" info >/dev/null 2>&1 || die "$(hostname):無法使用 docker,沒有移除"
     local img=""
     if "${d[@]}" inspect "$NAME" >/dev/null 2>&1; then
         img="$("${d[@]}" inspect -f '{{.Config.Image}}' "$NAME")"
@@ -44,9 +45,23 @@ remove_here() {
     done
 }
 
+preset_secret() {
+    local f="${INSTALL_ALL_SECRETS:-}/$1"
+    [ -n "${INSTALL_ALL_SECRETS:-}" ] && [ -r "$f" ] || return 1
+    printf -v "$2" '%s' "$(head -n1 "$f")"
+}
+
 run_remote() {
-    local target="$1"
-    ssh -t "$target" "bash -c \"\$(echo $(base64 -w0 "$SELF") | base64 -d)\" remove-node-exporter.sh here"
+    local target="$1" h="${1##*@}" pw payload
+    payload="$(base64 -w0 "$SELF")" && [ -n "$payload" ] || { echo "無法讀取 $SELF" >&2; return 1; }
+    if [ -n "${INSTALL_ALL_SECRETS:-}" ]; then
+        preset_secret "host-$h" pw && [ -n "$pw" ] || { echo "$target 缺少密碼" >&2; return 1; }
+        SSH_ASKPASS="$WORK/askpass" SSH_ASKPASS_REQUIRE=force PW_FILE="$INSTALL_ALL_SECRETS/host-$h" \
+            ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 -o NumberOfPasswordPrompts=1 \
+            "$target" "sudo -S -p '' bash -c \"\$(echo $payload | base64 -d)\" remove-node-exporter.sh here" <<< "$pw"
+        return $?
+    fi
+    ssh -t "$target" "bash -c \"\$(echo $payload | base64 -d)\" remove-node-exporter.sh here"
 }
 
 MODE=remote; HOSTS=()
@@ -65,6 +80,12 @@ if [ "$MODE" = here ]; then remove_here; exit 0; fi
 for t in "${HOSTS[@]}"; do
     [[ "$t" =~ ^([A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || die "位址不正確:$t(沒有連線到任何機器)"
 done
+if [ -n "${INSTALL_ALL_SECRETS:-}" ]; then
+    WORK="$(mktemp -d /tmp/node-exporter-remove.XXXXXX)"
+    trap 'rm -rf "$WORK"' EXIT
+    printf '#!/bin/sh\nexec head -n1 "$PW_FILE"\n' > "$WORK/askpass"
+    chmod 700 "$WORK/askpass"
+fi
 fail=()
 for t in "${HOSTS[@]}"; do log "連線 $t"; run_remote "$t" || fail+=("$t"); done
 [ ${#fail[@]} -eq 0 ] || die "失敗:${fail[*]}"

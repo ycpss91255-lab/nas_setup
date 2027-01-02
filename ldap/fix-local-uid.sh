@@ -14,7 +14,11 @@
 #   2. 逐台列出要改的帳號與新編號,輸入 y 後全部自動完成
 # 第 2 步確認之前,任何機器都不會被修改。
 #
+# 遠端還原(沒有記錄的機器不用還原,不能搭配 --uid 或 --merge-to-ldap):
+#   bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--allow-bind-mounts] [--yes]
 # 在目標機器上直接執行:
+#   sudo bash fix-local-uid.sh restore [--dry-run] [--allow-bind-mounts]
+#   --dry-run 只列出要還原的項目。--merge-to-ldap 已刪除本機帳號與密碼,無法還原。
 #   sudo bash fix-local-uid.sh here    # 改這一台
 #   sudo bash fix-local-uid.sh bind-mounts [--merge-to-ldap LIST]
 #                                     # 唯讀,每行列出一個受影響的來源
@@ -38,6 +42,7 @@
 # 動手前列出受影響的來源(含停止的容器),另外確認。沒有 docker 指令就不檢查。
 # 只查系統的 docker,不含 rootless docker、K3s hostPath;來源是 / 的不列。
 # 查不到時,here 也要確認,從自己的電腦執行會跳過那台,bind-mounts 會回報錯誤。
+# 從自己的電腦 restore 時,任一台沒通過檢查就全部不還原,加 --allow-bind-mounts 才跳過那台。
 # 非互動執行要事先加 --allow-bind-mounts 才能同意,--yes 不算同意。
 # 之後新增的本機帳號也從新編號開始、不加入群組 100:
 #   /etc/login.defs   UID_MIN、GID_MIN(useradd 用)
@@ -79,6 +84,7 @@ CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd,/var/lib/rancher,/var/lib/kub
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
+RESTORE_DIR="/var/lib/fix-local-uid-restore"
 STATE_DIR="/var/lib/fix-local-uid"
 CONFLICT_MIN=1000        # NAS local accounts start here
 CONFLICT_MAX=4999
@@ -95,6 +101,8 @@ unset _sd _d
 ASSUME_YES=0
 ALLOW_BIND_MOUNTS=0
 FAILED=0
+restoring=0
+DRY_RUN=0
 ARG_HOSTS=()
 MERGE=()
 WORK=""
@@ -105,7 +113,10 @@ REASON=""
 die()  { echo "錯誤:$*" >&2; exit 1; }
 warn() { echo "警告:$*" >&2; }
 log()  { echo "==> $*"; }
-usage() { sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'; exit "${1:-1}"; }
+usage() {
+    sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'
+    exit "${1:-1}"
+}
 
 [ "${1:-}" != bind-mounts ] && [ -t 1 ] && printf '\e[?1004l'
 flush_stdin() {
@@ -152,16 +163,87 @@ newuser_missing() {
         END{if(u<m)print "adduser.conf FIRST_UID"; if(g<m)print "adduser.conf FIRST_GID"; if(x!="-1")print "adduser.conf USERS_GID"}' /etc/adduser.conf
 }
 
-# backup_once FILE: keep the original from before this script ever changed it
-backup_once() { [ -e "$1.bak-fix-local-uid" ] || cp -a "$1" "$1.bak-fix-local-uid"; }
+save_restore() (
+    local tmp
+    umask 077
+    install -d -m 700 "$RESTORE_DIR"
+    tmp="$(mktemp "$RESTORE_DIR/.tmp.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    printf '%s\n' "$2" > "$tmp"
+    sync "$tmp" || return 1
+    mv -T "$tmp" "$RESTORE_DIR/$1"
+)
+
+valid_restore() {
+    local line extra
+    { IFS= read -r line && ! IFS= read -r extra && [ -z "$extra" ]; } < "$1" || return 1
+    case "${1##*/}" in
+        uid:*) [[ "$line" =~ ^[0-9]+\ [0-9]+(\ [01])?$ ]] ;;
+        gid:*) [[ "$line" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ ([01]|pending)(\ restore)?$ ]] ;;
+        member:*) [[ "$line" =~ ^[0-9]+$ ]] ;;
+        conf:login.defs|conf:adduser.conf) [[ "$line" =~ ^[a-f0-9]{64}(\ [a-f0-9]{64}){1,2}$ ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+stale_restore() { die "$1 ($rec),請確認後刪除該檔再重跑 restore"; }
+
+digest() { sha256sum < "$1" | cut -d' ' -f1; }
+
+backup_once() {
+    local file="$1" bak="$1.bak-fix-local-uid" rec="$RESTORE_DIR/conf:${1##*/}" hash orig
+    if [ -f "$rec" ] && valid_restore "$rec"; then
+        local previous actual
+        read -r hash orig previous < "$rec"
+        actual="$(digest "$file")"
+        if { [ "$actual" != "$hash" ] && [ "$actual" != "$previous" ]; } ||
+           [ ! -f "$bak" ] || [ "$(digest "$bak")" != "$orig" ]; then
+            warn "$file 或備份與記錄不符,之後無法自動還原這個檔案"
+            rm "$rec"
+            printf -v "$2" 0
+        fi
+    elif [ -e "$bak" ]; then
+        if cmp -s "$file" "$bak"; then return 0; fi
+        rm -f "$rec"
+        warn "$bak 已存在但沒有還原記錄,保留備份,之後無法自動還原這個檔案"
+        printf -v "$2" 0
+    else
+        local tmp
+        tmp="$(mktemp "$bak.XXXXXX")"
+        cp -a "$file" "$tmp"
+        mv -T "$tmp" "$bak"
+    fi
+}
+
+save_config() {
+    local hash orig previous
+    if [ "$3" = 0 ]; then
+        mv -f "$2" "$1"
+        return
+    fi
+    previous="$(digest "$1")"
+    hash="$(digest "$2")"
+    orig="$(digest "$1.bak-fix-local-uid")"
+    save_restore "conf:${1##*/}" "$hash $orig $previous"
+    mv -f "$2" "$1"
+    save_restore "conf:${1##*/}" "$hash $orig"
+}
 
 # fix_newuser_defaults: new local accounts start at NEW_UID_START, no group 100
 fix_newuser_defaults() {
-    local miss k f="/etc/login.defs" a="/etc/adduser.conf"
+    local miss k save_f=1 save_a=1 f="/etc/login.defs" a="/etc/adduser.conf"
     miss="$(newuser_missing "$NEW_UID_START")"
     [ -n "$miss" ] || return 0
-    grep -q '^login.defs' <<< "$miss" && backup_once "$f"
-    grep -q '^adduser.conf' <<< "$miss" && backup_once "$a"
+    if grep -q '^login.defs' <<< "$miss"; then
+        backup_once "$f" save_f
+        f="$(mktemp /etc/login.defs.XXXXXX)"
+        cp -a /etc/login.defs "$f"
+    fi
+    if grep -q '^adduser.conf' <<< "$miss"; then
+        backup_once "$a" save_a
+        a="$(mktemp /etc/adduser.conf.XXXXXX)"
+        cp -a /etc/adduser.conf "$a"
+    fi
     while read -r _ k; do
         case "$k" in
             UID_MIN|GID_MIN)
@@ -179,6 +261,8 @@ fix_newuser_defaults() {
                 [ "$k" = USERS_GID ] && sed -i -E 's/^([[:space:]]*USERS_GROUP=)/#\1/' "$a" ;;
         esac
     done <<< "$miss"
+    if [ "$f" != /etc/login.defs ]; then save_config /etc/login.defs "$f" "$save_f"; fi
+    if [ "$a" != /etc/adduser.conf ]; then save_config /etc/adduser.conf "$a" "$save_a"; fi
     log "$(hostname):之後新增的本機帳號從 ${NEW_UID_START} 開始、不加入群組 ${NAS_GID}"
 }
 
@@ -205,14 +289,30 @@ check_tool() {
 # fix_primary_gid USER: primary group -> a group of its own (same name; created
 # if missing). usermod -g also moves the home files of the old primary group.
 fix_primary_gid() {
-    local u="$1" g gid
+    local u="$1" g gid created=0 prev_uid prev_old prev_gid prev_created pending rec="$RESTORE_DIR/gid:$1" old uid
+    old="$(id -g "$u")"; uid="$(id -u "$u")"
     if getent group "$u" >/dev/null; then
         g="$u"; gid="$(getent group "$u" | cut -d: -f3)"
         [ "$gid" != "$NAS_GID" ] && [ "$gid" != 0 ] || die "$u 的同名群組編號是 $gid,請手動處理"
     else
         gid="$(id -u "$u")"
         getent group "$gid" >/dev/null && gid="$(next_free_uid "$NEW_UID_START")"
-        groupadd -g "$gid" "$u"; g="$u"
+        created=1; g="$u"
+    fi
+    if [ -f "$rec" ] && valid_restore "$rec"; then
+        read -r prev_uid prev_old prev_gid prev_created pending < "$rec"
+        [ -z "$pending" ] || die "$u:還原尚未完成,請重跑 restore"
+    fi
+    if [ "$created" = 0 ]; then
+        if [ "${prev_uid:-} ${prev_old:-} ${prev_gid:-}" = "$uid $old $gid" ] &&
+           [[ "$prev_created" = pending || "$prev_created" = 1 ]]; then
+            created=1
+        fi
+        save_restore "gid:$u" "$uid $old $gid $created"
+    else
+        save_restore "gid:$u" "$uid $old $gid pending"
+        groupadd -g "$gid" "$u"
+        save_restore "gid:$u" "$uid $old $gid 1"
         log "$u:建立群組 $g($gid)"
     fi
     usermod -g "$g" "$u"
@@ -259,7 +359,7 @@ bind_sources() {
 }
 
 affected_binds() {
-    local sources src real hit x m u uid gid owner tests=() pr=() all=() locals=() roots=() SKIP_DIRS=("${SKIP_DIRS[@]}")
+    local sources src real hit x m u uid gid owner tests=("$@") pr=() all=() locals=() roots=() SKIP_DIRS=("${SKIP_DIRS[@]}")
     while IFS= read -r x; do
         IFS=: read -r m u uid gid hit < "$STATE_DIR/$x" || true
         [[ "$uid" =~ ^[0-9]+$ ]] || continue
@@ -379,7 +479,26 @@ fix_user() {
     local u="$1" old="$2" new="$3" linger=0
     log "$u:uid $old -> $new"
     [ -e "/var/lib/systemd/linger/$u" ] && linger=1
-    state_save "$u" "fix:$u:$old:$new:$linger"
+    if [ "$restoring" = 1 ]; then
+        linger="${saved_linger:-$linger}"
+        save_restore "uid:$u" "$new $old $linger"
+    else
+        local first="$old" last pending kind rest recorded
+        if [ -f "$RESTORE_DIR/uid:$u" ] && valid_restore "$RESTORE_DIR/uid:$u"; then
+            read -r first last pending < "$RESTORE_DIR/uid:$u"
+            [ -z "$pending" ] || die "$u:還原尚未完成,請重跑 restore"
+            [ "$last" = "$old" ] || first="$old"
+        fi
+        save_restore "uid:$u" "$first $new"
+        for kind in member gid; do
+            if [ -f "$RESTORE_DIR/$kind:$u" ] && valid_restore "$RESTORE_DIR/$kind:$u"; then
+                read -r recorded rest < "$RESTORE_DIR/$kind:$u"
+                [ "$recorded" = "$old" ] || continue
+                save_restore "$kind:$u" "$new${rest:+ $rest}"
+            fi
+        done
+        state_save "$u" "fix:$u:$old:$new:$linger"
+    fi
     [ "$linger" -eq 0 ] || loginctl disable-linger "$u" 2>/dev/null || true
     stop_user "$u" "$old" || die "$u 還有程式在執行,沒有改號"
     usermod -u "$new" "$u"
@@ -392,7 +511,9 @@ fix_user_files() {
     [ "$REOWN_N" -eq 0 ] || log "$u:家目錄以外另外改了 $REOWN_N 個檔案的擁有者"
     [ "$linger" -eq 0 ] || loginctl enable-linger "$u" 2>/dev/null || { bad=1; warn "$u:linger 設定失敗,請檢查後重跑"; }
     [ "$REOWN_BAD" -eq 0 ] || { bad=1; warn "$u:有 $REOWN_BAD 個檔案改不了,請檢查後重跑(find / -xdev -uid $old)"; }
-    if [ "$bad" -eq 0 ]; then state_clear "$u"; else FAILED=1; fi
+    if [ "$bad" -ne 0 ]; then FAILED=1
+    elif [ "$restoring" = 1 ]; then rm "$RESTORE_DIR/uid:$u"
+    else state_clear "$u"; fi
 }
 
 merge_check() {
@@ -439,6 +560,7 @@ merge_user() {
 merge_user_files() {
     local l ou og oh lu lg lh ln linger gname gid name bad=0
     IFS=: read -r l ou og oh lu lg lh ln linger gname <<< "$1"
+    rm -f "$RESTORE_DIR/uid:$l" "$RESTORE_DIR/gid:$l" "$RESTORE_DIR/member:$l"
     if [ "$gname" = "$l" ]; then
         gid="$(awk -F: -v l="$l" -v g="$og" '$1==l && $3!=g {print $3; exit}' /etc/group)"
         [ -z "$gid" ] || die "$l:群組 $l 的編號現在是 $gid,不是記錄裡的 $og。請手動處理後重跑"
@@ -502,12 +624,188 @@ resume_pending() {
     done < <(pending_names)
 }
 
+restore_uid_free() {
+    local uid="$1" owner
+    owner="$(awk -F: -v i="$uid" '$3==i {print $1}' /etc/passwd)"
+    [ -z "$owner" ] || stale_restore "uid $uid 已被 $owner 使用"
+    if owner="$(getent passwd "$uid")"; then
+        stale_restore "uid $uid 已被 ${owner%%:*} 使用"
+    else
+        [ "$?" = 2 ] || die "無法確認 uid $uid 是否有人使用"
+    fi
+}
+
+restore_tool() {
+    local dry=0 restoring=1 binds plan=() mplan=() rec u cur uid old new saved_linger created gid group members pending
+    local file bak hash orig previous actual found=0 nas_group group_tests=()
+    local -A targets=()
+    [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF restore"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) dry=1 ;;
+            --allow-bind-mounts) ALLOW_BIND_MOUNTS=1 ;;
+            *) die "restore 只接受 --dry-run 和 --allow-bind-mounts" ;;
+        esac
+        shift
+    done
+    [ -z "$(pending_names)" ] || die "上次 here 沒做完,請先重跑 here"
+    nas_group="$(awk -F: -v g="$NAS_GID" '$3==g {print $1}' /etc/group)"
+    for rec in "$RESTORE_DIR"/{conf,gid,member,uid}:*; do
+        [ -f "$rec" ] || continue
+        found=1
+        valid_restore "$rec" || stale_restore "讀不懂記錄"
+        u="${rec##*:}"
+        case "${rec##*/}" in
+            conf:*) continue ;;
+            uid:*)
+                read -r old uid saved_linger < "$rec"
+                [ -z "${targets[$old]:-}" ] || stale_restore "$u 和 ${targets[$old]} 要還原成同一個 uid $old,停止"
+                targets[$old]="$u"
+                plan+=("$u $uid")
+                ;;
+            gid:*)
+                read -r uid old new created pending < "$rec"
+                gid="$(awk -F: -v u="$u" '$1==u {print $4; f=1} END {exit !f}' /etc/passwd)" || stale_restore "$u:找不到本機帳號"
+                [ "$gid" != "$new" ] || group_tests+=(${group_tests[0]+-o} -gid "$new")
+                [ "$gid" = "$new" ] || { [ "$gid" = "$old" ] && [ "$pending" = restore ]; } ||
+                    stale_restore "$u:主要群組與記錄不符,若主要群組尚未改完請先重跑 here"
+                [ "$old" != "$NAS_GID" ] || [ -n "$nas_group" ] || stale_restore "找不到本機群組 $NAS_GID"
+                [ "$created" != pending ] || stale_restore "$u:無法確認同名群組由誰建立,請先重跑 here"
+                group="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/group)"
+                if [ "$created" = 1 ] && [ "$group" != "$new" ]; then
+                    [ -z "$group" ] && [ "$gid" = "$old" ] || stale_restore "$u:同名群組與記錄不符"
+                fi
+                ;;
+            member:*)
+                read -r uid < "$rec"
+                cur="$(id -u "$u" 2>/dev/null)" || stale_restore "$u:找不到帳號,LDAP 帳號請先確認 LDAP 連得上"
+                [ "$cur" = "$uid" ] || stale_restore "$u:目前 uid $cur 與記錄 $uid 不符"
+                [ -n "$nas_group" ] || stale_restore "找不到本機群組 $NAS_GID"
+                continue
+                ;;
+        esac
+        cur="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/passwd)"
+        [[ "$cur" =~ ^[0-9]+$ ]] || stale_restore "$u:找不到本機帳號"
+        [ "$u" != "${SUDO_USER:-}" ] && [ "$cur" != "${SUDO_UID:-}" ] || die "$u:不能還原執行 sudo 的本人"
+        if [[ "${rec##*/}" = uid:* ]]; then
+            if [ -n "$saved_linger" ] && [ "$cur" = "$old" ]; then
+                restore_uid_free "$uid"
+                continue
+            fi
+            restore_uid_free "$old"
+        fi
+        [ "$cur" = "$uid" ] || stale_restore "$u:目前 uid $cur 與記錄 $uid 不符"
+    done
+    [ "$found" = 1 ] || die "沒有可還原的記錄"
+    if [ "${cmd:-}" = bind-mounts ]; then
+        affected_binds "${group_tests[@]}" || die "查不到受影響的 bind mount 來源"
+        return
+    fi
+    if ! binds="$(affected_binds "${group_tests[@]}")"; then
+        warn "查不到受影響的 bind mount 來源"
+        [ "$dry" = 1 ] || confirm_binds here
+    elif [ -n "$binds" ]; then
+        warn "以下 bind mount 來源裡的檔案可能會改擁有者或群組:"
+        printf '%s\n' "$binds" >&2
+        [ "$dry" = 1 ] || confirm_binds here
+    fi
+
+    for file in /etc/login.defs /etc/adduser.conf; do
+        rec="$RESTORE_DIR/conf:${file##*/}"
+        [ -f "$rec" ] || continue
+        bak="$file.bak-fix-local-uid"
+        read -r hash orig previous < "$rec"
+        actual="$(digest "$file")" || actual=""
+        if [ "$actual" = "$orig" ] && [ ! -e "$bak" ]; then
+            log "$file 已還原"
+        elif { [ "$actual" != "$hash" ] && [ "$actual" != "${previous:-未知}" ]; } || [ ! -f "$bak" ] || [ "$(digest "$bak")" != "$orig" ]; then
+            warn "$file 或備份已變更或不存在,跳過並保留記錄 $rec,若記錄已過期,請確認後刪除該檔再重跑 restore"
+            FAILED=1
+            continue
+        else
+            log "還原 $file"
+            [ "$dry" = 1 ] || mv -f "$bak" "$file"
+        fi
+        [ "$dry" = 1 ] || rm "$rec"
+    done
+    for rec in "$RESTORE_DIR"/gid:*; do
+        [ -f "$rec" ] || continue
+        u="${rec##*:}"
+        read -r uid old new created pending < "$rec"
+        gid="$(id -g "$u")"
+        group="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/group)"
+        [ "$gid" = "$new" ] || [ "$gid" = "$old" ] || die "$u:主要群組已變更,停止"
+        if [ "$gid" = "$new" ]; then
+            log "$u:主要群組 $new -> $old"
+            if [ "$dry" = 0 ]; then
+                save_restore "gid:$u" "$uid $old $new $created restore"
+                usermod -g "$old" "$u"
+            fi
+        fi
+        if [ "$created" = 1 ] && [ "$group" = "$new" ]; then
+            members="$(awk -F: -v u="$u" '$1==u {print $4}' /etc/group)"
+            if [ -n "$members" ] || awk -F: -v g="$new" -v u="$u" '$4==g && $1!=u {f=1} END {exit !f}' /etc/passwd; then
+                warn "$u:同名群組還有成員,保留"
+            else
+                log "刪除同名群組 $u"
+                [ "$dry" = 1 ] || groupdel "$u"
+            fi
+        fi
+        [ "$dry" = 1 ] || rm "$rec"
+    done
+    for rec in "$RESTORE_DIR"/member:*; do
+        [ -f "$rec" ] || continue
+        u="${rec##*:}"
+        if [[ ",$(gid100_members)," != *",$u,"* ]]; then
+            log "$u:加回群組 $NAS_GID"
+            [ "$dry" = 1 ] || gpasswd -a "$u" "$nas_group"
+        fi
+        [ "$dry" = 1 ] || rm "$rec"
+    done
+    for rec in "$RESTORE_DIR"/uid:*; do
+        [ -f "$rec" ] || continue
+        u="${rec##*:}"
+        read -r old new saved_linger < "$rec"
+        if [ -n "$saved_linger" ] && [ "$(id -u "$u")" = "$old" ]; then
+            log "$u:繼續還原檔案與 linger"
+            if [ "$dry" = 0 ]; then fix_user_files "$u" "$new" "$old" "$saved_linger"; fi
+        elif [ "$dry" = 1 ]; then
+            log "$u:還原 uid $new -> $old"
+        else
+            fix_user "$u" "$new" "$old"
+        fi
+    done
+    if [ "$dry" = 0 ] && [ "$FAILED" = 0 ]; then
+        rm -f "$RESTORE_DIR"/.tmp.*
+        rmdir "$RESTORE_DIR"
+    fi
+    return "$FAILED"
+}
+
 here_tool() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF $1"
     local me="${SUDO_USER:-}" u uid new next="$NEW_UID_START" members x line
     local plan=() mplan=()
     local -A merged=()
     local binds
+    local rec pending
+    for rec in "$RESTORE_DIR"/{uid,gid,member,conf}:*; do
+        [ -f "$rec" ] || continue
+        if ! valid_restore "$rec"; then
+            warn "$rec 記錄不完整,這次修改時改記現況"
+            continue
+        fi
+        case "${rec##*/}" in
+            member:*|conf:*) continue ;;
+            uid:*) read -r _ _ pending < "$rec" ;;
+            gid:*) read -r _ _ _ _ pending < "$rec" ;;
+        esac
+        [ -n "$pending" ] || continue
+        if cut -d: -f1 /etc/passwd | grep -xF -- "${rec##*:}" >/dev/null; then
+            die "${rec##*:}:還原尚未完成,請重跑 restore"
+        fi
+        warn "${rec##*:}:帳號已不存在,略過還原記錄 $rec"
+    done
     if [ ${#MERGE[@]} -gt 0 ]; then
         while IFS= read -r line; do
             case "$line" in
@@ -560,7 +858,12 @@ here_tool() {
     done
     if [ -n "$members" ]; then
         IFS=',' read -ra _m <<< "$members"
-        for u in "${_m[@]}"; do [ -n "$u" ] && gpasswd -d "$u" "$(getent group "$NAS_GID" | cut -d: -f1)" >/dev/null && log "$u:移出群組 ${NAS_GID}"; done
+        for u in "${_m[@]}"; do
+            [ -n "$u" ] || continue
+            [ -z "${merged[$u]:-}" ] || continue
+            if uid="$(id -u "$u" 2>/dev/null)"; then save_restore "member:$u" "$uid"; fi
+            gpasswd -d "$u" "$(getent group "$NAS_GID" | cut -d: -f1)" >/dev/null && log "$u:移出群組 ${NAS_GID}"
+        done
     fi
     # after the uid changes: primary group 100 / 0
     while read -r u _; do [ -n "$u" ] && fix_primary_gid "$u"; done < <(primary_gid_users)
@@ -655,6 +958,25 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${me} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
+    if [ "$restoring" = 1 ]; then
+        local cmd out
+        cmd="bash -c '[ ! -d $RESTORE_DIR ] || ls $RESTORE_DIR >/dev/null || exit 1; for rec in $RESTORE_DIR/{conf,gid,member,uid}:*; do [ -f \"\$rec\" ] || continue; echo present; exit 0; done; echo absent'"
+        if [ "${T_ROOT[$i]}" -eq 1 ]; then
+            out="$(r_ssh "$i" "$cmd")" || out=""
+        else
+            out="$(r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i")" || out=""
+        fi
+        case "$out" in
+            present)
+                T_PLAN[i]="有還原記錄"
+                if [ "$DRY_RUN" = 0 ]; then
+                    T_BINDS[i]="$(remote_script "$i" "bind-mounts --restore")" || { REASON="無法檢查還原的容器掛載"; return 1; }
+                fi
+                return 0 ;;
+            absent) return 2 ;;
+            *) REASON="無法檢查還原記錄"; return 1 ;;
+        esac
+    fi
     c="$(r_ssh "$i" "awk -F: '\$3>=${CONFLICT_MIN} && \$3<=${CONFLICT_MAX} {print \$1 \"(\" \$3 \")\"}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取撞號帳號(SSH 失敗)"; return 1; }
     m="$(r_ssh "$i" "awk -F: '\$3==${NAS_GID} {print \$4}' /etc/group" 2>/dev/null)" || { REASON="無法讀取群組成員(SSH 失敗)"; return 1; }
     p="$(r_ssh "$i" "awk -F: '\$3>=1000 && \$3<60000 && (\$4==${NAS_GID} || \$4==0) {print \$1}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取主要群組(SSH 失敗)"; return 1; }
@@ -691,7 +1013,9 @@ remote_script() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/fix-uid.XXXXXX')" || return 1
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
-    cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") $2 --uid ${NEW_UID_START}"
+    cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")")"
+    cmd+=" $2"
+    [ "$restoring" = 1 ] || cmd+=" --uid ${NEW_UID_START}"
     [ ${#MERGE[@]} -eq 0 ] || cmd+=" --merge-to-ldap $(IFS=','; printf '%q' "${MERGE[*]}")"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?
@@ -704,6 +1028,10 @@ remote_script() {
 
 run_on() {
     local cmd=here
+    if [ "$restoring" = 1 ]; then
+        cmd=restore
+        [ "$DRY_RUN" = 0 ] || cmd+=" --dry-run"
+    fi
     if [ "$ALLOW_BIND_MOUNTS" -eq 1 ] || [ -n "${T_BINDS[$1]:-}" ]; then cmd+=" --allow-bind-mounts"; fi
     remote_script "$1" "$cmd"
 }
@@ -733,10 +1061,15 @@ remote_main() {
     done
     echo
     for i in "${ok[@]}";   do echo "  通過    ${T_SHOW[$i]}  ${T_PLAN[$i]}"; done
-    for i in "${fine[@]}"; do echo "  不用改  $i(沒有撞號的本機帳號)"; done
+    for i in "${fine[@]}"; do
+        if [ "$restoring" = 1 ]; then echo "  不用還原  $i(沒有還原記錄)"; else echo "  不用改  $i(沒有撞號的本機帳號)"; fi
+    done
     for i in "${bad[@]}";  do echo "  跳過    $i"; done
+    if [ "$restoring" = 1 ] && [ "$DRY_RUN" = 0 ] && [ "$ALLOW_BIND_MOUNTS" = 0 ] && [ ${#bad[@]} -gt 0 ]; then
+        die "有機器未通過檢查，整批停止還原，沒有修改任何東西。請修好問題、從 --host 移除未通過的機器，或加上 --allow-bind-mounts 後重跑"
+    fi
     if [ ${#ok[@]} -eq 0 ]; then
-        [ ${#bad[@]} -eq 0 ] && { log "都不需要改號"; exit 0; }
+        [ ${#bad[@]} -eq 0 ] && { [ "$restoring" = 1 ] || log "都不需要改號"; exit 0; }
         die "沒有可以修改的機器,沒有修改任何東西"
     fi
 
@@ -745,7 +1078,13 @@ remote_main() {
         names+=("${T_SHOW[$i]}")
         [ -z "${T_BINDS[$i]:-}" ] || binds+=" 受影響的 bind mount 來源(${T_SHOW[$i]}):${T_BINDS[$i]}"$'\n'
     done
-    cat <<EOF
+    if [ "$restoring" = 1 ]; then
+        echo "還原摘要  ${names[*]}"
+        printf '%s' "$binds"
+        echo "依記錄還原本機帳號編號、群組與新增帳號設定。併入 LDAP 的帳號無法還原。"
+        if [ "$DRY_RUN" = 1 ]; then echo "只列出要還原的項目。"; else echo "會強制登出要改號的帳號,舊編號可能與 NAS 撞號。"; fi
+    else
+        cat <<EOF
 
 ================ 摘要 ================
  目標機器 :${names[*]}
@@ -758,8 +1097,9 @@ remote_main() {
 $([ ${#MERGE[@]} -eq 0 ] || echo " 併入 LDAP:${MERGE[*]}(強制登出、userdel 保留家目錄、檔案改成 LDAP 的 uid/gid)")
 ${binds}======================================
 EOF
+    fi
     [ -z "$binds" ] || confirm_binds remote
-    if [ "$ASSUME_YES" -eq 0 ]; then
+    if [ "$ASSUME_YES" -eq 0 ] && [ "$DRY_RUN" = 0 ]; then
         local a; read -rp "確定修改?[y/N] " a
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
@@ -771,7 +1111,7 @@ EOF
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
-    echo "改號的帳號請重新登入確認。"
+    [ "$DRY_RUN" = 1 ] || echo "改號的帳號請重新登入確認。"
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
@@ -779,20 +1119,38 @@ main() {
     local cmd="${1:-}"
     case "$cmd" in
         -h|--help|help) usage 0 ;;
+        restore)
+            shift
+            local arg
+            for arg in "$@"; do
+                if [ "$arg" = --host ]; then restoring=1; break; fi
+            done
+            if [ "$restoring" = 0 ]; then restore_tool "$@"; return; fi ;;
         check)          check_tool; return ;;
-        here|bind-mounts) shift ;;
+        bind-mounts)
+            shift
+            if [ "${1:-}" = --restore ]; then shift; restore_tool "$@"; return; fi ;;
+        here) shift ;;
     esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --host)  IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
-            --uid)   NEW_UID_START="${2:?}"; shift 2 ;;
-            --merge-to-ldap) IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
+            --dry-run) [ "$restoring" = 1 ] || die "--dry-run 只能搭配 restore"; DRY_RUN=1; shift ;;
+            --uid)   [ "$restoring" = 0 ] || die "restore 不能搭配 --uid"
+                     NEW_UID_START="${2:?}"; shift 2 ;;
+            --merge-to-ldap) [ "$restoring" = 0 ] || die "restore 不能搭配 --merge-to-ldap"
+                             IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
             --allow-bind-mounts) ALLOW_BIND_MOUNTS=1; shift ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
     [ "$CFG_YES" != "1" ] || ASSUME_YES=1
+    if [ "$restoring" = 1 ]; then
+        [ ${#ARG_HOSTS[@]} -gt 0 ] || die "--host 不能空白"
+        remote_main
+        return
+    fi
     if [ "$cmd" != here ] && [ "$cmd" != bind-mounts ]; then
         if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
     fi
