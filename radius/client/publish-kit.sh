@@ -22,6 +22,7 @@ PUBLISH 保留核對清單。PUBLISH_NO_SUMS 在目的地核對通過後刪除 �
 未列入新清單的舊版核對清單、已知平放版檔案、舊的連線說明和 Windows 資料夾裡的舊腳本會直接刪掉。
 內容相同的不動，內容不同的直接換新，不再備份。其他未列入清單的檔案不動。
 換完在目的地再核對一次。
+權限改不了時照常發佈，最後列出改不了的檔案和資料夾。
 USAGE
 }
 die() { echo "錯誤:$*" >&2; exit 1; }
@@ -100,7 +101,8 @@ mkd() {
     [ -d "$1" ] && return 0
     mkd "$(dirname "$1")"
     mkdir "$1"
-    chmod a+rx,g-w "$1" 2>/dev/null || true
+    chmod a+rx,g-w "$1" 2>/dev/null || failed="$failed
+  $1"
 }
 listed() {
     name="$1"; shift
@@ -113,6 +115,7 @@ tar -m --no-same-owner -xf - -C "$tmp"
 sig="^# SIG [#] Begin signature block"
 line=0
 changed=0
+failed=""
 for f in "$@"; do
     line=$((line + 1))
     case "$f" in *.ps1) ;; *) continue ;; esac
@@ -130,10 +133,13 @@ for f in "$@"; do
 done
 [ "$changed" -eq 0 ] || exit 1
 for f in "$@"; do
-    chmod a+r,g-w "$tmp/$f" 2>/dev/null || true
+    ok=1
+    chmod a+r,g-w "$tmp/$f" 2>/dev/null || ok=0
     if [ -e "$f" ] && cmp -s "$f" "$tmp/$f"; then continue; fi
     mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
+    [ "$ok" -eq 1 ] || failed="$failed
+  $f"
 done
 for f in SHA256SUMS .SHA256SUMS Windows/wifi-setup-windows.ps1 Windows/wifi-mac-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-mac-windows.cmd CONNECT.md \
     連線說明.md 連線說明.pdf \
@@ -148,6 +154,7 @@ for f in SHA256SUMS .SHA256SUMS Windows/wifi-setup-windows.ps1 Windows/wifi-mac-
         rm "./$f"
     fi
 done
+[ -z "$failed" ] || printf "%s%s\n" "$warn" "$failed" >&2
 sha256sum -c 管理員用/SHA256SUMS >/dev/null'
 
 run_at() {
@@ -166,10 +173,15 @@ for d in "${DESTS[@]}"; do
     case "$d" in -*) die "目的地不能用 - 開頭:$d" ;; esac
     run_at "$d" "$CHECK" "${FILES[@]}" </dev/null || die "目的地不存在、不能寫入(隨身碟有插嗎?NAS 連得到嗎?):$d"
 done
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+    zh*) warn="警告:以下項目的權限改不了，已照常發佈:" ;;
+    *) warn="warning: could not change permissions of these (published anyway):" ;;
+esac
 for i in "${!DESTS[@]}"; do
     d="${DESTS[i]}"
     echo "發佈到 $d"
-    code="$SCRIPT"
+    code="warn=$(sq "$warn")
+$SCRIPT"
     if [ "${KIT_PUBLISH_MODE[i]:-PUBLISH}" = PUBLISH_NO_SUMS ]; then
         code+='
 rm 管理員用/SHA256SUMS
