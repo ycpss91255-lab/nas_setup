@@ -525,3 +525,37 @@ for method, params in (("host.update", {"hostid": "5", "macros": []}),
 assert not writes, writes
 PY
 }
+
+@test "提前拍下的儀表板原值只有實際寫入後才會還原" {
+    python3 - /repo/monitor/zabbix "$D/setup.json" <<'PY'
+import copy
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import zabbix_state
+
+rows = {i: {"dashboardid": i, "name": "old", "private": "1", "users": [], "userGroups": [], "pages": []}
+        for i in ("1", "7")}
+
+
+def call(method, params, auth=None):
+    if method == "user.get":
+        return []
+    if method == "dashboard.get":
+        return [copy.deepcopy(rows[params["dashboardids"][0]])]
+    assert method == "dashboard.update", method
+    rows[params["dashboardid"]].update(params)
+    return {}
+
+
+state = zabbix_state.State(sys.argv[2], call, print, lambda: False)
+for ident in rows:
+    state.keep_dashboard(ident, None)
+assert not state.data["before"].get("dashboard"), state.data["before"]
+rows["1"]["name"] = "changed"
+state.write("dashboard.update", {"dashboardid": "1", "name": "new", "private": "0", "users": [], "userGroups": [],
+                                 "pages": []}, None)
+assert list(state.data["before"]["dashboard"]) == ["1"], state.data["before"]
+assert state.data["before"]["dashboard"]["1"]["name"] == "old", state.data["before"]
+PY
+}
