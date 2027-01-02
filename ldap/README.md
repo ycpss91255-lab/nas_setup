@@ -676,14 +676,18 @@ bash ldap-user.sh --nas <NAS> --domain <網域> group-create --group <名稱> [-
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-add --group <群組> --user <帳號>[,<帳號>...]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-del --group <群組> --user <帳號>[,<帳號>...]
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> del       --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> restore   --backup <del 匯出的 ldif 檔>
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 ```
 
 - 管理員密碼與帳號密碼都在執行時輸入(不放在命令列),也可以用 `--admin-pw-file`、`--password-file`(權限 600)。`--dry-run` 只顯示會做什麼。
-- 修改前列出要改的內容，輸入 `y` 才改;重跑不會重複做。LDAP 查詢中途失敗就停止，不修改。
+- 修改前列出要改的內容，輸入 `y` 才改;重跑不會重複做。修改前的 LDAP 查詢失敗就停止，不修改;`restore` 寫入後的確認失敗時，帳號可能已還原，請依訊息處理。
 - `add`:屬性和 QTS 建立的帳號相同(objectClass、`sambaSID`、shadow 欄位，以及 QTS 也會寫的 `sambaNTPassword`、`sambaLMPassword`;對同一個密碼，兩個雜湊和 QTS 存的值相同)。帳號名稱比對不分大小寫，群組成員一律用 LDAP 裡的名稱。不能新增或刪除 `root`、`admin` 等保留名稱;由 `--bind-user` 或 `onboard/onboard.conf` 的 `SCAN_USER` 指定的查詢帳號(命令列優先，沒有預設值)只能用 `add` 第一次建立：只放主要群組、不建家目錄、不能加 `--group`,已經存在就不動，也不能 `del`。uid 與 RID 照 QTS 的計數(`cn=curid`、`sambaNextUserRid`)往後推，跳過已用的號碼;計數被別人同時改過就停止、不建立。建完呼叫 [init-nas-home](#init-nas-home) 建 NAS 家目錄：用 `--home-ssh` 的名稱 SSH 到 NAS,直接帶 `--entry <帳號>:<uid>:<gid>`,不用查詢帳號密碼(`--no-home` 不建)。失敗只警告，帳號照常建立。
 - `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
-  - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
+- `restore`:用同一網域的 `del` 備份檔(權限 600 或 400)還原帳號、原本的 uid 與密碼雜湊。帳號名稱從備份讀，不給 `--user`。保留名稱、查詢帳號或已有同名帳號(不分大小寫)、相同 `uidNumber` 或 `sambaSID` 時會停止。備份以外的群組仍列有這個帳號時也會停止;寫入前會再查一次。
+  - 主要群組(帳號的 `gidNumber`)列在備份的群組裡時，LDAP 上同編號的群組名稱要相同，不同就停止、不建立帳號;備份沒列到時，該編號要找得到群組，名稱顯示在確認訊息裡。
+  - 群組要名稱和 `gidNumber` 都和備份相同才補回 `memberUid`;已在群組裡就跳過。群組被刪除、改名或重建成別的編號時會警告並跳過，不重建。帳號已還原但群組沒加完時，用 `group-add` 補加;中文或含特殊字元的群組到 NAS 網頁加。NAS 家目錄不動。
+  - 還原後在各節點執行 `sudo sss_cache -E` 清除 sssd 快取。備份檔仍含密碼雜湊，腳本會保留，請自行保管或刪除。
 - `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
 - `group-create` 一次建立一個空群組。名稱以英數字或底線開頭，其餘可用英數字、底線、點、連字號及空格，結尾不可有空格。
   - 加上 `--dry-run` 只預覽編號。GID 取自 `ou=idpoolconf` 下 `cn=curid` 的 `gidNumber`，須在 `cn=minid` 到 `cn=maxid` 之間（含兩端）。SID 由唯一一筆 `sambaDomain` 的 `sambaSID` 接上連字號與 `sambaNextUserRid` 組成。
