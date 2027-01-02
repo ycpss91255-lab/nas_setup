@@ -38,6 +38,17 @@ service_cmd() { sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'\$/\1/p" "$SERVICE"; }
     ! calls | grep -q 'restart' || false
 }
 
+@test "system-clean:journald 重啟失敗時 here 失敗，重跑會再重啟" {
+    stub systemctl '[ "$1" != restart ]'
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    stub systemctl
+    : > "$T/log/calls"
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'systemctl restart systemd-journald.service'
+}
+
 @test "system-clean:服務清掉 apt 下載的套件檔" {
     bash "$S" here
     touch /var/cache/apt/archives/lab-test_1_all.deb

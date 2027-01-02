@@ -552,6 +552,16 @@ add_ghost() {
     [[ "$output" != *"Docker，不需要清理"* ]]
 }
 
+@test "verify:sysclean 用 system-clean.sh check 檢查，--skip sysclean 時不檢查" {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"90-lab-limit.conf"* ]]
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,sysclean,rootless,syslog,hostaudit,monitor,audit
+    [[ "$output" != *"90-lab-limit.conf"* ]]
+}
+
 @test "verify:系統語言不是英文時列為問題，--skip language 可略過" {
     mkdir -p "$T/v/onboard"
     cp /repo/onboard/verify.sh "$T/v/onboard/"
