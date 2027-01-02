@@ -412,6 +412,7 @@ group_lookup() {
         [ "$f" = "$2" ] || continue
         restricted=1
         ids="${ids:-$(timeout 2 id -G "$1")}" || return 2
+        [ "$SECONDS" -lt 8 ] || { unknown=1; continue; }
         line="$(timeout 2 getent -s sss group "$g")" || { unknown=1; continue; }
         IFS=: read -r _ _ gid _ <<< "$line"
         [[ "$gid" =~ ^[0-9]+$ ]] || { unknown=1; continue; }

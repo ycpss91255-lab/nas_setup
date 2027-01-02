@@ -238,11 +238,13 @@ step_cmd() {
                    CMD=(ldap/install-nas-folders.sh install --nas "$(cfg NAS)")
                    if [ "$personal" != none ]; then IFS=',' read -ra _pp <<< "$personal"; for p in "${_pp[@]}"; do CMD+=(--personal "$p"); done; fi
                    if [ "$shared" != none ];   then IFS=',' read -ra _pp <<< "$shared";   for p in "${_pp[@]}"; do CMD+=(--shared "$p"); done; fi
+                   local have=",${shared// /},"
+                   if [ "$shared" != none ] && [ -f "$FOLDERS_CONF" ]; then have+="$(awk '$1=="shared"{printf "%s:,", $2}' "$FOLDERS_CONF")"; fi
                    IFS=',' read -ra _pp <<< "$(cls SHARED_GROUPS "$(cfg SHARED_GROUPS)")"
                    for p in "${_pp[@]}"; do
                        [[ "$p" == ?*:?* ]] || die "SHARED_GROUPS 的格式是 資料夾:群組,逗號分隔:$p"
                        p="${p#"${p%%[![:space:]]*}"}"
-                       [[ ",${shared// /}" != *",${p%%:*}:"* ]] || CMD+=(--shared-group "$p")
+                       [[ "$have" != *",${p%%:*}:"* ]] || CMD+=(--shared-group "$p")
                    done
                    CMD+=(--yes) ;;
         engine)    CMD=(onboard/docker-engine.sh here) ;;
