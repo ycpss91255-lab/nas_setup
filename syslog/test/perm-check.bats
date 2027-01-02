@@ -158,7 +158,7 @@ CRON
 @test "install-perm-check:自己放的檔案收成 600,既有目錄權限不改" {
     install_setup
     T="$S/inst"
-    mkdir -m 755 "$T"
+    mkdir -m 700 "$T"
     for f in perm-check.sh perm-check.conf perm-items.conf; do
         : > "$T/$f"
         chmod 777 "$T/$f"
@@ -168,12 +168,12 @@ CRON
     for f in perm-check.sh perm-check.conf perm-items.conf; do
         [ "$(stat -c %a "$T/$f")" = 600 ]
     done
-    [ "$(stat -c %a "$T")" = 755 ]
+    [ "$(stat -c %a "$T")" = 700 ]
 }
 
-@test "install-perm-check:既有目錄可被群組或其他人寫入時不安裝" {
+@test "install-perm-check:既有目錄群組或其他人有任何權限時不安裝" {
     install_setup
-    for mode in 775 757 777; do
+    for mode in 755 775 757 777; do
         T="$S/inst-$mode"
         mkdir -m "$mode" "$T"
         run bash "$I" "$T" 192.0.2.10
@@ -188,7 +188,7 @@ CRON
 @test "install-perm-check:既有目錄不是執行者擁有時不安裝" {
     install_setup
     T="$S/inst"
-    mkdir -m 755 "$T"
+    mkdir -m 700 "$T"
     chown 65534 "$T"
     run bash "$I" "$T" 192.0.2.10
     [ "$status" -ne 0 ]
