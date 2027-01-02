@@ -198,7 +198,7 @@ FILES
     [[ "$text" == *Wi-Fi名稱固定LabWiFi* ]]
     [[ "$text" != *YOUR_SSID* ]]
     [[ "$text" == *"3.把畫面顯示的mac-<hostname>.txt交給管理員"* ]] || { echo "編號沒有接續成 3."; false; }
-    [ "$(pdftohtml -xml -i -stdout "$T/kit/README.pdf" | grep -oE 'href="README.html#[0-9]+"|href="[^"]*#[0-9]+"' | wc -l)" -ge 12 ] || { echo "大綱連結不能點"; false; }
+    [ "$(pdftohtml -xml -i -stdout "$T/kit/README.pdf" | grep -oE 'href="README.html#[0-9]+"|href="[^"]*#[0-9]+"' | wc -l)" -ge 24 ] || { echo "大綱連結不能點"; false; }
 }
 
 small_guide() {

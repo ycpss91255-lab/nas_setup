@@ -288,11 +288,21 @@ check_refs() {
     [ "$(sed -n 3p "$doc")" = "## 大綱" ]
     [ "$(awk 'NR > 4 && /^$/ { exit } NR > 4' "$doc")" = '- [登記裝置](#登記裝置)
 - [連線](#連線)
-- [Windows](#windows)：一鍵設定、手動設定、疑難雜症
-- [Linux](#linux)：一鍵設定、手動設定、疑難雜症
-- [macOS](#macos)：一鍵設定、疑難雜症
-- [Android](#android)：手動設定、疑難雜症
-- [iPhone](#iphone)：一鍵設定、疑難雜症' ]
+- [Windows](#windows)：[一鍵設定](#windows一鍵設定)、[手動設定](#windows手動設定)、[疑難雜症](#windows疑難雜症)
+- [Linux](#linux)：[一鍵設定](#linux一鍵設定)、[手動設定](#linux手動設定)、[疑難雜症](#linux疑難雜症)
+- [macOS](#macos)：[一鍵設定](#macos一鍵設定)、[疑難雜症](#macos疑難雜症)
+- [Android](#android)：[手動設定](#android手動設定)、[疑難雜症](#android疑難雜症)
+- [iPhone](#iphone)：[手動設定](#iphone手動設定)、[疑難雜症](#iphone疑難雜症)' ]
+}
+
+@test "大綱每個小節都連到該章的標題" {
+    doc="$GUIDE/README.md"
+    for os in Windows Linux macOS Android iPhone; do
+        line="$(grep "^- \[$os\](" "$doc")"
+        head="$(sed -n "/^## $os\$/,/^## /s/^### $os/$os/p" "$doc" | tr 'A-Z' 'a-z')"
+        linked="$(grep -oE '\(#[^)]*\)' <<< "$line" | tail -n +2 | tr -d '(#)')"
+        [ -n "$head" ] && [ "$linked" = "$head" ] || { echo "$os: $linked / $head"; false; }
+    done
 }
 
 @test "登記裝置依序寫每個系統怎麼查位址，連線連到每個系統的章節，表格列出帳號和密碼範例" {
@@ -375,12 +385,13 @@ for c in re.split(r"^## ", text, flags=re.M):
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
-@test "各系統底下的順序是 一鍵設定 → 手動設定 → 疑難雜症，Android 只有手動設定" {
+@test "各系統底下的順序是 一鍵設定 → 手動設定 → 疑難雜症，Android 與 iPhone 只有手動設定" {
     for c in $CHAPTERS; do
         order="$(grep '^## ' "$(chapter "$c")" | sed 's/^## //' | tr '\n' ' ')"
         case "$c" in
             Windows|Linux) exp="一鍵設定 手動設定 疑難雜症 " ;;
-            macOS|iPhone) exp="一鍵設定 疑難雜症 " ;;
+            macOS) exp="一鍵設定 疑難雜症 " ;;
+            iPhone) exp="手動設定 疑難雜症 " ;;
             Android) exp="手動設定 疑難雜症 " ;;
         esac
         [ "$order" = "$exp" ] || { echo "$c: $order"; false; }
@@ -706,7 +717,7 @@ PY
     grep -q 'macOS 15 以上.*系統設定 (System Settings) → 一般 (General) → 裝置管理 (Device Management)' <<< "$help"
 }
 
-@test "macOS 與 iPhone 說明：沒有外部連結和圖片、編號步驟一行一個動作、說明為什麼沒有手動設定、不用手動關專用位址、提到隱私警告與信任憑證" {
+@test "macOS 與 iPhone 說明：沒有外部連結和圖片、編號步驟一行一個動作、只有 macOS 叫一鍵設定並說明沒有手動設定、不用手動關專用位址、提到隱私警告與信任憑證" {
     for c in macOS iPhone; do
         doc="$(chapter "$c")"
         run grep -nF -e '://' -e '![' "$doc"
@@ -715,9 +726,12 @@ PY
         [ "$status" -eq 1 ] || { echo "$output"; false; }
         trust="$(grep -F '要你信任或驗證憑證' "$doc")"
         [[ "$trust" != *$'\n'* && "$trust" == *"安裝描述檔之後"*"選「取消 (Cancel)」"*"找管理員"* ]] || { echo "$doc"; false; }
-        quick="$(sed -n '/^## 一鍵設定$/,/^## 疑難雜症$/p' "$doc")"
-        grep -Fxq '憑證和連線設定都在描述檔裡，所以沒有手動設定。' <<< "$quick"
-        case "$c" in macOS) n=8 ;; *) n=6 ;; esac
+        case "$c" in macOS) n=8 head=一鍵設定 ;; *) n=6 head=手動設定 ;; esac
+        quick="$(sed -n "/^## $head\$/,/^## 疑難雜症\$/p" "$doc")"
+        case "$c" in
+            macOS) grep -Fxq '憑證和連線設定都在描述檔裡，所以沒有手動設定。' <<< "$quick" ;;
+            *) ! grep -F -e '一鍵' -e '沒有手動設定' "$doc" ;;
+        esac
         [ "$(grep -cE '^[0-9]+\. ' <<< "$quick")" -eq "$n" ]
         grep -Fxq "$((n - 1)). 點「安裝 (Install)」。" <<< "$quick"
         grep -Fxq "$n. 輸入實驗室帳號和密碼。" <<< "$quick"
@@ -851,7 +865,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ "$add" -lt "$adv" ]
     [ "$adv" -lt "$mac_step" ]
     [ "$mac_step" -lt "$save" ]
-    grep -Fxq '| 安全性 (Security) | WPA2-Enterprise（選有 WPA2 和 Enterprise 的那一項） |' "$doc"
+    grep -Fxq '| 安全性 (Security) | WPA2-Enterprise |' "$doc"
     grep -Fxq '| 隱藏的網路 (Hidden network) | 是 (Yes) |' "$doc"
     grep -Fxq '裝好憑證之後，連線時若又跳出「這是受信任的網路嗎？ (Is this network trusted?)」，選「否，不要連線 (No, don'\''t connect)」，找管理員。' "$doc"
 }
