@@ -257,7 +257,7 @@ NAS 每天 09:00 檢查一次本機設定的到期項目，到期前 30 天、15
 - NAS 關機漏跑時，下次執行若已在區間內(例如剩 29 天、30 天那筆還沒送)就補送一筆;第一次設定時已剩 15 天以內，只送 15 天那筆。
 - 到期日改了會重新計算。
 - 已過期或剩超過 30 天不送。格式錯誤的行會略過，不影響其他項目。
-- 清單讀不到、連結失效或沒有任何有效項目時，只送一筆 Err，訊息為 `Expiry reminder: the item list is missing or empty.`。新安裝的空清單也會觸發。排程讀到有效項目後不寄恢復通知，之後再發生才會重送。
+- 清單讀不到、連結失效或沒有任何有效項目時，只送一筆 Err，訊息為 `Expiry reminder: the item list is missing or empty.`。新安裝的空清單也會觸發。排程再讀到有效項目時送一筆 Err 恢復通知，含發生與恢復兩個時間(排程執行時間),例如 `Expiry reminder: the item list is back (missing or empty since 2030-01-01 09:00, recovered 2030-01-03 09:00).`;兩次之間不重複送。恢復通知送不出去時，下次執行再送。
 - 送不出去(NAS syslog 沒回應)時不記錄，隔天再送。
 - 執行時間落在 [`mail-pause.sh`](mail-pause.sh) 暫停期間時，紀錄照常保存但不會寄信，也不會補寄。
 
@@ -265,10 +265,10 @@ NAS 每天 09:00 檢查一次本機設定的到期項目，到期前 30 天、15
 
 1. 把 `syslog/expiry-reminder.sh`、`syslog/install-expiry-reminder.sh` 複製到 NAS。
 2. 安裝目錄要放在 `/share/` 底下的磁碟區，重開機才不會消失。第二個參數填 NAS 的區網位址，使用迴送位址會讓 NAS 丟掉紀錄。
-3. 第三個參數選填，建議填已納入備份的共用資料夾內的清單絕對路徑。先確認上層目錄已存在，再替換範例中的路徑與位址，在 NAS 上執行以下指令。
+3. 第三個參數選填，建議填已納入備份的共用資料夾內的清單絕對路徑(本實驗室用 `nas-backup`)。先確認上層目錄已存在，再替換範例中的路徑與位址，在 NAS 上執行以下指令。
 
 ```bash
-sudo bash install-expiry-reminder.sh '/share/<磁碟區>/expiry-reminder' 192.0.2.10 '/share/<共用資料夾>/expiry-items.conf'
+sudo bash install-expiry-reminder.sh '/share/<磁碟區>/expiry-reminder' 192.0.2.10 '/share/nas-backup/expiry-items.conf'
 ```
 
 安裝會複製腳本、寫入 `expiry-reminder.conf`、在 `/etc/config/crontab` 加入帶 `#nas_setup-expiry-reminder` 標記的排程。已存在的到期項目與送出紀錄不會被覆蓋。
@@ -287,7 +287,10 @@ sudo bash install-expiry-reminder.sh '/share/<磁碟區>/expiry-reminder' 192.0.
 
 ```text
 example-item|2030-01-01
+quarterly restore drill|2030-01-01
 ```
+
+- `quarterly restore drill` 是[每季還原演練](../backup/README.md#每季還原演練)的提醒。演練由人執行，做完把日期改成下一次。
 
 - 名稱用英文，會直接出現在告警信裡。
 - 更新到期日時直接改日期，舊的送出紀錄會自動作廢。

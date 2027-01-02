@@ -33,6 +33,7 @@ exec 9>>expiry-reminder.lock
 "$py" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 
 marker=expiry-reminder.empty
+now="${EXPIRY_TODAY:-$(date +%F)} $(date +%H:%M)"
 valid=0
 if [[ ! -f expiry-items.conf ]] || ! exec 8< expiry-items.conf; then
     exec 8< /dev/null
@@ -45,7 +46,10 @@ while IFS= read -r line || [[ -n $line ]]; do
     seconds=$(date_seconds "$expiry") || continue
     if (( ! valid )); then
         valid=1
-        rm -f "$marker"
+        if [[ -e $marker ]] &&
+            send_reminder "Expiry reminder: the item list is back (missing or empty since $(< "$marker"), recovered $now)."; then
+            rm -f "$marker"
+        fi
     fi
     days=$(( (seconds - today) / 86400 ))
 
@@ -81,6 +85,6 @@ done <&8
 
 if [[ $valid == 0 && ! -e $marker ]]; then
     if send_reminder 'Expiry reminder: the item list is missing or empty.'; then
-        : > "$marker"
+        printf '%s\n' "$now" > "$marker"
     fi
 fi
