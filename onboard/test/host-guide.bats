@@ -83,9 +83,19 @@ build() { bash "$script" build --hosts "$T/hosts" --map "$T/map" --facts "$T/fac
         grep -q '套用於某日。' "$f"
     done
     grep -q '^### 連接埠限制$' "$T/out/gpu/README.md"
-    grep -q '服務要用 20000-29999.*其他 TCP port 從別台電腦連不到' "$T/out/gpu/README.md"
+    grep -q '服務要用 20000-29999.*開在其他 TCP port.*從別台電腦連不到' "$T/out/gpu/README.md"
     run grep -q '服務要用' "$T/out/lab/README.md"
     [ "$status" -eq 1 ]
+}
+
+@test "build 限定群組的 NAS 連結不寫進其他群組的文件" {
+    printf 'linkgroup\tshare-in\tgrp-gpu\n' >> "$T/facts/node-a"
+    printf 'linkgroup\tshare-in\tgrp-gpu\n' >> "$T/facts/node-g"
+    build
+    grep -q 'share-in' "$T/out/gpu/README.md"
+    run grep -q 'share-in' "$T/out/lab/README.md"
+    [ "$status" -eq 1 ]
+    grep -q 'share-in.*grp-gpu' "$T/out/admin/README.md"
 }
 
 @test "build 沒有 GPU 的群組不出現 GPU 用法" {
