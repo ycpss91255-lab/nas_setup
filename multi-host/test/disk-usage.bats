@@ -57,6 +57,42 @@ mib() { awk -F '\t' -v u="$1" -v f="$2" '$1=="DU" && $2==u {printf "%d\n", $f/10
     [ "$(snap)" = "$before" ]
 }
 
+fake_findmnt() {
+    mkdir -p "$T/bin"
+    printf '#!/bin/bash\n%s\nexec %q "$@"\n' "$1" "$(command -v findmnt)" > "$T/bin/findmnt"
+    chmod 755 "$T/bin/findmnt"
+}
+
+@test "disk-usage:網路檔案系統上的家目錄不算" {
+    fake_findmnt '[[ " $* " != *" -T /home/du-alice "* ]] || { echo nfs4; exit 0; }'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(mib du-alice 3)" = 0 ]
+    [ "$(mib du-alice 4)" = 5 ]
+}
+
+@test "disk-usage:排除目錄底下另掛的磁碟不算" {
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || { "'"$(command -v findmnt)"'" "$@"; echo "250:1 / ext4 /var/lib/docker/du"; exit 0; }'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(mib du-bob 5)" = 0 ]
+}
+
+@test "disk-usage:掛載清單或彙整失敗時不回報成功" {
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || exit 1'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    [ "$status" -ne 0 ]
+    [[ $output != *DU-END* ]]
+    rm "$T/bin/findmnt"
+    printf '#!/bin/bash\nexit 137\n' > "$T/bin/awk"
+    chmod 755 "$T/bin/awk"
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    [ "$status" -ne 0 ]
+    [[ $output != *DU-END* ]]
+}
+
 du_cli() {
     local lang="$1"; shift
     run env LANG="$lang" LC_ALL= LC_MESSAGES= LANGUAGE= XDG_STATE_HOME="$T/state" timeout -k 4 50 setsid --wait bash "$S" "$@"
