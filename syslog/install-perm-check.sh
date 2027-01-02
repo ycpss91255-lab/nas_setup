@@ -9,6 +9,11 @@ if [[ ! -d $dir ]]; then
 fi
 mode=$(stat -L -c %a "$dir")
 [[ -O $dir ]] && (( ! (8#$mode & 022) )) || exit 1
+for file in "$dir/perm-check.sh" "$dir/perm-check.conf" "$dir/perm-items.conf"; do
+    if [[ -L $file || ( -e $file && ! -O $file ) ]]; then
+        exit 1
+    fi
+done
 cp "$(dirname "$0")/perm-check.sh" "$dir/"
 printf 'SYSLOG_HOST=%s\nSYSLOG_PORT=514\n' "$2" > "$dir/perm-check.conf"
 if [[ ! -e $dir/perm-items.conf ]]; then
