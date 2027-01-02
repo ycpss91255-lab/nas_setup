@@ -400,6 +400,7 @@ recover() {
 
 outage() {
     local a recent= count=0
+    if [[ $confirmed != 1 && -n $up_since ]]; then down_since=$now; fi
     up_since=
     up_checks=0
     if [[ -z $down_since ]]; then
@@ -517,7 +518,7 @@ if [[ -f $state ]]; then . "$state"; fi
 for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     check_start=$SECONDS
     now=${SW_NOW:-$(date +%s)}
-    if [[ $confirmed != 1 && -n $last_tick ]] && (( now - last_tick > 180 )); then
+    if [[ $confirmed != 1 && -z $up_since && -n $last_tick ]] && (( now - last_tick > 180 )); then
         down_since=
         lost_since=
         say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
