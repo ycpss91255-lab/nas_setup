@@ -31,6 +31,7 @@ db = {
 }
 json.dump(db, open(sys.argv[1], "w"))
 EOF
+    printf 'ca\n' > "$T/ca.pem"; export LDAPTLS_CACERT="$T/ca.pem"
     printf 'admin-pw' > "$T/apw"; chmod 600 "$T/apw"
     printf 'password' > "$T/upw"; chmod 600 "$T/upw"
 }
@@ -1022,4 +1023,27 @@ PY
     restore_rejected
     [[ "$output" == *lab-gpu* ]]
     not has_dn "uid=alice,ou=people,$B"
+}
+
+@test "ldap-user:預設 hard 並使用實驗室 CA" {
+    sed -i '2i\[[ "$LDAPTLS_REQCERT" == hard && "$LDAPTLS_CACERT" == "'"$T"'/ca.pem" ]] || exit 1' "$T/bin/ldap"{search,modify,add}
+    run lu list
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "ldap-user:沒有實驗室 CA 時停止，沒有連 LDAP" {
+    LDAPTLS_CACERT="$T/none.pem" run lu add --user bob --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/none.pem"* ]]
+    [ ! -e "$T/log/ldap" ]
+}
+
+@test "ldap-user:不接受 never、allow、try" {
+    for m in never allow try; do
+        run lu list --tls-reqcert "$m"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *--tls-reqcert* ]]
+    done
 }

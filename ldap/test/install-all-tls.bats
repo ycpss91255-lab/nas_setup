@@ -39,3 +39,16 @@ all() {
     [[ "$output" == *"--tls-reqcert 值不正確"* ]]
     [[ "$output" != *STEP* ]]
 }
+
+@test "--tls-reqcert hard 傳給第 1 步" {
+    run all --tls-reqcert hard
+    echo "$output"
+    [[ "$(grep 'STEP install-sssd-ldap' <<< "$output")" == *"--tls-reqcert hard"* ]]
+}
+
+@test "--tls-reqcert allow 在問密碼之前就停止" {
+    run all --tls-reqcert allow
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--tls-reqcert 值不正確"* ]]
+    [[ "$output" != *STEP* ]]
+}
