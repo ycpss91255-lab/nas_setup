@@ -377,9 +377,10 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, outage_limit=1
                     attempts = 0
                     down_since = time.monotonic()
                     failed_at = int(time.time() * 1_000_000_000)
-                if time.monotonic() - down_since >= outage_limit:
+                remaining = outage_limit - (time.monotonic() - down_since)
+                if remaining <= 0:
                     break
-                sleep(min(2 ** attempts, 30))
+                sleep(min(2 ** attempts, 30, remaining))
                 attempts += 1
         report_once("ldap", "Welcome mail service cannot reach the LDAP server.", failed_at)
     except (ValueError, OSError):
