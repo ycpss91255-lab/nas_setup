@@ -202,7 +202,7 @@ client() {
                     printf '%s\n' "$line"
                     while IFS= read -r attr && [[ -n $attr ]]; do printf '%s\n' "$attr"; done
                 } > entry
-                [[ -f active ]] || return 1
+                [[ -f active && -f done && -f attempted ]] || return 1
                 printf '%s\n' "$dn" > attempted
                 found=$(ldapadd "${auth[@]}" -e '!postread=entryUUID' -f entry) || {
                     rc=$?
