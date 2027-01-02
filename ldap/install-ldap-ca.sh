@@ -20,7 +20,7 @@ install:
   4. 有 sssd 時:sssd.conf 設 ldap_tls_cacert 與 ldap_tls_reqcert(預設 hard),清快取、重新啟動,
      確認查得到帳號、sssd 是 Online 而且連著 NAS;沒有、失敗或被中斷就改回原本的設定
   只支援一個 [domain/...] 的 sssd.conf;有多個,或 conf.d 也設了 ldap_uri、ldap_tls_*,就停止
-  --ca FILE          LDAP CA 憑證(make-ldap-ca.sh 產生的 ca.pem),只能有一張憑證
+  --ca FILE          LDAP CA 憑證(make-ldap-ca.sh 產生的 ca.pem);換發 CA 期間可以把新舊兩張接在同一個檔案
   --reqcert MODE     hard 或 demand,預設 hard
   --nas HOST         還沒有 sssd.conf 時,用來檢查的 NAS 名稱(有 sssd.conf 時一律用它的 ldap_uri)
   --check-user NAME  改完後查詢這個 LDAP 帳號;沒給就查 simple_allow_groups 的第一個群組
@@ -97,9 +97,25 @@ set_target() {
 clean_ca() {
     [ -r "$1" ] || die "讀不到 $1"
     ! grep -q 'PRIVATE KEY' "$1" || die "$1 含私鑰,只能給 CA 憑證(ca.pem)"
-    [ "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1" || true)" -eq 1 ] || die "$1 要剛好一張憑證"
-    openssl x509 -in "$1" -out "$2" 2>/dev/null || die "$1 不是憑證"
-    openssl x509 -in "$2" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' || die "$1 不是 CA 憑證"
+    local n i
+    n="$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1" || true)"
+    [ "$n" -ge 1 ] && [ "$n" -le 2 ] || die "$1 要是一張 CA 憑證,或換發期間的新舊兩張"
+    : > "$2"
+    for i in $(seq 1 "$n"); do
+        nth_cert "$1" "$i" | openssl x509 -out "$2.one" 2>/dev/null || die "$1 不是憑證"
+        openssl x509 -in "$2.one" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' || die "$1 不是 CA 憑證"
+        cat "$2.one" >> "$2"
+    done
+    rm -f "$2.one"
+}
+
+nth_cert() { awk -v n="$2" '/-----BEGIN CERTIFICATE-----/ {c++} c == n {print} c == n && /-----END CERTIFICATE-----/ {exit}' "$1"; }
+
+cas_valid_for() {
+    local i
+    for i in $(seq 1 "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1")"); do
+        nth_cert "$1" "$i" | openssl x509 -noout -checkend "$2" >/dev/null || return 1
+    done
 }
 
 verify_opt() { if [[ "$HOST" =~ ^[0-9.]+$ ]]; then echo -verify_ip; else echo -verify_hostname; fi; }
@@ -297,7 +313,7 @@ check_ca() {
     end="$(openssl x509 -noout -enddate <<< "$pem" | cut -d= -f2)"
     left=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
     if ! openssl x509 -noout -checkend $((MIN_DAYS*86400)) <<< "$pem" >/dev/null || \
-       ! openssl x509 -in "$cafile" -noout -checkend $((MIN_DAYS*86400)) >/dev/null; then
+       ! cas_valid_for "$cafile" $((MIN_DAYS*86400)); then
         echo "LDAP 憑證 ${MIN_DAYS} 天內到期(NAS 憑證剩 ${left} 天),要換發"; return 1
     fi
     if command -v sssctl >/dev/null 2>&1 && ! is_online; then

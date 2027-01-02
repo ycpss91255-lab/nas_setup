@@ -45,11 +45,11 @@ fake_id() {
 }
 
 @test "make-ldap-ca:產生 CA 與伺服器憑證，名稱與 IP 都寫進 SAN 並通過驗證" {
-    run mk --dns nas.example.org,nas --ip 192.0.2.10,127.0.0.1
+    run mk --dns nas.example.org,nas --ip 10.0.0.10,127.0.0.1
     echo "$output"
     [ "$status" -eq 0 ]
     for f in ca.key ca.pem server.key server.pem; do [ -s "$OUT/$f" ]; done
-    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:192.0.2.10,IPAddress:127.0.0.1" ]
+    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:10.0.0.10,IPAddress:127.0.0.1" ]
     openssl verify -CAfile "$OUT/ca.pem" -purpose sslserver -verify_hostname nas.example.org "$OUT/server.pem"
     openssl verify -CAfile "$OUT/ca.pem" -purpose sslserver -verify_ip 127.0.0.1 "$OUT/server.pem"
     ! openssl verify -CAfile "$OUT/ca.pem" -purpose sslserver -verify_hostname other.example.org "$OUT/server.pem"
@@ -81,7 +81,7 @@ fake_id() {
 }
 
 @test "make-ldap-ca:沒給 --dns 時停止" {
-    run mk --ip 192.0.2.10
+    run mk --ip 10.0.0.10
     [ "$status" -ne 0 ]
     [[ "$output" == *--dns* ]]
     [ ! -e "$OUT/ca.key" ]
@@ -105,29 +105,29 @@ fake_id() {
 }
 
 @test "make-ldap-ca:--renew 沿用 CA,換發的憑證沿用原本的 SAN" {
-    mk --dns nas.example.org --ip 192.0.2.10
+    mk --dns nas.example.org --ip 10.0.0.10
     ca="$(sha256sum < "$OUT/ca.pem")"; old="$(sha256sum < "$OUT/server.pem")"
     run mk --renew
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(sha256sum < "$OUT/ca.pem")" = "$ca" ]
     [ "$(sha256sum < "$OUT/server.pem")" != "$old" ]
-    [ "$(san)" = "DNS:nas.example.org,IPAddress:192.0.2.10" ]
+    [ "$(san)" = "DNS:nas.example.org,IPAddress:10.0.0.10" ]
     openssl verify -CAfile "$OUT/ca.pem" "$OUT/server.pem"
 }
 
 @test "make-ldap-ca:--renew 可以改 SAN" {
-    mk --dns nas.example.org
-    mk --renew --dns nas.example.org,nas --ip 192.0.2.10
-    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:192.0.2.10" ]
+    mk --dns nas.example.org --permit-dns example.org,nas --permit-ip 10.0.0.0/8,127.0.0.0/8
+    mk --renew --dns nas.example.org,nas --ip 10.0.0.10
+    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:10.0.0.10" ]
 }
 
 @test "make-ldap-ca:--renew 只給 --dns 時保留原本的 IP,只給 --ip 時保留原本的名稱" {
-    mk --dns nas.example.org --ip 192.0.2.10,127.0.0.1
+    mk --dns nas.example.org --ip 10.0.0.10,127.0.0.1 --permit-dns example.org,nas --permit-ip 10.0.0.0/8,127.0.0.0/8
     mk --renew --dns nas.example.org,nas
-    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:192.0.2.10,IPAddress:127.0.0.1" ]
-    mk --renew --ip 192.0.2.11,127.0.0.1
-    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:192.0.2.11,IPAddress:127.0.0.1" ]
+    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:10.0.0.10,IPAddress:127.0.0.1" ]
+    mk --renew --ip 10.0.0.11,127.0.0.1
+    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:10.0.0.11,IPAddress:127.0.0.1" ]
 }
 
 @test "make-ldap-ca:--renew 沒有 CA 時停止" {
@@ -206,4 +206,71 @@ expiry() {
     mk --renew --dns nas.example.test
     [ "$(expiry server)" -le "$(expiry ca)" ]
     openssl verify -CAfile "$OUT/ca.pem" "$OUT/server.pem"
+}
+
+vfy() { openssl verify -CAfile "$OUT/ca.pem" -purpose sslserver "$@" "$OUT/server.pem"; }
+nc() { openssl x509 -in "$OUT/ca.pem" -noout -ext nameConstraints; }
+
+@test "make-ldap-ca:CA 有 critical 名稱限制,預設只准 --dns 的名稱、--ip 的位址與回送網段" {
+    mk --dns nas.example.org,nas --ip 10.1.2.3,127.0.0.1
+    openssl x509 -in "$OUT/ca.pem" -noout -text | grep -q 'X509v3 Name Constraints: critical'
+    nc
+    nc | grep -q 'DNS:nas.example.org'
+    nc | grep -q 'IP:10.1.2.3/255.255.255.255'
+    nc | grep -q 'IP:127.0.0.0/255.0.0.0'
+    run mk --renew --ip 10.1.2.4
+    [ "$status" -ne 0 ]
+}
+
+@test "make-ldap-ca:沒給 --ip 時,IP 仍受限制" {
+    mk --dns nas.example.org
+    run mk --renew --ip 10.1.2.3
+    [ "$status" -ne 0 ]
+}
+
+@test "make-ldap-ca:--permit-ip 網段內換網段只改 IP 就能換發" {
+    mk --dns nas-1.lab.example,nas,ip.alias.nas,localhost --ip 10.1.2.3,127.0.0.1 --permit-dns lab.example,nas,nas-1,localhost --permit-ip 10.0.0.0/8,172.16.0.0/12,127.0.0.0/8
+    nc | grep -q 'IP:172.16.0.0/255.240.0.0'
+    mk --renew --dns other.lab.example,nas --ip 172.20.1.2,127.0.0.1
+    mk --renew --ip 10.200.7.7,127.0.0.1
+    vfy -verify_ip 10.200.7.7
+}
+
+@test "make-ldap-ca:限制以外的名稱與公開 IP 換發不出來,原本的伺服器憑證不變" {
+    mk --dns nas.lab.example --permit-dns lab.example --permit-ip 10.0.0.0/8,172.16.0.0/12
+    old="$(sha256sum < "$OUT/server.pem")"
+    for args in "--dns www.example.com" "--dns nas.lab.example,evillab.example" "--ip 8.8.8.8" "--ip 172.32.0.1"; do
+        run mk --renew $args
+        echo "$args: $output"
+        [ "$status" -ne 0 ]
+        [ "$(sha256sum < "$OUT/server.pem")" = "$old" ]
+    done
+}
+
+@test "make-ldap-ca:--ca-name 設定 CA 名稱" {
+    mk --dns nas.example.org --ca-name "Lab CA 2"
+    [ "$(openssl x509 -in "$OUT/ca.pem" -noout -subject -nameopt RFC2253)" = "subject=CN=Lab CA 2" ]
+}
+
+@test "make-ldap-ca:--permit-dns、--permit-ip、--ca-name 格式不對或和 --renew 一起給時停止" {
+    run mk --dns nas.example.org --permit-dns 'a b'
+    [ "$status" -ne 0 ]
+    run mk --dns nas.example.org --permit-ip 10.0.0.0
+    [ "$status" -ne 0 ]
+    run mk --dns nas.example.org --permit-ip 10.0.0.0/33
+    [ "$status" -ne 0 ]
+    run mk --dns nas.example.org --ca-name 'x/O=y'
+    [ "$status" -ne 0 ]
+    [ ! -e "$OUT/ca.key" ]
+    mk --dns nas.example.org
+    run mk --renew --permit-dns example.org
+    [ "$status" -ne 0 ]
+}
+
+@test "make-ldap-ca:--permit-dns、--permit-ip 含換行時停止,不建出沒有限制的 CA" {
+    run mk --dns nas.example.org --permit-ip $'\n10.0.0.0/8'
+    [ "$status" -ne 0 ]
+    run mk --dns nas.example.org --permit-dns $'\nexample.org'
+    [ "$status" -ne 0 ]
+    [ ! -e "$OUT/ca.key" ]
 }
