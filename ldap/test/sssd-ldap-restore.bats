@@ -63,8 +63,8 @@ leaked() { grep -rl SECRETPW /etc/sssd /var/lib/install-sssd-ldap 2>/dev/null; }
 
 @test "sudo 群組不在可登入的群組裡時停止，不寫任何檔案" {
     printf '#!/bin/sh\nprintf "dn: cn=lab-admins\\ncn: lab-admins\\n\\ndn: cn=lab-users\\ncn: lab-users\\n\\n"\n' > "$T/bin/ldapsearch"
-    cp /etc/nsswitch.conf "$T/nsswitch"; echo SECRETPW > "$T/bindpw"
-    run bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { :; }
+    cp /etc/nsswitch.conf "$T/nsswitch"; echo SECRETPW > "$T/bindpw"; printf 'ca\n' > "$T/ca.pem"
+    run bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { :; }; NAS_LDAP_CA="$T/ca.pem"; verify_tls_cacert() { :; }
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-users \
             --sudo-groups lab-admins --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/bindpw"'
     [ "$status" -ne 0 ]
