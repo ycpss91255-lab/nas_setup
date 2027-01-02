@@ -13,8 +13,17 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     cp "$D/templates/wifi-mac-macos.command" "$T/"
     chmod +x "$T/wifi-mac-macos.command"
     mkdir "$T/home"
-    run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command"
-    [ "$status" -eq 0 ]
+    networksetup -listallhardwareports | grep -E '^Hardware Port: (Wi-Fi|AirPort)' > "$T/radios" || true
+    ioreg -r -k "BSD Name" -d 1 -l | grep -q '"BSD Name" = '
+    ioreg -r -k "BSD Name" -d 1 -l | grep -q '"IOBuiltin" = '
+    run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang en
+    if [ ! -s "$T/radios" ]; then
+        echo "# 這台沒有無線網卡" >&3
+        [ "$status" -eq 1 ]
+        [ "$output" = "Contact the lab administrator." ]
+        return 0
+    fi
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
 
     report="$T/mac-$(hostname).txt"
     [ -f "$report" ]
@@ -43,7 +52,6 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
                 echo "# 網卡:$port ($dev) Wi-Fi" >&3
                 wifi_count=$((wifi_count + 1))
                 [[ "$line" == *" (Wi-Fi) MAC: "* ]] || false
-                [[ "$line" == *"<== Wi-Fi" ]] || false
                 ;;
             *)
                 echo "# 網卡:$port ($dev) Wired" >&3
@@ -63,17 +71,18 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     done < "$T/ports"
     echo "# Wi-Fi: $wifi_count 張" >&3
     [ "$count" -ge 1 ]
-    [ "$(wc -l < "$report")" -eq "$((count + 1))" ]
+    [ "$(wc -l < "$report")" -eq "$((count + 2))" ]
+    [ "$(grep -c '  <== Wi-Fi$' "$report")" -eq 1 ]
 
     pattern='^.+ \(.+\) \((Wi-Fi|Wired)\) MAC: [^ ]+(  Permanent MAC: [^ ]+)?(  <== Wi-Fi)?$'
     while IFS= read -r line; do
         [[ "$line" =~ $pattern ]] || false
-    done < <(tail -n +2 "$report")
+    done < <(grep -F ' MAC: ' "$report")
 
     run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang zh
     [ "$status" -eq 0 ]
     [[ "$output" == *主機名稱* ]] || false
-    [[ "$output" == *把這個檔案交給管理者* ]] || false
+    [[ "$output" == *把這個檔案交給管理員* ]] || false
     cmp "$T/english" "$report"
 }
 
@@ -87,6 +96,7 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     [ "$(x PayloadContent.1.PayloadType)" = com.apple.wifi.managed ]
     [ "$(x PayloadContent.1.SSID_STR)" = LabWiFi ]
     [ "$(x PayloadContent.1.EncryptionType)" = WPA2 ]
+    [ "$(x PayloadContent.1.DisableAssociationMACRandomization)" = true ]
     eap=PayloadContent.1.EAPClientConfiguration
     [ "$(x "$eap.AcceptEAPTypes.0")" = 21 ]
     [ "$(x "$eap.TTLSInnerAuthentication")" = PAP ]

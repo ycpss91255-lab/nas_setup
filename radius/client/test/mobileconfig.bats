@@ -18,7 +18,7 @@ py() { python3 -I - "$KIT/macOS與iPhone/LabWiFi.mobileconfig" "$CA" "$@"; }
 }
 
 @test "同樣的輸入產生一樣的描述檔" {
-    python3 -I "$D/make-mobileconfig.py" --ssid LabWiFi --ca "$KIT/Android/wifi-ca.pem" --out "$T/out.mobileconfig"
+    python3 -I "$D/make-mobileconfig.py" --ssid LabWiFi --ca "$KIT/Linux/wifi-ca.pem" --out "$T/out.mobileconfig"
     cmp "$T/out.mobileconfig" "$KIT/macOS與iPhone/LabWiFi.mobileconfig"
 }
 
@@ -54,6 +54,7 @@ assert w["EncryptionType"] == "WPA2", w["EncryptionType"]
 assert w["HIDDEN_NETWORK"] is True
 assert "WPA2-Enterprise" in p["PayloadDescription"]
 assert w["AutoJoin"] is True
+assert w["DisableAssociationMACRandomization"] is True
 e = w["EAPClientConfiguration"]
 assert e["AcceptEAPTypes"] == [21]
 assert e["TTLSInnerAuthentication"] == "PAP"

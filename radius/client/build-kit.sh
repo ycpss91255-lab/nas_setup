@@ -2,14 +2,14 @@
 set -euo pipefail
 usage() {
     cat <<'USAGE'
-產生給使用者的 Wi-Fi MAC 查詢腳本和一鍵設定檔(Linux、Windows、iPhone/iPad/Mac)。SSID 和 CA 在這裡填入，產生的檔案不要放進 repo。
+產生給使用者的 Wi-Fi MAC 查詢腳本和一鍵設定檔(Linux、Windows、Mac)和 iPhone/iPad 描述檔。SSID 和 CA 在這裡填入，產生的檔案不要放進 repo。
 
   bash build-kit.sh --ssid <SSID> --ca <ca.pem> --out <資料夾> [選項]
   bash build-kit.sh [--config <設定檔>]
 
   --server-name    RADIUS 伺服器憑證的名稱(預設 radius.wifi.lan)
   --expect-sha256  CA 的 SHA-256 指紋(DER,可含冒號);不符就停止
-  --guide <資料夾> Wi-Fi 說明範本 README.md、<系統>/README*.md(radius/guide/;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
+  --guide <資料夾> Wi-Fi 說明範本 README.md(radius/guide/;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
   --guide-name     最上層說明的檔名(預設 README.md)
   --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example)。指令參數優先
 
@@ -21,11 +21,11 @@ usage() {
   Windows/wifi-ca.crt                  CA 憑證(DER,點兩下匯入)
   macOS與iPhone/wifi-mac-macos.command Mac 點兩下查 MAC
   macOS與iPhone/<SSID>.mobileconfig    Mac、iPhone、iPad 描述檔(內含 CA)
-  Android/wifi-ca.pem                  CA 憑證(手動安裝用)
+  Android/wifi-ca.crt                  CA 憑證(DER,手動安裝用)
   Linux/wifi-mac-linux.sh             Linux 查 MAC
   Linux/wifi-setup-linux.sh            Linux(NetworkManager)
   Linux/wifi-ca.pem                    CA 憑證(手動設定用)
-  README.md/.pdf、<系統>/README*.md/.pdf  有給 --guide 時(PDF 用 docker 轉)
+  README.md/.pdf                       有給 --guide 時(PDF 用 docker 轉)
   管理員用/SHA256SUMS                  全部檔案的 SHA-256(相對於成品最上層)
 USAGE
 }
@@ -86,11 +86,7 @@ fi
 SHA256_PEM="$(sha256sum "$WORK/ca.pem" | cut -d' ' -f1)"
 if [ -n "$GUIDE" ]; then
     python3 -I "$HERE/fill-guide.py" "$GUIDE" "$WORK/guide" "$SSID" "$SHA256_DER" "$SHA1" "$GUIDE_NAME" "$SERVER_NAME" || exit 1
-    docker build -q -t nas-setup-kit-pdf "$HERE/pdf" >/dev/null || die "轉 PDF 失敗(要能執行 docker)"
-    (cd "$WORK/guide" && tar -cf - .) | docker run --rm -i --network none nas-setup-kit-pdf | tar -xf - -C "$WORK/guide" || die "轉 PDF 失敗(要能執行 docker)"
-    find "$WORK/guide" -type f -name '*.md' -print0 | while IFS= read -r -d '' md; do
-        [ -s "${md%.md}.pdf" ] || die "PDF 不存在或是空檔:${md%.md}.pdf"
-    done
+    bash "$HERE/pdf/to-pdf.sh" "$WORK/guide" || die "轉 PDF 失敗(要能執行 docker)"
 fi
 SHA1_GROUPED="$(sed 's/.\{8\}/& /g; s/ $//' <<<"$SHA1")"
 
@@ -113,7 +109,7 @@ open(dst, "wb").write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
 PY
 }
 WIN=Windows; APPLE=macOS與iPhone; ANDROID=Android; LINUX=Linux
-files=("$WIN/wifi-windows.cmd" "$WIN/scripts/wifi-setup-windows.ps1" "$WIN/wifi-ca.crt" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.pem" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
+files=("$WIN/wifi-windows.cmd" "$WIN/scripts/wifi-setup-windows.ps1" "$WIN/wifi-ca.crt" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.crt" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
 files+=("$WIN/scripts/wifi-windows.ps1" "$WIN/scripts/wifi-mac-windows.ps1" "$APPLE/wifi-mac-macos.command" "$LINUX/wifi-mac-linux.sh")
 if [ -n "$GUIDE" ]; then
     while IFS= read -r g; do
@@ -150,9 +146,9 @@ fill "$HERE/templates/wifi-setup-linux.sh" "$OUT/$LINUX/wifi-setup-linux.sh"
 chmod 755 "$OUT/$LINUX/wifi-setup-linux.sh"
 fill "$HERE/templates/wifi-setup-windows.ps1" "$OUT/$WIN/scripts/wifi-setup-windows.ps1"
 python3 -I "$HERE/make-mobileconfig.py" --ssid "$SSID" --server-name "$SERVER_NAME" --ca "$WORK/ca.pem" --out "$OUT/$APPLE/$SSID.mobileconfig"
-for d in "$ANDROID" "$LINUX"; do install -m 644 "$WORK/ca.pem" "$OUT/$d/wifi-ca.pem"; done
+install -m 644 "$WORK/ca.pem" "$OUT/$LINUX/wifi-ca.pem"
 openssl x509 -in "$WORK/ca.pem" -outform DER -out "$WORK/ca.crt"
-install -m 644 "$WORK/ca.crt" "$OUT/$WIN/wifi-ca.crt"
+for d in "$WIN" "$ANDROID"; do install -m 644 "$WORK/ca.crt" "$OUT/$d/wifi-ca.crt"; done
 chmod 644 "$OUT/$WIN/scripts/wifi-setup-windows.ps1" "$OUT/$APPLE/$SSID.mobileconfig"
 for g in "${files[@]}"; do
     case "$g" in */*/*) install -d -m 755 "$OUT/$(dirname "$g")" ;; esac

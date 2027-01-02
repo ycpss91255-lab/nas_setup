@@ -19,7 +19,7 @@ PUBLISH 保留核對清單。PUBLISH_NO_SUMS 在目的地核對通過後刪除 �
 會先核對成品的 管理員用/SHA256SUMS。目的地要先存在。
 管理員用/SHA256SUMS 列的檔案(可以在子資料夾裡，例如 Linux/wifi-setup-linux.sh)
 和 管理員用/SHA256SUMS 本身會被複製過去，沒有的子資料夾會建立。
-未列入新清單的舊版核對清單、已知平放版檔案、舊的連線說明和 Windows 資料夾裡的舊腳本會直接刪掉。
+未列入新清單的舊版核對清單、已知平放版檔案、舊的說明和 Windows 資料夾裡的舊腳本會直接刪掉。
 內容相同的不動，內容不同的直接換新，不再備份。其他未列入清單的檔案不動。
 換完在目的地再核對一次。
 USAGE
@@ -137,6 +137,8 @@ for f in "$@"; do
 done
 for f in SHA256SUMS .SHA256SUMS Windows/wifi-setup-windows.ps1 Windows/wifi-mac-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-mac-windows.cmd CONNECT.md \
     連線說明.md 連線說明.pdf \
+    Windows/README.md Windows/README.pdf Android/README.md Android/README.pdf Linux/README.md Linux/README.pdf \
+    macOS與iPhone/README-macOS.md macOS與iPhone/README-macOS.pdf macOS與iPhone/README-iPhone.md macOS與iPhone/README-iPhone.pdf \
     Windows/連線說明-Windows.md Windows/連線說明-Windows.pdf \
     Android/連線說明-Android.md Android/連線說明-Android.pdf \
     Linux/連線說明-Linux.md Linux/連線說明-Linux.pdf \
