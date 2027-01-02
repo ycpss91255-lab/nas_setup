@@ -22,6 +22,7 @@ usage() {
   --hosts LIST          一次加多台，逗號分隔的 名稱=MAC;只登入 NAS 一次，IP 依序挑，逐台驗證
   --ip IP               不要自動挑，用這個 IP(仍會檢查有沒有人用)
   --dry-run             只列出會做什麼，不改任何東西，也不用密碼
+  --no-ssh              交換器、路由器這類沒有 SSH 的設備:不讀寫、不檢查 ssh 設定，也不動主機清單
   --yes                 不再確認
   --config FILE         站點設定檔，預設是環境變數 ADD_HOST_CONF,
                         沒有的話是 repo 上一層的 conf/add-host.conf
@@ -48,7 +49,7 @@ warn() { echo "警告:$*" >&2; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY=(python3 "$HERE/hostcfg.py")
 ACTION=""; NAME=""; MAC=""; IP_ARG=""; CONFIG="${ADD_HOST_CONF:-}"; PW_FILE=""; OTP=""; DRY=0; YES=0
-WORK=""; SID=""; BASE=""; NAS_USER=""; STARTED=0; INHERIT=0; PENDING=""; OTP_STDIN=0
+WORK=""; SID=""; BASE=""; NAS_USER=""; STARTED=0; INHERIT=0; PENDING=""; OTP_STDIN=0; NOSSH=0
 if [ "${ADD_HOST_SESSION_FD:-}" = 6 ] && { true <&6; } 2>/dev/null; then
     IFS= read -r SID <&6 || true
     IFS= read -r BASE <&6 || true
@@ -82,6 +83,7 @@ while [ $# -gt 0 ]; do
         --hosts)         HOSTS_ARG="${2:?--hosts 要給值}"; shift 2 ;;
         --ip)            IP_ARG="${2:?--ip 要給值}"; shift 2 ;;
         --dry-run)       DRY=1; shift ;;
+        --no-ssh)        NOSSH=1; shift ;;
         --check-only)    CHECK=1; shift ;;
         --yes)           YES=1; shift ;;
         --config)        CONFIG="${2:?--config 要給值}"; shift 2 ;;
@@ -155,9 +157,11 @@ while IFS= read -r line || [ -n "$line" ]; do
     [[ "$v" == \~/* ]] && v="$HOME/${v#\~/}"
     C["${BASH_REMATCH[1]}"]="$v"
 done < "$CONFIG"
-for k in NAS_SSH DHCP_IF DNS_HOSTS DNS_SERVER DOMAIN POOLS HOSTS_PREFIX SSH_CONF SSH_PREFIX BACKUP_DIR; do
+[ "$NOSSH" = 0 ] || { C[SSH_CONF]=""; C[HOSTS_LIST]=""; }
+for k in NAS_SSH DHCP_IF DNS_HOSTS DNS_SERVER DOMAIN POOLS HOSTS_PREFIX SSH_PREFIX BACKUP_DIR; do
     [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"
 done
+[ "$NOSSH" = 1 ] || [ -n "${C[SSH_CONF]:-}" ] || die "設定檔缺少 SSH_CONF"
 : "${C[DHCP_CONF]:=/etc/config/nm_dhcpd.conf}"
 : "${C[DHCPD_CONF]:=/etc/dhcp/dhcpd_${C[DHCP_IF]}.conf}"
 : "${C[DHCPD_BIN]:=/usr/local/sbin/dhcpd}"
@@ -226,7 +230,8 @@ if [ -n "$PW_FILE" ]; then
     [ -r "$PW_FILE" ] || die "讀不到密碼檔:$PW_FILE"
     case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "密碼檔的權限要是 600(chmod 600 $PW_FILE)" ;; esac
 fi
-LOCAL_FILES=("${C[SSH_CONF]}")
+LOCAL_FILES=()
+[ -z "${C[SSH_CONF]}" ] || LOCAL_FILES+=("${C[SSH_CONF]}")
 [ -z "${C[HOSTS_LIST]}" ] || LOCAL_FILES+=("${C[HOSTS_LIST]}")
 for f in "${LOCAL_FILES[@]}"; do
     [ -r "$f" ] || die "讀不到 $f"
@@ -401,7 +406,7 @@ backup() {
     cp "$WORK/nm.conf" "$BK/nas-$(basename "${C[DHCP_CONF]}")"
     cp "$WORK/dhcpd.conf" "$BK/nas-$(basename "${C[DHCPD_CONF]}")"
     cp "$WORK/lab.hosts" "$BK/nas-$(basename "${C[DNS_HOSTS]}")"
-    cp "$WORK/ssh.orig" "$BK/$(basename "${C[SSH_CONF]}")"
+    [ -z "${C[SSH_CONF]}" ] || cp "$WORK/ssh.orig" "$BK/$(basename "${C[SSH_CONF]}")"
     [ -z "${C[HOSTS_LIST]}" ] || cp "$WORK/hl.orig" "$BK/$(basename "${C[HOSTS_LIST]}")"
     chmod 600 "$BK"/*
     log "備份:$BK"
@@ -619,7 +624,7 @@ recheck() {
         fetch_to "${C[${f%%:*}]}" "$WORK/re.${f#*:}" || die "讀不到 NAS 的 ${C[${f%%:*}]}"
         cmp -s "$WORK/re.${f#*:}" "$WORK/${f#*:}" || die "NAS 的 ${C[${f%%:*}]} 在確認期間被改過，沒有修改;請重跑"
     done
-    cmp -s "${C[SSH_CONF]}" "$WORK/ssh.orig" || die "${C[SSH_CONF]} 在確認期間被改過，沒有修改;請重跑"
+    [ -z "${C[SSH_CONF]}" ] || cmp -s "${C[SSH_CONF]}" "$WORK/ssh.orig" || die "${C[SSH_CONF]} 在確認期間被改過，沒有修改;請重跑"
     [ -z "${C[HOSTS_LIST]}" ] || cmp -s "${C[HOSTS_LIST]}" "$WORK/hl.orig" || die "${C[HOSTS_LIST]} 在確認期間被改過，沒有修改;請重跑"
 }
 
@@ -733,6 +738,7 @@ ssh_val() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$2"; }
 
 check_ssh() {
     local want="$1" g l
+    [ -n "${C[SSH_CONF]}" ] || return 0
     if [ "$want" = present ]; then
         g="$(ssh -G "$NAME" 2>&1)" || { FAILS+=("ssh:ssh -G $NAME 失敗:$g"); return 0; }
         [ "$(ssh_val hostkeyalias "$g")" = "$WNAME" ] || { FAILS+=("ssh:ssh -G $NAME 的 hostkeyalias 不是 $WNAME"); return 0; }
@@ -764,6 +770,7 @@ has() { [[ " ${NEED[*]} " == *" $1 "* ]]; }
 if [ ${#MULTI[@]} -gt 0 ]; then
     sub=(--config "$CONFIG" --yes)
     [ "$DRY" = 0 ] || sub+=(--dry-run)
+    [ "$NOSSH" = 0 ] || sub+=(--no-ssh)
     log "一次處理 $(( ${#MULTI[@]} / 2 )) 台，依序挑 IP:"
     for ((i=0; i<${#MULTI[@]}; i+=2)); do echo "  - ${MULTI[i]} ${MULTI[i+1]}"; done
     if [ "$DRY" = 1 ]; then
@@ -790,7 +797,8 @@ fi
 [ "$DRY" = 1 ] || lock
 fetch_nas
 parse_dhcp
-cp "${C[SSH_CONF]}" "$WORK/ssh.orig"
+if [ -n "${C[SSH_CONF]}" ]; then cp "${C[SSH_CONF]}" "$WORK/ssh.orig"; else : > "$WORK/ssh.orig"; fi
+cat "$WORK/ssh.orig" > "$WORK/ssh.new"
 if [ -n "${C[HOSTS_LIST]}" ]; then cp "${C[HOSTS_LIST]}" "$WORK/hl.orig"; else : > "$WORK/hl.orig"; fi
 pairs "$WORK/lab.hosts" > "$WORK/dns.pairs"
 FAILS=()
@@ -832,7 +840,7 @@ if [ "$ACTION" = add ]; then
     [ "$HAVE_DHCP" = 1 ] || NEED+=(dhcp)
     "${PY[@]}" dns-insert "$WORK/lab.hosts" "$IP" "$FQDN" "$WNAME" > "$WORK/lab.hosts.new"
     cmp -s "$WORK/lab.hosts" "$WORK/lab.hosts.new" || NEED+=(dns)
-    "${PY[@]}" ssh-add "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動加入(見上面的訊息)"
+    [ -z "${C[SSH_CONF]}" ] || "${PY[@]}" ssh-add "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動加入(見上面的訊息)"
     cmp -s "$WORK/ssh.orig" "$WORK/ssh.new" || NEED+=(ssh)
     list_add
     cmp -s "$WORK/hl.orig" "$WORK/hl.new" || NEED+=(list)
@@ -892,7 +900,7 @@ for u in "${C[NAS_SSH]##*@}" "$nas_web"; do
     case "$u" in "$NAME"|"$FQDN"|"$WNAME"|"${C[SSH_PREFIX]}.$NAME") die "$NAME 是連 NAS 用的基礎設施名稱，不能用這支腳本移除" ;; esac
 done
 "${PY[@]}" dns-remove "$WORK/lab.hosts" "$FQDN" "$WNAME" > "$WORK/lab.hosts.new" || die "NAS DNS 沒辦法自動拿掉 $FQDN"
-"${PY[@]}" ssh-remove "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動拿掉 $NAME"
+[ -z "${C[SSH_CONF]}" ] || "${PY[@]}" ssh-remove "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動拿掉 $NAME"
 [ -n "$M" ] && NEED+=(dhcp)
 cmp -s "$WORK/lab.hosts" "$WORK/lab.hosts.new" || NEED+=(dns)
 cmp -s "$WORK/ssh.orig" "$WORK/ssh.new" || NEED+=(ssh)
