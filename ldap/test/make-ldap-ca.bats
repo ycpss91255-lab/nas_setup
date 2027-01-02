@@ -117,13 +117,13 @@ fake_id() {
 }
 
 @test "make-ldap-ca:--renew 可以改 SAN" {
-    mk --dns nas.example.org
+    mk --dns nas.example.org --permit-dns example.org,nas --permit-ip 10.0.0.0/8,127.0.0.0/8
     mk --renew --dns nas.example.org,nas --ip 10.0.0.10
     [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:10.0.0.10" ]
 }
 
 @test "make-ldap-ca:--renew 只給 --dns 時保留原本的 IP,只給 --ip 時保留原本的名稱" {
-    mk --dns nas.example.org --ip 10.0.0.10,127.0.0.1
+    mk --dns nas.example.org --ip 10.0.0.10,127.0.0.1 --permit-dns example.org,nas --permit-ip 10.0.0.0/8,127.0.0.0/8
     mk --renew --dns nas.example.org,nas
     [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:10.0.0.10,IPAddress:127.0.0.1" ]
     mk --renew --ip 10.0.0.11,127.0.0.1

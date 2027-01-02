@@ -187,10 +187,9 @@ unchanged() { cmp /etc/sssd/sssd.conf "$T/sssd.orig" && cmp /etc/ldap/ldap.conf 
     unchanged
 }
 
-@test "install-ldap-ca:CA 檔含私鑰或多張憑證、不是 CA 時停止" {
+@test "install-ldap-ca:CA 檔含私鑰、不是 CA 時停止" {
     cat "$T/ca/ca.pem" "$T/ca/ca.key" > "$T/withkey.pem"
-    cat "$T/ca/ca.pem" "$T/other/ca.pem" > "$T/two.pem"
-    for f in "$T/withkey.pem" "$T/two.pem" "$T/server.pem" "$T/nothing.pem"; do
+    for f in "$T/withkey.pem" "$T/server.pem" "$T/nothing.pem"; do
         run ica install --ca "$f"
         [ "$status" -ne 0 ]
         unchanged

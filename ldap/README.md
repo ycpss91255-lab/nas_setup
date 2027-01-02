@@ -23,7 +23,8 @@
     - [場域主機:離線不過期](#場域主機離線不過期)
 - [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
   - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
-  - [NAS 匯入](#nas-匯入)
+    - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
+  - [更換 CA](#更換-ca)
   - [主機改成驗證](#主機改成驗證)
   - [換發與到期](#換發與到期)
   - [讓瀏覽器信任實驗室 CA](#讓瀏覽器信任實驗室-ca)
@@ -298,9 +299,19 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 
 - `--dns`、`--ip` 要包含**所有用戶端連 NAS 時用的名稱與 IP**(主機 `sssd.conf` 的 `ldap_uri`、管理腳本用的名稱)。沒寫進去的名稱,驗證會失敗。
 - IPv4 回送位址:RADIUS 容器用 `ldaps://<IPv4回送位址>` 連 NAS 自己。
+- CA 帶有名稱限制(critical):只准簽 `--permit-dns` 的名稱(含底下的名稱)與 `--permit-ip` 的網段,超出範圍的憑證簽不出來,用戶端也不接受。沒給時只准 `--dns`、`--ip` 和回送網段。名稱限制寫在 CA 裡,事後要改就得換 CA。
+- 想要「換網段只改 IP」,建 CA 時 `--permit-ip` 給全部私有網段(三段私有網段加回送網段),`--permit-dns` 給實驗室網域與主機短名稱。
 - 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
 - **`ca.key` 不能上傳到主機或 GitHub**。只留在管理者自己才讀得到的位置(資料夾 700、檔案 600)與加密備份,換發憑證要用它。用 [`monitor/zabbix-https`](../monitor/zabbix-https/README.md) 自動換發監控網頁憑證時,要放在 NAS 上只有管理者讀得到的資料夾。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
 - 產生的資料夾要放在 repo 外面(onboard 複製腳本時會排除 `*.key`,但不要依賴這點)。
+
+## 更換 CA
+
+1. 用新的資料夾建立新 CA,`--ca-name` 取和舊的不同的名稱。先不匯入 NAS。
+2. 把新舊 `ca.pem` 接成一個檔案,在每台主機用 `install-ldap-ca.sh install --ca` 安裝,RADIUS、Zabbix 等用到 CA 的服務也換成這個檔案並重建容器。
+3. 每台主機確認新的伺服器憑證驗得過:`openssl verify -CAfile /etc/ssl/nas-ldap-ca.pem -verify_hostname <NAS 名稱> server.pem`。
+4. 全部通過後才在 NAS 匯入新的伺服器憑證。
+5. 確認都正常後,只用新的 `ca.pem` 再安裝一次,拿掉舊 CA。
 
 ## NAS 匯入
 

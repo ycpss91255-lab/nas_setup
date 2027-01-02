@@ -5,13 +5,17 @@ usage() {
 產生 NAS LDAP 用的 CA 與伺服器憑證。在你的電腦執行,openssl 在 docker 裡跑。
 這個 CA 只給 LDAP 用,和 Wi-Fi(RADIUS)的 CA 分開。
 
-  bash make-ldap-ca.sh --out <資料夾> --dns <名稱,...> [--ip <IP,...>]
+  bash make-ldap-ca.sh --out <資料夾> --dns <名稱,...> [--ip <IP,...>] [--permit-dns <網域,...>] [--permit-ip <CIDR,...>] [--ca-name <名稱>]
   bash make-ldap-ca.sh --out <資料夾> --renew [--dns <名稱,...>] [--ip <IP,...>]
 
   --dns LIST   伺服器憑證的名稱,逗號分隔;第一個也是 CN。要包含主機 ldap_uri 用的名稱
   --ip LIST    伺服器憑證的 IP,逗號分隔(用 IP 連線的用戶端,例如 RADIUS 連 127.0.0.1)
   --renew      沿用現有 CA,只換發伺服器憑證(主機不用重新安裝 CA);
                沒給 --dns 就沿用原本的名稱,沒給 --ip 就沿用原本的 IP
+  --permit-dns LIST  (只用在建新 CA)CA 名稱限制:只准簽這些名稱和它們底下的名稱;沒給就用 --dns
+  --permit-ip LIST   (只用在建新 CA)CA 名稱限制:只准簽這些網段(例如 10.0.0.0/8);沒給就只准 --ip 的位址。
+                     回送網段用預設時一併准許。之後要換網段只改 IP,建 CA 時就要給夠大的網段
+  --ca-name NAME     (只用在建新 CA)CA 的名稱,預設 NAS LDAP CA
 
 產生:
   ca.key      CA 私鑰:只放管理者自己讀得到的位置與加密備份,不要上傳到主機或 GitHub
@@ -25,12 +29,15 @@ CFG_CA_DAYS=3650
 CFG_SERVER_DAYS=825
 IMAGE="freeradius/freeradius-server:3.2.11@sha256:41846934e7c38c17ac43be6a9e66413849a63d76d6457c1683822063f8392219"
 
-OUT=""; DNS=""; IPS=""; RENEW=0
+OUT=""; DNS=""; IPS=""; RENEW=0; PERMIT_DNS=""; PERMIT_IP=""; CA_NAME=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="${2:?}"; shift 2 ;;
         --dns) DNS="${2:?}"; shift 2 ;;
         --ip) IPS="${2:?}"; shift 2 ;;
+        --permit-dns) PERMIT_DNS="${2:?}"; shift 2 ;;
+        --permit-ip) PERMIT_IP="${2:?}"; shift 2 ;;
+        --ca-name) CA_NAME="${2:?}"; shift 2 ;;
         --renew) RENEW=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "不認得的參數:$1" >&2; exit 1 ;;
@@ -45,11 +52,19 @@ valid_ip() {
     read -r a b c d <<< "$1"
     [ "$a" -le 255 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ]
 }
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*$ ]]; }
+netmask() {
+    local m=$(( (0xffffffff << (32 - $1)) & 0xffffffff ))
+    echo "$(( m >> 24 )).$(( (m >> 16) & 255 )).$(( (m >> 8) & 255 )).$(( m & 255 ))"
+}
+[ "$RENEW" != 1 ] || [ -z "$PERMIT_DNS$PERMIT_IP$CA_NAME" ] || { echo "--renew 沿用現有 CA,不能給 --permit-dns、--permit-ip、--ca-name" >&2; exit 1; }
+CA_NAME="${CA_NAME:-NAS LDAP CA}"
+[[ "$CA_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,63}$ ]] || { echo "CA 名稱格式不對:$CA_NAME" >&2; exit 1; }
 SAN_DNS=""; SAN_IP=""
 if [ -n "$DNS" ]; then
     IFS=',' read -ra _d <<< "$DNS"
     for n in "${_d[@]}"; do
-        [[ "$n" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*$ ]] || { echo "名稱格式不對:$n" >&2; exit 1; }
+        valid_name "$n" || { echo "名稱格式不對:$n" >&2; exit 1; }
         SAN_DNS+="${SAN_DNS:+,}DNS:$n"
     done
 fi
@@ -59,6 +74,26 @@ if [ -n "$IPS" ]; then
     for n in "${_i[@]}"; do
         valid_ip "$n" || { echo "IP 格式不對:$n" >&2; exit 1; }
         SAN_IP+="${SAN_IP:+,}IP:$n"
+    done
+fi
+
+NAME_CONSTRAINTS=""
+if [ "$RENEW" != 1 ]; then
+    IFS=',' read -ra _p <<< "${PERMIT_DNS:-$DNS}"
+    for n in "${_p[@]}"; do
+        valid_name "$n" || { echo "--permit-dns 格式不對:$n" >&2; exit 1; }
+        NAME_CONSTRAINTS+=",permitted;DNS:$n"
+    done
+    if [ -z "$PERMIT_IP" ]; then
+        PERMIT_IP="127.0.0.0/8"
+        IFS=',' read -ra _i <<< "$IPS"
+        for n in ${_i[@]+"${_i[@]}"}; do PERMIT_IP+=",$n/32"; done
+    fi
+    IFS=',' read -ra _p <<< "$PERMIT_IP"
+    for n in "${_p[@]}"; do
+        [[ "$n" == */* ]] && valid_ip "${n%/*}" && [[ "${n#*/}" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] ||
+            { echo "--permit-ip 要寫成 位址/前綴長度:$n" >&2; exit 1; }
+        NAME_CONSTRAINTS+=",permitted;IP:${n%/*}/$(netmask "${n#*/}")"
     done
 fi
 
@@ -81,6 +116,7 @@ else
 fi
 docker run --rm --network none -u "$RUN_AS" -v "$OUT:/out" --entrypoint sh \
     -e SAN_DNS="$SAN_DNS" -e SAN_IP="$SAN_IP" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
+    -e CA_NAME="$CA_NAME" -e NAME_CONSTRAINTS="${NAME_CONSTRAINTS#,}" \
     "$IMAGE" -c '
 set -eu
 cd /out
@@ -103,7 +139,8 @@ if [ "$RENEW" = 1 ]; then
     cp ca.key ca.pem "$T/"
 else
     quiet openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$CA_DAYS" \
-        -keyout "$T/ca.key" -out "$T/ca.pem" -subj "/CN=NAS LDAP CA" \
+        -keyout "$T/ca.key" -out "$T/ca.pem" -subj "/CN=$CA_NAME" \
+        -addext "nameConstraints=critical,$NAME_CONSTRAINTS" \
         -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
         -addext "keyUsage=critical,keyCertSign,cRLSign"
 fi
