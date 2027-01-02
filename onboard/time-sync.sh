@@ -72,14 +72,22 @@ chrony_files() {
 }
 
 keep_service() {
-    local service="$1" active=stop enabled=disable
+    local service="$1" active=restart enabled=enable rc=0 state
     [ ! -f "$STATE_DIR/values/$IMPL-service" ] || return 0
     if [ "$service" = chrony ] && [ "$(systemctl show -p LoadState --value chrony 2>/dev/null)" = not-found ]; then
         service=chronyd
     fi
-    if systemctl is-active --quiet "$service"; then active=restart; fi
+    systemctl is-active --quiet "$service" || rc=$?
+    case "$rc" in
+        0) ;;
+        3|4) active=stop ;;
+        *) die "查不到 $service 是否在執行(systemctl 結束碼 $rc)" ;;
+    esac
     if [ "$IMPL" = timesyncd ]; then
-        if systemctl is-enabled --quiet "$service"; then enabled=enable; fi
+        if ! state="$(systemctl is-enabled "$service" 2>/dev/null)"; then
+            [ -n "$state" ] || die "查不到 $service 是否啟用"
+            enabled=disable
+        fi
         state_put "$IMPL-enabled" "$enabled"
     fi
     state_put "$IMPL-active" "$active"
@@ -163,10 +171,10 @@ timesyncd_here() {
     fi
     log "寫入 $TSD_FILE(NTP、FallbackNTP 都是 ${SERVER})"
     [ "$DRY" -eq 1 ] && return 0
+    keep_service systemd-timesyncd
     state_keep "$TSD_FILE"
     install -d -m0755 "$TSD_DIR"
     printf '%s\n' "$want" > "$TSD_FILE"
-    keep_service systemd-timesyncd
     timedatectl set-ntp true 2>/dev/null || true
     log "重新啟動 systemd-timesyncd"
     systemctl restart systemd-timesyncd
