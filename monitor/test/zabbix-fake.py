@@ -43,6 +43,12 @@ if "FAKE_HOST_DOWN" in os.environ:
         seed["trigger"].append({"triggerid": "83", "hostid": "11", "description": "Host down: no response for 3m",
                                 "expression": "max(/Node extras by Prom/net.tcp.service[tcp,{$NODE_EXPORTER_HOST},"
                                               "{$NODE_EXPORTER_PORT}],#3)=0", "priority": "3", "tags": [{"tag": "old", "value": "yes"}]})
+if "FAKE_NO_DISK" not in os.environ and not seed["triggerprototype"]:
+    seed["triggerprototype"].append({
+        "triggerid": "90", "hostid": "10", "description": "Linux: FS [{#FSNAME}]: Space is critically low",
+        "expression": 'last(/Linux by Prom/vfs.fs.pused[node_exporter,"{#FSNAME}"])>90', "recovery_mode": "0",
+        "recovery_expression": "", "priority": "3",
+        "tags": [{"tag": "scope", "value": "capacity"}, {"tag": "lab-mail", "value": "old"}]})
 for obj in ("token", "item", "trigger"):
     for row in seed[obj]:
         row.setdefault("status", "0")

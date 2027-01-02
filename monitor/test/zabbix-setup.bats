@@ -917,3 +917,26 @@ assert all(c['method'].endswith(('.get','.login','.version')) for c in calls), c
     [[ "$output" == *"/run/zabbix/state/setup.json"* ]]
     [ ! -e "$SECRETS_DIR/state" ]
 }
+
+@test "磁碟超過 90% 的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("triggerprototype.update", triggerid="90")
+assert len(found)==1, found
+t=found[0]
+assert t["tags"]==[{"tag":"scope","value":"capacity"},{"tag":"lab-mail","value":"disk-full"}], t
+assert t["recovery_mode"]=="1", t
+assert t["recovery_expression"]==("max(/Linux by Prom/vfs.fs.pused[node_exporter,\"{#FSNAME}\"],15m)"
+    "<{$VFS.FS.PUSED.MAX.CRIT:\"{#FSNAME}\"}-5"), t
+assert set(t)=={"triggerid","tags","recovery_mode","recovery_expression"}, t'
+}
+
+@test "範本沒有磁碟 trigger 時警告，其他設定照做" {
+    write_team
+    export FAKE_NO_DISK=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: "*"Space is critically low"* ]]
+    q 'assert d["exit"]==0 and not find("triggerprototype.update"), d["exit"]'
+}
