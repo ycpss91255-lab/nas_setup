@@ -97,8 +97,11 @@ walk() {
     skip=("${homes[@]}" "${excluded[@]}")
     for path in "${mounts[@]}"; do
         [ "${origin[$path]}" != / ] || continue
+        for dir in "${homes[@]}" "$rootless"; do
+            [[ "$path" != "$dir"/* ]] || { sources+=("$path"); continue 2; }
+        done
         for dir in "${skip[@]}"; do
-            [[ "$path" != "$dir" && "$path" != "$dir"/* ]] || { sources+=("$path"); break; }
+            [ "$path" != "$dir" ] || { sources+=("$path"); break; }
         done
     done
     for root in "${roots[@]}"; do
