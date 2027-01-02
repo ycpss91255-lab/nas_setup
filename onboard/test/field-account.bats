@@ -14,9 +14,9 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
-    for u in fieldop opsadmin acme-admin acme-dep oldadm olddep; do userdel -r "$u" 2>/dev/null || true; done
+    for u in fieldop opsadmin acme-admin acme-dep oldadm olddep admin wheel; do userdel -r "$u" 2>/dev/null || true; done
     groupdel docker 2>/dev/null || true
-    for u in fieldop acme-admin acme-dep oldadm olddep; do groupdel "$u" 2>/dev/null || true; done
+    for u in fieldop acme-admin acme-dep oldadm olddep admin wheel; do groupdel "$u" 2>/dev/null || true; done
     rm -f /var/lib/systemd/linger/fieldop /etc/ssh/sshd_config.d/*field-account* /var/lib/systemd/linger/acme-dep /var/lib/systemd/linger/olddep /etc/ssh/sshd_config.d/50-opsadmin.conf* /etc/ssh/sshd_config.d/10-test.conf
     restore "$T/sshd_config.orig" /etc/ssh/sshd_config
     common_teardown
@@ -294,6 +294,18 @@ deploy_stubs() {
         [ "$status" -ne 0 ]
         [[ "$output" == *"$g"* ]]
         gpasswd -d fieldop "$g"
+    done
+}
+
+@test "field-account deploy:名稱是 sudo 規則會用到的群組名時拒絕" {
+    deploy_stubs
+    for u in admin wheel; do
+        getent group "$u" >/dev/null && continue
+        run s add --user "$u" --pubkey "$T/key.pub"
+        echo "$output"
+        [ "$status" -ne 0 ]
+        ! id "$u" 2>/dev/null || false
+        ! getent group "$u" >/dev/null || false
     done
 }
 
