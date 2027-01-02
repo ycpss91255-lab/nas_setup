@@ -216,6 +216,20 @@ CRON
     [ ! -e "$S/crontab.calls" ]
 }
 
+@test "install-perm-check:重裝前就開著舊腳本的人改不到新腳本" {
+    install_setup
+    T="$S/inst"
+    mkdir -m 700 "$T"
+    : > "$T/perm-check.sh"
+    chmod 777 "$T/perm-check.sh"
+    exec 8>> "$T/perm-check.sh"
+    run bash "$I" "$T" 192.0.2.10
+    [ "$status" -eq 0 ]
+    printf 'tampered\n' >&8
+    exec 8>&-
+    cmp "$T/perm-check.sh" "${BATS_TEST_DIRNAME}/../perm-check.sh"
+}
+
 @test "install-perm-check:缺少參數時失敗" {
     install_setup
     run bash "$I" "$S/inst"
