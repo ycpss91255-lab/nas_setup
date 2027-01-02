@@ -456,7 +456,7 @@ check "setup remove 執行成功" compose run --rm --no-deps setup python -u /op
 zcheck snapshot > "$WORK/after.json"
 check "移除後完整設定與首次套用前相同" diff -u "$WORK/before.json" "$WORK/after.json"
 
-zsetup() { compose run --rm --no-deps -e LDAP_HOST=ldap.example.test setup python -u /opt/zabbix/zabbix-setup.py "$@" 2>&1; }
+zsetup() { compose run --rm --no-deps -e LDAP_HOST=ldap.example.test -e LDAP_BIND_USER=reader setup python -u /opt/zabbix/zabbix-setup.py "$@" 2>&1; }
 compose stop provision >/dev/null 2>&1
 printf 'admins test-admins super\nlab lab-wifi node-.*\n' > "$Z/access"
 check "LDAP 還原：用實際的 LDAP 套用舊設定" zsetup

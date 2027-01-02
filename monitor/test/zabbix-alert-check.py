@@ -198,7 +198,8 @@ def snapshot(auth):
                                     "selectHosts": ["host"],
                                     "selectDependencies": ["description"]}, auth)
     data["trigger"] = [{"hosts": [h["host"] for h in t["hosts"]], "description": t["description"],
-                        "status": t["status"], "dependencies": t["dependencies"]} for t in triggers]
+                        "status": t["status"],
+                        "dependencies": sorted(d["description"] for d in t["dependencies"])} for t in triggers]
     for dashboard in data["dashboard"]:
         for page in dashboard["pages"]:
             for widget in page["widgets"]:
