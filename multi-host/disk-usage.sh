@@ -70,8 +70,8 @@ inner_binds() {
 
 walk() {
     local rootless=/var/lib/rootless-docker dir uid root path list dev fsroot type target rc
-    local -a homes=() skip=() excluded=() mounts=() roots=(/) prune=() sources=() inner=()
-    local -A device=() origin=() done_root=()
+    local -a homes=() skip=() excluded=() mounts=() roots=(/) prune=() sources=() inner=() owned=()
+    local -A device=() origin=() done_device=()
     list="$(findmnt -rn -o MAJ:MIN,FSROOT,FSTYPE,TARGET)" || { echo F; return; }
     while read -r dev fsroot type target; do
         target="$(printf '%b' "$target")"
@@ -101,6 +101,7 @@ walk() {
         on_local_disk "$dir" || rc=$?
         [ "$rc" -ne 2 ] || echo F
         [ "$rc" -eq 0 ] || continue
+        owned+=("$dir")
         inner_binds "$dir"
         scan r "${dir##*/}" "$dir" "${inner[@]}"
     done
@@ -108,16 +109,17 @@ walk() {
     skip=("${homes[@]}" "${excluded[@]}")
     for path in "${mounts[@]}"; do
         [ "${origin[$path]}" != / ] || continue
-        for dir in "${skip[@]}"; do
+        for dir in "${skip[@]}" "${owned[@]}"; do
             [[ "$dir" != "$path" && "$dir" != "$path"/* ]] || { sources+=("$path"); break; }
         done
     done
     for root in "${roots[@]}"; do
-        [ -z "${done_root[$root]:-}" ] || continue
-        done_root[$root]=1
         for path in "${excluded[@]}"; do
             [[ "$root" != "$path" && "$root" != "$path"/* ]] || continue 2
         done
+        dev="${device[$root]:-$root}"
+        [ -z "${done_device[$dev]:-}" ] || continue
+        done_device[$dev]=1
         prune=()
         for path in "${skip[@]}"; do prune+=(-path "$(literal "$path")" -prune -o); done
         for path in "${mounts[@]}"; do
