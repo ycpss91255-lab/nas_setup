@@ -49,6 +49,20 @@ mh_run --grace 2 -- task a || rc=$?
 SH
 }
 
+@test "漏收第一次 TERM 的指令到寬限時間再收一次，收尾照常執行" {
+    library <<'SH'
+task() {
+    trap 'echo done > cleaned' EXIT
+    bash -c 'n=0; trap "n=\$((n+1)); ((n<2)) || exit 0" TERM; echo ready > ready; while :; do sleep .05; done'
+}
+parent=$BASHPID
+( until [[ -s ready ]]; do sleep .02; done; kill -TERM "$parent" ) &
+rc=0
+mh_run --grace 2 -- task a || rc=$?
+[[ $rc == 143 && ${MH_STATE[a]} == stopped && $(cat cleaned) == done ]]
+SH
+}
+
 @test "共用設定依序寫入，鎖逾時回傳 75，背景程序不持有鎖" {
     library <<'SH'
 write() {
