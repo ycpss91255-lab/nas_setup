@@ -297,3 +297,10 @@ both() { inst --shared lab-share:nas-lab-share --shared public-share:nas-public-
     [ "$status" -ne 0 ]
     [ ! -e /etc/nas-folders-groups.conf ]
 }
+
+@test "install-nas-folders:- 開頭的群組名稱會被 getent 當成選項,要拒絕" {
+    three
+    run both --shared-group lab-share:--version
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/nas-folders-groups.conf ]
+}

@@ -102,3 +102,24 @@ links() { (cd /home/a.lin && for l in nas-lab-share nas-public-share nas-share; 
     login a.lin
     [ "$(links)" = "nas-lab-share nas-public-share nas-share " ]
 }
+
+@test "登入:群組查詢卡住時逾時當成查不到,只查一次,其他連結照常建立" {
+    group_env
+    ln -s "$S/nas/lab-share" /home/a.lin/nas-lab-share
+    sed -i "s|exec /usr/bin/getent group \"\$4\"|echo x >> $S/lookups; sleep 30|" "$S/bin/getent"
+    groups_of "lab-share lgrp-other"
+    SECONDS=0
+    login a.lin
+    [ "$SECONDS" -lt 10 ]
+    [ "$(wc -l < "$S/lookups")" -eq 1 ]
+    [ "$(links)" = "nas-lab-share nas-public-share " ]
+}
+
+@test "登入:群組查詢回傳的內容沒有 GID 時維持原狀" {
+    group_env
+    ln -s "$S/nas/lab-share" /home/a.lin/nas-lab-share
+    sed -i 's|exec /usr/bin/getent group "$4"|echo "getent (GNU libc) 2.43"; exit|' "$S/bin/getent"
+    groups_of "lab-share lgrp-other"
+    login a.lin
+    [ "$(links)" = "nas-lab-share nas-public-share " ]
+}
