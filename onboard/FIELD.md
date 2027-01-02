@@ -53,6 +53,9 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 建立或更新(可以重複執行，`authorized_keys` 換成指定的公鑰，舊的 key 不留)。密碼用來 sudo 和主控台登入:一台時會在終端機詢問，多台時用 `--password-file`。
 
+- 建帳號時主機還沒裝 docker 的話，管理帳號不會在 docker 群組。裝好 docker 後要加，重跑一次 `add`。
+- 帳號不存在、但家目錄已經存在時，`add` 會拒絕，不沿用裡面的檔案。先確認內容並搬走或刪除那個目錄，再重跑。
+
 ```bash
 bash onboard/field-account.sh add --role admin --user <管理帳號> --pubkey field-admin-key.pub --password-file <密碼檔> --host <主機1> --host <主機2> --sudo-pw-file <sudo密碼檔>
 ```
