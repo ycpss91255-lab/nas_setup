@@ -193,6 +193,29 @@ CRON
     [ ! -e "$S/crontab.calls" ]
 }
 
+@test "install-perm-check:目的檔是 symlink 或別人擁有時不安裝" {
+    install_setup
+    for f in perm-check.sh perm-check.conf perm-items.conf; do
+        T="$S/link-$f"
+        mkdir -m 700 "$T"
+        printf 'keep\n' > "$S/target-$f"
+        chmod 640 "$S/target-$f"
+        ln -s "$S/target-$f" "$T/$f"
+        run bash "$I" "$T" 192.0.2.10
+        [ "$status" -ne 0 ]
+        [ "$(cat "$S/target-$f")" = keep ]
+        [ "$(stat -c %a "$S/target-$f")" = 640 ]
+        T="$S/other-$f"
+        mkdir -m 700 "$T"
+        : > "$T/$f"
+        chown 65534 "$T/$f"
+        run bash "$I" "$T" 192.0.2.10
+        [ "$status" -ne 0 ]
+        [ "$(ls -A "$T")" = "$f" ]
+    done
+    [ ! -e "$S/crontab.calls" ]
+}
+
 @test "install-perm-check:缺少參數時失敗" {
     install_setup
     run bash "$I" "$S/inst"
