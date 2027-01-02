@@ -367,3 +367,12 @@ PY
     run sh "$BATS_TEST_DIRNAME/../host-probe.sh"
     [[ $output == *$'udp_open\t32768-60999'* ]]
 }
+
+@test "build 依主機有沒有自動解除排程寫使用者上限" {
+    build
+    grep -q '自動解除、上線時套回\*\*尚未生效' "$T/out/lab/README.md"
+    printf 'limit_auto\tenabled\n' >> "$T/facts/node-a"
+    build
+    grep -q 'node-a：CI 下線後自動解除' "$T/out/lab/README.md"
+    grep -q 'node-a：CI 下線後自動解除' "$T/out/admin/README.md"
+}

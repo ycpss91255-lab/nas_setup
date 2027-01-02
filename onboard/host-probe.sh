@@ -48,6 +48,7 @@ elif one nft list table inet lab_ports | grep -q .; then p ports lab_ports
 elif one ufw status | grep -q '^Status: active'; then p ports ufw
 else p ports open; fi
 p udp_open "$(one nft list chain inet lab_ports pre | sed -n 's/^[[:space:]]*udp dport \([0-9][0-9]*-[0-9][0-9]*\) accept$/\1/p')"
+p limit_auto "$(one systemctl is-enabled ci-user-limit.timer)"
 p docker_system "$(one systemctl is-active docker)"
 if [ -f /etc/profile.d/rootless-docker.sh ]; then p rootless yes; else p rootless no; fi
 p auto_upgrade "$(one apt-config dump APT::Periodic::Unattended-Upgrade --format '%v')"

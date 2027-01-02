@@ -218,12 +218,14 @@ def account(group, names, facts):
     sudo = [n for n in names if group in groups_of(facts[n], "sudo")]
     login = ("- NAS、主機、Wi-Fi 用同一組帳號密碼。\n"
              "- 改密碼在 NAS 網頁：右上角帳號 → 登入與安全性 → 密碼。主機上的 `passwd` 不能改。改完要更新裝置上存的 Wi-Fi 密碼。\n"
-             "- 密碼多次打錯會被鎖。忘記密碼不要一直試，找管理員重設。")
+             "- 短時間密碼打錯多次，那台裝置會被暫時封鎖。忘記密碼不要一直試，找管理員重設。")
     rights = (f"- 能用 sudo 的主機：{'、'.join(sudo) or '沒有'}。\n"
               "- 能登入哪些主機、能不能 sudo，由所屬群組決定，在主機上用 `id` 看自己的群組。\n"
               "- 群組有變動，下次登入生效。需要裝系統套件或加權限找管理員。")
-    offline = ("主機連不到 NAS 時，從你上次在**那台**、連得到 NAS 時登入成功起算 30 天內仍可登入（密碼與 SSH key 同一期限，"
-               "用密碼登入要在那台用密碼登入過）。離線登入不會延長期限。沒在那台登入過的人，要等 NAS 恢復。")
+    offline = ("主機連不到 NAS 時，之前在**那台**、連得到 NAS 時登入過才進得去，期限 30 天，離線登入不會延長。\n\n"
+               "- 用密碼登入：從上次在那台**用密碼**登入起算。\n"
+               "- 用 SSH key 登入：從上次在那台用密碼或 key 登入起算（取較新的）。\n"
+               "- 沒在那台登入過的人，要等 NAS 恢復。")
     return [("帳號與密碼", login), ("權限與 sudo", rights), ("NAS 斷線時登入", offline)]
 
 
@@ -231,6 +233,13 @@ GPU_NAMING = ("多張 GPU 的命名規範是 `x86-gpu-<每張最低記憶體 GB>
               "張數兩張以上才寫，多卡一定要寫記憶體；單卡是 `x86-gpu-16`，不挑記憶體是 `x86-gpu`。\n\n"
               "- 多卡**未啟用**：目前沒有兩張卡的機器，沒有實測。\n"
               "- 不挑記憶體的 `x86-gpu` 目前沒有開，用上表列出的名稱。")
+
+
+def limit_note(names, facts):
+    auto = [n for n in names if one(facts[n], "limit_auto") == "enabled"]
+    if not auto:
+        return "CI 下線時自動解除、上線時套回**尚未生效**。"
+    return f"{'、'.join(auto)}：CI 下線後自動解除上限（有工作時等跑完），上線後套回。其他主機不會自動變動。"
 
 
 def labels(runners, every=False):
@@ -257,7 +266,7 @@ def user_doc(label, group, names, facts, nodes, runners, domain, port_note, uses
     limits = (resource_table(names, facts, nodes) + "\n\n"
               "- 記憶體上限是**那台主機上所有登入者加起來**的用量，不是每人一份。超過時自己的程式可能被結束。\n"
               "- CPU 沒有硬上限時，和 CI 依權重分配，CI 忙碌時可能變慢。\n"
-              "- 上限是替 CI 保留資源。CI 下線時自動解除、上線時套回**尚未生效**，目前由管理員手動解除。\n"
+              f"- 上限是替 CI 保留資源。{limit_note(names, facts)}\n"
               "- CI 欄位是收集當天的狀態，會隨管理員調整。")
     ranges = sorted({one(facts[n], "ports") for n in names
                      if re.fullmatch(r"[\d,-]+", one(facts[n], "ports"))})
@@ -282,7 +291,7 @@ def user_doc(label, group, names, facts, nodes, runners, domain, port_note, uses
     docker = (f"- 有自己的 docker（rootless，不用 sudo）：{'、'.join(docker_hosts) or '沒有'}。\n"
               "- 系統的 docker 連不上，是正常的。\n\n"
               + code("docker run --rm hello-world")
-              + "\n\n清理自己的映像和建置快取：\n\n" + code("docker-clean"))
+              + "\n\n清理建置快取和沒有名稱、也沒在用的映像：\n\n" + code("docker-clean"))
     usage = [("連線", connect), ("docker", docker)]
     gpu_hosts = [n for n in names if nvidia(facts[n])]
     if gpu_hosts:
@@ -362,16 +371,20 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_no
     onboard = ("看 `onboard/README.md`「一個指令上線」。\n\n"
                + code("bash onboard/new-host.sh --class <類別> --login <安裝帳號> <名稱> <MAC> --dry-run",
                       "bash onboard/new-host.sh --class <類別> --login <安裝帳號> <名稱> <MAC>"))
-    drain = ("下線只擋新的工作，執行中的跑完。手冊是 `ci_cluster` 的 `doc/host-state.md`。"
-             "**腳本目前在管理工作站的 `ci_cluster` 分支，尚未合併**。沒加 `--run` 只預覽。\n\n"
+    drain = ("下線只擋新的工作，執行中的跑完。**腳本目前在管理工作站的 `ci_cluster` 本機分支，尚未推送**，"
+             "要用含固定分配模式的分支（舊分支讀不懂設定檔）。手冊是 `doc/host-state.md`。沒加 `--run` 只預覽。\n\n"
              + code("script/deploy-cluster.sh status",
                     "script/deploy-cluster.sh offline <主機> --reason \"維修\" --run",
                     "script/deploy-cluster.sh online <主機> --run")
-             + "\n\n使用者上限目前不會跟著下線解除（自動解除與套回**尚未生效**），要手動執行：\n\n"
-             + code("script/deploy-cluster.sh reserve <主機> --default --run"))
+             + f"\n\n使用者上限：{limit_note(names, facts)}\n\n"
+               "- `online` 時使用者用量超過上限九成會拒絕，主機維持下線。\n"
+               "- 不要用 `reserve --default` 暫時解除：它會移除該台的設定，上線後不會套回。\n"
+               "- 只停 k3s 服務不算下線，上限不會解除。")
     welcome = ("1. 建帳號時 LDAP 有填信箱，歡迎信會自動寄出（NAS 上的 `welcome-mail` 服務）。"
                "補寄見 `welcome-mail/README.md`「手動寄信」，先加 `--dry-run`。\n"
-               "2. 取得裝置的 Wi-Fi MAC 後加進白名單（第一次使用先照 `radius/README.md` 設定）：\n\n"
+               "2. 帳號加入 Wi-Fi 群組，否則連不上：\n\n"
+               + code("bash ldap/ldap-user.sh --nas <NAS> --domain <LDAP 網域> group-add --group \"<Wi-Fi 群組>\" --user <帳號>")
+               + "\n\n3. 取得裝置的 Wi-Fi MAC 後加進白名單（第一次使用先照 `radius/README.md` 設定）：\n\n"
                + code("bash radius/wifi-allow.sh add <MAC> \"<裝置名稱>\" <帳號>"))
     network = ("主機的固定 IP 與名稱由 NAS 管理，主機本身不設固定 IP。在接實驗室網段的管理電腦執行，"
                "說明見 `network/add-host.md`。\n\n"
