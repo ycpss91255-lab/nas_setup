@@ -111,6 +111,15 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-user reader --bi
     grep -q '^-T nas-from-conf$' "$T/log/ssh-first"
 }
 
+@test "init-nas-home:設定檔的值頭尾有空白時照去掉空白後讀" {
+    printf 'NAS_SSH= nas-from-conf \nSCAN_USER= cfg-reader \r\n' > "$T/site.conf"
+    run bash /repo/ldap/init-nas-home.sh --config "$T/site.conf" --bind-pw-file "$T/pw" --user alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'cfg-reader' "$T/log/ssh-args"
+    grep -q '^-T nas-from-conf$' "$T/log/ssh-first"
+}
+
 @test "init-nas-home:命令列參數優先於設定檔" {
     printf 'NAS_SSH=nas-from-conf\nSCAN_USER=cfg-reader\n' > "$T/site.conf"
     run bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" --config "$T/site.conf" --bind-user cli-reader --user alice
