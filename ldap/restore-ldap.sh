@@ -213,6 +213,7 @@ client() {
                 uuid=${found##*entryUUID: }
                 uuid=${uuid%%$'\n'*}
                 [[ $uuid =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+                [[ -f done ]] || return 1
                 printf '%s\t%s\t%s\n' "$uuid" "$line" "$dn" >> done
                 : > attempted
             done < input ;;
@@ -255,15 +256,17 @@ stop_import() {
                     fi
                 done
                 if (( !busy )); then
-                    if [[ -f $1/done ]]; then sed "s/^/done /" "$1/done"; fi
-                    if [[ -f $1/attempted ]]; then sed "s/^/attempted /" "$1/attempted"; fi
+                    lost=0
+                    for name in done attempted; do
+                        if [[ -f $1/$name ]]; then sed "s/^/$name /" "$1/$name"; else lost=$2; fi
+                    done
                     rm -rf -- "$1"
-                    exit
+                    exit "$lost"
                 fi
                 sleep 0.05
             done
             exit 1
-        ' bash "$import_dir" > "$work/record" || return 1
+        ' bash "$import_dir" "$pending" > "$work/record" || return 1
         sed -n 's/^done //p' "$work/record" > "$work/done"
         sed -n 's/^attempted //p' "$work/record" > "$work/attempted"
         import_dir=''
@@ -411,7 +414,7 @@ if [[ $action == here ]]; then
         : > "$work/active"
     else
         import_dir=$(docker exec "$target" mktemp -d /dev/shm/restore-ldap.XXXXXXXX)
-        docker exec "$target" touch "$import_dir/active"
+        docker exec "$target" touch "$import_dir/done" "$import_dir/attempted" "$import_dir/active"
     fi
     pending=1
     request add &
