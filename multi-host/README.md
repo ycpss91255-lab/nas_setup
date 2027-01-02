@@ -138,7 +138,7 @@ bash multi-host/disk-usage.sh --hosts-file hosts --user <管理帳號> --passwor
 | rootless Docker | `/var/lib/rootless-docker/<使用者編號>` | 目錄名稱的編號 |
 | 其他 | 本機磁碟上其他位置的檔案 | 檔案擁有者，含 subuid 範圍 |
 
-另外列出每位使用者在全部主機的合計，同名帳號視為同一人。管理端需要 `column`（套件 `bsdextrautils`）。「其他」按檔案擁有者算，放在系統目錄的個人快取也會算進去。
+另外列出每位使用者在全部主機的合計，同名帳號視為同一人。「其他」按檔案擁有者算，放在系統目錄的個人快取也會算進去。
 
 **沒有算的**
 

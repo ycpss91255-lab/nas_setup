@@ -99,9 +99,11 @@ walk() {
         prune=()
         for path in "${skip[@]}"; do prune+=(-path "$(literal "$path")" -prune -o); done
         for path in "${mounts[@]}"; do
-            if [ "$path" != "$root" ] && [ "${device[$path]}" = "${device[$root]:-}" ]; then
-                prune+=(-path "$(literal "$path")" -prune -o)
-            fi
+            [ "$path" != "$root" ] && [ "${device[$path]}" = "${device[$root]:-}" ] || continue
+            for dir in "${skip[@]}"; do
+                [[ "$path" != "$dir"/* ]] || continue 2
+            done
+            prune+=(-path "$(literal "$path")" -prune -o)
         done
         scan o %U "$root" "${prune[@]}"
     done
@@ -154,6 +156,33 @@ collect() {
 
 size() { numfmt --to=iec-i --suffix=B --round=nearest "$1"; }
 
+width() {
+    local LC_ALL=C.UTF-8 ascii
+    ascii="${1//[![:ascii:]]/}"
+    echo $((${#1} * 2 - ${#ascii}))
+}
+
+align() {
+    local -a lines=() cells widths=()
+    local line i w
+    mapfile -t lines
+    for line in "${lines[@]}"; do
+        IFS=$'\t' read -r -a cells <<< "$line"
+        for i in "${!cells[@]}"; do
+            w="$(width "${cells[i]}")"
+            [ "$w" -le "${widths[i]:-0}" ] || widths[i]=$w
+        done
+    done
+    for line in "${lines[@]}"; do
+        IFS=$'\t' read -r -a cells <<< "$line"
+        for i in "${!cells[@]}"; do
+            printf '%s' "${cells[i]}"
+            [ "$i" -eq $((${#cells[@]} - 1)) ] || printf '%*s' $((widths[i] - $(width "${cells[i]}") + 2)) ''
+        done
+        echo
+    done
+}
+
 report() {
     local host user h r o total bad failed='' partial=''
     local -A sum=()
@@ -168,7 +197,7 @@ report() {
             rows+=$'\n'"$host"$'\t'"$user"$'\t'"$(size "$h")"$'\t'"$(size "$r")"$'\t'"$(size "$o")"$'\t'"$(size "$total")"
         done < <(awk -F '\t' -v OFS='\t' '$1 == "DU" { printf "%.0f\t%s\t%s\t%s\t%s\n", $3 + $4 + $5, $2, $3, $4, $5 }' "$MH_LOG_DIR/$host.log" | sort -t $'\t' -k1,1nr -k2,2)
     done
-    LC_ALL=C.UTF-8 column -t -s $'\t' <<< "$rows"
+    align <<< "$rows"
     if [ ${#sum[@]} -gt 0 ]; then
         echo
         {
@@ -176,7 +205,7 @@ report() {
             echo
             for user in "${!sum[@]}"; do printf '%s\t%s\n' "${sum[$user]}" "$user"; done | sort -t $'\t' -k1,1nr -k2,2 |
                 while IFS=$'\t' read -r total user; do printf '%s\t%s\n' "$user" "$(size "$total")"; done
-        } | LC_ALL=C.UTF-8 column -t -s $'\t'
+        } | align
     fi
     echo
     say "Local disks only: home folders on the NAS and system-owned data (system Docker, k3s) are not counted." \
@@ -211,7 +240,6 @@ main() {
         esac
     done
     [[ " ${args[*]} " == *" --hosts"* ]] || { usage >&2; return 2; }
-    command -v column > /dev/null || { say "This tool needs the column command (package bsdextrautils)" "需要 column 指令(套件 bsdextrautils)" >&2; return 1; }
     self="$(readlink -f "${BASH_SOURCE[0]}")"
     root="$(dirname "$self")"
     source "$root/multi-host.sh" || return 1
