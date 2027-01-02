@@ -32,12 +32,39 @@ py=/usr/local/Python3/bin/python3
 exec 9>>expiry-reminder.lock
 "$py" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 
+marker=expiry-reminder.empty
+now="${EXPIRY_TODAY:-$(date +%F)} $(date +%H:%M)"
+valid=0
+
+send_recovery() {
+    local since back
+    since=$(sed -n 1p "$marker")
+    back=$(sed -n 's/^back //p' "$marker")
+    if [[ -z $back ]]; then
+        back=$now
+        printf 'back %s\n' "$back" >> "$marker"
+    fi
+    if send_reminder "Expiry reminder: the item list is back (missing or empty since $since, recovered $back)."; then
+        rm -f "$marker"
+    fi
+}
+
+if [[ -e $marker && -n $(sed -n '/^back /p' "$marker") ]]; then
+    send_recovery
+fi
+if [[ ! -f expiry-items.conf ]] || ! exec 8< expiry-items.conf; then
+    exec 8< /dev/null
+fi
 while IFS= read -r line || [[ -n $line ]]; do
     [[ $line == \#* || $line != *'|'* ]] && continue
     name=${line%%|*}
     expiry=${line#*|}
     [[ $name =~ [^[:space:]] ]] || continue
     seconds=$(date_seconds "$expiry") || continue
+    if (( ! valid )); then
+        valid=1
+        [[ ! -e $marker ]] || send_recovery
+    fi
     days=$(( (seconds - today) / 86400 ))
 
     for threshold in 30 15; do
@@ -68,4 +95,13 @@ PY
             fi
         fi
     done
-done < expiry-items.conf
+done <&8
+
+if [[ $valid == 0 ]]; then
+    [[ -e $marker ]] || printf '%s\n' "$now" > "$marker"
+    sed -i '/^back /d' "$marker"
+    if [[ -z $(sed -n '/^sent$/p' "$marker") ]] &&
+        send_reminder 'Expiry reminder: the item list is missing or empty.'; then
+        echo sent >> "$marker"
+    fi
+fi

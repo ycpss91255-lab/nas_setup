@@ -38,6 +38,125 @@ run_on() {
 
 sent() { grep -c 'expiry-reminder: ' "$S/syslog" || true; }
 
+recoveries() {
+    grep -Ec '^<27>.* expiry-reminder: Expiry reminder: the item list is back \(missing or empty since [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}, recovered [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\)\.$' "$S/syslog" || true
+}
+
+recovered() {
+    grep -q "the item list is back (missing or empty since $1 [0-9:]*, recovered $2 [0-9:]*)" "$S/syslog"
+}
+
+list_errors() {
+    grep -c '^<27>.* expiry-reminder: Expiry reminder: the item list is missing or empty\.$' "$S/syslog" || true
+}
+
+@test "expiry-reminder:清單不存在只送一次 Err，恢復時再送一次含兩個時間，再遺失才重送" {
+    run_on 2030-01-01
+    [ "$(list_errors)" -eq 1 ]
+    run_on 2030-01-02
+    [ "$(sent)" -eq 1 ]
+    items 'later-item|2030-06-01'
+    run_on 2030-01-03
+    [ "$(sent)" -eq 2 ]
+    [ "$(recoveries)" -eq 1 ]
+    recovered 2030-01-01 2030-01-03
+    run_on 2030-01-03
+    [ "$(sent)" -eq 2 ]
+    rm "$D/expiry-items.conf"
+    run_on 2030-01-04
+    [ "$(list_errors)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
+}
+
+@test "expiry-reminder:連結斷掉只送一次 Err，還原檔案後可再次偵測" {
+    ln -s "$S/expiry-items.conf" "$D/expiry-items.conf"
+    run_on 2030-01-01
+    [ "$(list_errors)" -eq 1 ]
+    run_on 2030-01-02
+    [ "$(sent)" -eq 1 ]
+    items 'past-item|2029-12-31'
+    run_on 2030-01-03
+    [ "$(sent)" -eq 2 ]
+    recovered 2030-01-01 2030-01-03
+    rm "$S/expiry-items.conf"
+    run_on 2030-01-04
+    [ "$(list_errors)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
+}
+
+@test "expiry-reminder:只有註解、空行與無效項目時只送一次 Err" {
+    items '#example-item|2030-01-31' '' 'no-date' 'bad-item|2030-02-30' '  |2030-01-31'
+    run_on 2030-01-01
+    [ "$(list_errors)" -eq 1 ]
+    run_on 2030-01-02
+    [ "$(sent)" -eq 1 ]
+}
+
+@test "expiry-reminder:恢復通知送不出去時保留發生時間，下次補送一次" {
+    run_on 2030-01-01
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    [ "$(recoveries)" -eq 0 ]
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-03
+    [ "$(recoveries)" -eq 1 ]
+    recovered 2030-01-01 2030-01-02
+    run_on 2030-01-04
+    [ "$(sent)" -eq 2 ]
+}
+
+@test "expiry-reminder:遺失通知送不出去時保留第一次發生時間" {
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-01
+    [ "$(sent)" -eq 0 ]
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    [ "$(list_errors)" -eq 1 ]
+    items 'later-item|2030-06-01'
+    run_on 2030-01-03
+    recovered 2030-01-01 2030-01-03
+    [ "$(sent)" -eq 2 ]
+}
+
+@test "expiry-reminder:遺失通知還沒送出就恢復，仍寄含兩個時間的恢復通知" {
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-01
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    items 'later-item|2030-06-01'
+    run_on 2030-01-02
+    recovered 2030-01-01 2030-01-02
+    [ "$(sent)" -eq 1 ]
+}
+
+@test "expiry-reminder:恢復通知未送出時清單又遺失，先補恢復通知再報新的遺失" {
+    run_on 2030-01-01
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    rm "$D/expiry-items.conf"
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-03
+    recovered 2030-01-01 2030-01-02
+    [ "$(list_errors)" -eq 2 ]
+    [ "$(sent)" -eq 3 ]
+}
+
+@test "expiry-reminder:恢復通知送不出去期間清單再遺失，併成同一次，恢復時間用最後一次" {
+    run_on 2030-01-01
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5599/' "$D/expiry-reminder.conf"
+    run_on 2030-01-02
+    rm "$D/expiry-items.conf"
+    run_on 2030-01-03
+    items 'later-item|2030-06-01'
+    sed -i 's/^SYSLOG_PORT=.*/SYSLOG_PORT=5515/' "$D/expiry-reminder.conf"
+    run_on 2030-01-04
+    recovered 2030-01-01 2030-01-04
+    [ "$(recoveries)" -eq 1 ]
+    [ "$(sent)" -eq 2 ]
+}
+
 @test "expiry-reminder:剩 30 天寄一封 Err,同一天和隔天重跑不再寄" {
     items 'example-item|2030-01-31'
     run_on 2030-01-01
@@ -105,14 +224,16 @@ sent() { grep -c 'expiry-reminder: ' "$S/syslog" || true; }
     [ "$(sent)" -eq 1 ]
     items '#example-item|2030-01-31'
     run_on 2030-01-02
+    [ "$(list_errors)" -eq 1 ]
     items 'example-item|2030-01-31'
     run_on 2030-01-03
-    [ "$(sent)" -eq 1 ]
+    [ "$(sent)" -eq 3 ]
+    [ "$(recoveries)" -eq 1 ]
     items 'other-item|2030-06-01'
     run_on 2030-01-04
     items 'example-item|2030-01-31'
     run_on 2030-01-05
-    [ "$(sent)" -eq 1 ]
+    [ "$(sent)" -eq 3 ]
 }
 
 @test "expiry-reminder:多個項目各自計算" {
@@ -204,6 +325,9 @@ STUB
 
 install_setup() {
     I="${BATS_TEST_DIRNAME}/../install-expiry-reminder.sh"
+    L="$D/expiry-items.conf"
+    F="$S/share/expiry-items.conf"
+    mkdir "$S/share"
     export EXPIRY_CRONTAB="$S/crontab"
     printf '0 3 * * * /bin/true\n* * * * * /bin/true #nas_setup-mail-pause\n' > "$EXPIRY_CRONTAB"
     cat > "$S/bin/crontab" <<'CRON'
@@ -212,6 +336,129 @@ printf '%s\n' "$@" >> "$S/crontab.calls"
 CRON
     chmod +x "$S/bin/crontab"
     export S PATH="$S/bin:$PATH"
+}
+
+@test "install-expiry-reminder:新安裝建立空清單連結，排程只送一次 Err" {
+    cp "$D/expiry-reminder.conf" "$S/local.conf"
+    install_setup
+    run bash "$I" "$D" 192.0.2.10 "$F"
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$L")" = "$F" ]
+    [ -f "$F" ]
+    [ ! -s "$F" ]
+    cp "$S/local.conf" "$D/expiry-reminder.conf"
+    run_on 2030-01-01
+    [ "$(list_errors)" -eq 1 ]
+    run_on 2030-01-02
+    [ "$(sent)" -eq 1 ]
+}
+
+@test "install-expiry-reminder:搬移舊清單並設為 600，重跑保留內容與單一排程" {
+    install_setup
+    printf '# example\nexample-item|2030-01-31' > "$L"
+    chmod 644 "$L"
+    cp "$L" "$S/original"
+    for attempt in 1 2; do
+        run bash "$I" "$D" 192.0.2.10 "$F"
+        [ "$status" -eq 0 ]
+        [ "$(readlink "$L")" = "$F" ]
+        cmp "$S/original" "$F"
+        [ "$(stat -c %a "$F")" = 600 ]
+        [ "$(grep -c '#nas_setup-expiry-reminder$' "$EXPIRY_CRONTAB")" -eq 1 ]
+    done
+}
+
+@test "install-expiry-reminder:重建後直接連結已還原的清單" {
+    install_setup
+    printf 'example-item|2030-01-31\n' > "$F"
+    run bash "$I" "$D" 192.0.2.10 "$F"
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$L")" = "$F" ]
+    grep -qx 'example-item|2030-01-31' "$L"
+}
+
+@test "install-expiry-reminder:兩份清單不同時提示先合併且不修改任何檔案，合併後可安裝" {
+    install_setup
+    items 'old-item|2030-01-31'
+    printf 'other-item|2030-02-01\n' > "$F"
+    printf 'original\n' > "$D/expiry-reminder.sh"
+    cp -R "$D" "$S/before"
+    cp "$F" "$S/shared.before"
+    cp "$EXPIRY_CRONTAB" "$S/cron.before"
+    run bash "$I" "$D" 192.0.2.10 "$F"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ 不同|差異|[Dd]iffer|[Cc]onflict ]]
+    [[ "$output" =~ 合併|[Mm]erge ]]
+    [ ! -L "$L" ]
+    diff -r "$S/before" "$D"
+    cmp "$S/shared.before" "$F"
+    cmp "$S/cron.before" "$EXPIRY_CRONTAB"
+    [ ! -e "$S/crontab.calls" ]
+    cat "$L" >> "$F"
+    cp "$F" "$L"
+    run bash "$I" "$D" 192.0.2.10 "$F"
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$L")" = "$F" ]
+    grep -qx 'old-item|2030-01-31' "$L"
+    grep -qx 'other-item|2030-02-01' "$L"
+}
+
+@test "install-expiry-reminder:拒絕相對路徑與不存在的上層目錄，目錄補齊後可安裝" {
+    install_setup
+    cd "$S"
+    run bash "$I" "$D" 192.0.2.10 share/expiry-items.conf
+    [ "$status" -ne 0 ]
+    run bash "$I" "$D" 192.0.2.10 "$S/missing/expiry-items.conf"
+    [ "$status" -ne 0 ]
+    [ ! -e "$S/missing" ]
+    mkdir "$S/missing"
+    run bash "$I" "$D" 192.0.2.10 "$S/missing/expiry-items.conf"
+    [ "$status" -eq 0 ]
+}
+
+@test "install-expiry-reminder:第三參數在安裝目錄內就拒絕" {
+    install_setup
+    items 'example-item|2030-01-31'
+    cp "$L" "$S/original"
+    for name in expiry-items.conf expiry-reminder.conf expiry-reminder.empty; do
+        run bash "$I" "$D" 192.0.2.10 "$D/$name"
+        [ "$status" -ne 0 ]
+        cmp "$S/original" "$L"
+        [ ! -L "$L" ]
+    done
+}
+
+@test "install-expiry-reminder:搬移後建立符號連結失敗仍保有完整舊清單" {
+    install_setup
+    items 'example-item|2030-01-31'
+    cp "$L" "$S/original"
+    printf '#!/bin/bash\n[ "$1" != -s ] || exit 1\nexec /bin/ln "$@"\n' > "$S/bin/ln"
+    chmod +x "$S/bin/ln"
+    run bash "$I" "$D" 192.0.2.10 "$F"
+    [ "$status" -ne 0 ]
+    cmp "$S/original" "$L"
+    cmp "$S/original" "$F"
+}
+
+@test "install-expiry-reminder:建立連結失敗仍保有完整舊清單" {
+    install_setup
+    items 'example-item|2030-01-31' 'other-item|2030-02-01'
+    cp "$L" "$S/original"
+    printf '#!/bin/bash\ntouch "$S/ln.called"\nexit 1\n' > "$S/bin/ln"
+    chmod +x "$S/bin/ln"
+    run bash "$I" "$D" 192.0.2.10 "$F"
+    [ "$status" -ne 0 ]
+    [ -e "$S/ln.called" ]
+    cmp -s "$S/original" "$L" || cmp "$S/original" "$F"
+}
+
+@test "install-expiry-reminder:省略第三參數保留斷掉的連結，不建立空的目標檔" {
+    install_setup
+    ln -s "$F" "$L"
+    run bash "$I" "$D" 192.0.2.10
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$L")" = "$F" ]
+    [ ! -e "$F" ]
 }
 
 @test "install-expiry-reminder:重跑只有一條排程，保留其他排程與到期項目" {
