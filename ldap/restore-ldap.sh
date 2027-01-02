@@ -258,7 +258,7 @@ stop_import() {
                 if (( !busy )); then
                     lost=0
                     for name in done attempted; do
-                        if [[ -f $1/$name ]]; then sed "s/^/$name /" "$1/$name"; else lost=$2; fi
+                        if [[ -f $1/$name ]]; then sed "s/^/$name /" "$1/$name" || lost=1; else lost=$2; fi
                     done
                     rm -rf -- "$1"
                     exit "$lost"
