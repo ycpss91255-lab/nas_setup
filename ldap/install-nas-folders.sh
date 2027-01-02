@@ -407,12 +407,17 @@ group_allowed() {
 group_lookup() {
     [ -e "$GROUPS_CONF" ] || return 0
     [ -r "$GROUPS_CONF" ] || return 2
-    local f g line gid ids restricted=0 unknown=0
+    local f g line gid ids pg a restricted=0 unknown=0
     declare -gA GROUP_IDS
     while read -r f g; do
         [ "$f" = "$2" ] || continue
         restricted=1
-        [ -n "${GROUP_IDS[$1]+x}" ] || GROUP_IDS[$1]="$(timeout 2 id -G "$1")" || GROUP_IDS[$1]=""
+        if [ -z "${GROUP_IDS[$1]+x}" ]; then
+            GROUP_IDS[$1]=""
+            line="$(timeout 2 getent -s sss passwd "$1")" && IFS=: read -r _ _ _ pg _ <<< "$line" &&
+                line="$(timeout 2 getent -s sss initgroups "$1")" && read -r -a a <<< "$line" &&
+                [ "${#a[@]}" -ge 2 ] && GROUP_IDS[$1]="$pg ${a[*]:1}"
+        fi
         ids="${GROUP_IDS[$1]}"; [ -n "$ids" ] || return 2
         [ "$SECONDS" -lt 8 ] || { unknown=1; continue; }
         line="$(timeout 2 getent -s sss group "$g")" || { unknown=1; continue; }

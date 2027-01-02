@@ -6,7 +6,7 @@ setup() {
     common_setup
     stub apt-get
     stub systemctl "case \"\$1 \${@: -1}\" in 'stop '*.mount) m=\"\${@: -1}\"; sed -i \"\\#^\${m%.mount}\\\$#d\" $T/mounted ;; esac"
-    stub timeout 'case "$*" in *systemctl*|*getent*|*" id "*) shift; exec "$@" ;; esac; exit 0'
+    stub timeout 'case "$*" in *systemctl*|*getent*) shift; exec "$@" ;; esac; exit 0'
     stub systemd-escape 'echo "${@: -1}.${2#--suffix=}"'
     stub pam-auth-update 'echo "session optional pam_exec.so /usr/local/sbin/nas-folders-login" >> /etc/pam.d/common-session'
     stub umount "sed -i \"\\#^\${@: -1}\\\$#d\" $T/mounted"
