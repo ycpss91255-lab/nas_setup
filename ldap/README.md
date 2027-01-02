@@ -532,6 +532,14 @@ bash install-nas-folders.sh --nas <NAS_IP> --shared lab-share:nas-lab-share \
      --shared-group lab-share:<群組A> --shared-group lab-share:<群組B> --host <SSH_USER>@<HOST_IP>
 ```
 
+已經設定好資料夾的主機只更新群組時,只給 `--shared-group`,原本的掛載與對應(含自訂路徑)不變:
+
+```sh
+bash install-nas-folders.sh --nas <NAS_IP> --shared-group lab-share:<群組A> --host <SSH_USER>@<HOST_IP>
+```
+
+給了 `--shared`/`--personal` 就會以新的對應為準。`install-all.sh` 沒給這兩個參數時會帶它的預設對應,所以自訂過路徑的主機不要用它更新群組。`--nas` 要給和主機上 `/etc/nas-folders.conf` 相同的值,不同的值會改寫 fstab 並重新掛載。
+
 - 登入時只有列出的群組(任一即可)的成員,家目錄裡才有該共用資料夾的連結;指向同一資料夾的相容連結套用同一條件。沒有列的資料夾和個人家目錄不受影響。
 - **這不是權限控制**:掛載點仍看得到,手動建連結或直接走 `/mnt/nas/` 時,能不能打開由 NAS 權限決定。群組清單要和 NAS 上該資料夾的權限一致。
 - 非成員下次登入時移除已有、指向 `/mnt/nas/` 的同名連結。查不到群組時維持原狀,安裝和 `check` 會警告。
