@@ -598,10 +598,8 @@ enable_mkhomedir() {
     fi
 }
 
-write_key_check() {
-    log "SSH 公鑰的離線期限(和密碼同一個期限)"
-    install -d -m0755 "$(dirname "$KEY_CHECK")"
-    cat > "${KEY_CHECK}.new" <<'EOF'
+key_check_content() {
+    cat <<'EOF'
 #!/bin/bash -p
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -832,6 +830,12 @@ if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$now" ]; then
 fi
 exit 0
 EOF
+}
+
+write_key_check() {
+    log "SSH 公鑰的離線期限(和密碼同一個期限)"
+    install -d -m0755 "$(dirname "$KEY_CHECK")"
+    key_check_content > "${KEY_CHECK}.new"
     chmod 755 "${KEY_CHECK}.new"
     mv "${KEY_CHECK}.new" "$KEY_CHECK"
     cat > "${KEY_PROFILE}.new" <<EOF
