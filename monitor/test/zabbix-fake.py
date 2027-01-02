@@ -45,6 +45,12 @@ def fake_call(method, params, auth=None):
         desc = "Host down: no response for 3m"
         if method == "trigger.get" and params.get("filter", {}).get("description", desc) == desc:
             return [{"triggerid": "83", "description": desc}]
+    gpu_ids = json.loads(os.environ.get("FAKE_GPU_TEMPLATES", "{}"))
+    name = (params.get("filter") or {}).get("host")
+    if method == "template.get" and name in gpu_ids:
+        return [{"templateid": gpu_ids[name]}]
+    if method == "host.get" and os.environ.get("FAKE_HOSTS"):
+        return json.loads(os.environ["FAKE_HOSTS"])
     if method in ("template.get", "templategroup.get"):
         return [{"templateid": "10", "groupid": "1"}]
     if method == "role.get":
