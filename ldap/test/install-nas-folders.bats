@@ -278,3 +278,22 @@ both() { inst --shared lab-share:nas-lab-share --shared public-share:nas-public-
     run_on 0
     grep -qF -- '--shared-group lab-share:Grp\ B' "$T/log/remote"
 }
+
+@test "install-nas-folders:CFG_SHARED_GROUPS 有設時仍可 --remove-shared 該資料夾" {
+    three
+    sed 's/^CFG_SHARED_GROUPS=""/CFG_SHARED_GROUPS="lab-share:grp-a"/' /repo/ldap/install-nas-folders.sh > "$T/inst.sh"
+    run bash "$T/inst.sh" install --nas 192.0.2.10 --yes
+    [ "$status" -eq 0 ]
+    mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
+    run bash "$T/inst.sh" install --nas 192.0.2.10 --yes --remove-shared lab-share
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/nas-folders-groups.conf ]
+}
+
+@test "install-nas-folders:純數字的群組名稱會被 getent 當成 GID,要拒絕" {
+    three
+    run both --shared-group lab-share:12345
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/nas-folders-groups.conf ]
+}
