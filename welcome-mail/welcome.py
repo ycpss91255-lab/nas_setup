@@ -75,6 +75,9 @@ def deliver_mail(address, uid, name, **options):
 def send_mail(address, uid, name, url, password, expiry, *, sender_file, password_file, template):
     sender = sender_file.read_text().strip()
     subject, body = template.read_text().split("\n", 1)
+    prefix = os.environ.get("SUBJECT_PREFIX", "")
+    if prefix and not subject.startswith(prefix):
+        subject = f"{prefix} {subject}"
     message = EmailMessage()
     message["From"] = sender
     message["To"] = address
