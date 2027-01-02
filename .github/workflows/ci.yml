@@ -138,6 +138,8 @@ jobs:
         run: bash syslog-watch/test/run.sh
       - if: ${{ !cancelled() && steps.diff.outputs.login-watch != 'false' }}
         run: bash login-watch/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.port-policy != 'false' }}
+        run: bash port-policy/test/run.sh
 
   radius-macos:
     needs: changes
