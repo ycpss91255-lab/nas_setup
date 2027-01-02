@@ -239,6 +239,20 @@ CRON
     [ "$(cat "$T/perm-items.conf")" = 'example-item|640|/x' ]
 }
 
+@test "install-perm-check:暫存清單檔是 symlink 時不寫到指向的檔案" {
+    install_setup
+    T="$S/inst"
+    mkdir -m 700 "$T"
+    printf 'example-item|640|/x\n' > "$T/perm-items.conf"
+    printf 'keep\n' > "$S/target"
+    ln -s "$S/target" "$T/perm-items.conf.new"
+    run bash "$I" "$T" 192.0.2.10
+    [ "$status" -eq 0 ]
+    [ "$(cat "$S/target")" = keep ]
+    [ ! -L "$T/perm-items.conf" ]
+    [ "$(cat "$T/perm-items.conf")" = 'example-item|640|/x' ]
+}
+
 @test "install-perm-check:缺少參數時失敗" {
     install_setup
     run bash "$I" "$S/inst"
