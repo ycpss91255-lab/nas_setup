@@ -45,7 +45,7 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
-    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/local/bin/docker-clean /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
+    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/local/bin/docker-clean /usr/local/bin/lab-journal /etc/systemd/system/lab-journal.socket /etc/systemd/system/lab-journal@.service /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
     rm -f "$BOOT" /var/lib/systemd/linger/rlgone
     [ ! -e "$T/fake-flock" ] || rm -f /usr/sbin/flock
     rm -rf /run/rootless-docker
@@ -1393,4 +1393,20 @@ SH
     run s here
     [ "$status" -ne 0 ]
     [ -e /run/rootless-docker/removed ]
+}
+
+@test "rootless:here 一起裝 lab-journal,check 檢查它,remove 移除" {
+    run s here; echo "$output"
+    [ "$status" -eq 0 ]
+    [ -x /usr/local/bin/lab-journal ]; [ -f /etc/systemd/system/lab-journal.socket ]
+    run s check; echo "$output"
+    [[ "$output" == *"OK   /etc/systemd/system/lab-journal.socket"* ]]
+    rm -f /etc/systemd/system/lab-journal.socket
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG   /etc/systemd/system/lab-journal.socket"* ]]
+    s here
+    run s remove; echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /usr/local/bin/lab-journal ]; [ ! -e /etc/systemd/system/lab-journal.socket ]
 }
