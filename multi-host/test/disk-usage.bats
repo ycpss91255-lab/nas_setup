@@ -108,6 +108,25 @@ fake_findmnt() {
     [[ $output != *DU-END* ]]
 }
 
+@test "disk-usage:整個 /home 是 bind mount 時不重複算來源" {
+    dev="$(findmnt -n -o MAJ:MIN /)"
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || { "'"$(command -v findmnt)"'" "$@"; echo "'"$dev"' /srv/du ext4 /home"; exit 0; }'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    [ "$status" -eq 0 ]
+    [ "$(mib du-alice 5)" = 1 ]
+}
+
+@test "disk-usage:家目錄裡的 bind mount 不算在家目錄(由來源那邊算)" {
+    mkdir /home/du-bob/project
+    head -c 3145728 /dev/urandom > /home/du-bob/project/data
+    chown du-bob /home/du-bob/project/data
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || { "'"$(command -v findmnt)"'" "$@"; echo "250:3 /project ext4 /home/du-bob/project"; exit 0; }'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    rm -rf /home/du-bob/project
+    [ "$status" -eq 0 ]
+    [ "$(mib du-bob 3)" = 0 ]
+}
+
 @test "disk-usage:掛載清單或彙整失敗時不回報成功" {
     fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || exit 1'
     PATH="$T/bin:$PATH" run bash "$S" --collect
