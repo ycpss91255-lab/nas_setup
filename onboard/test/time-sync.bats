@@ -346,3 +346,18 @@ chrony_box() {
         ! calls | grep -q '^systemctl restart' || false
     done
 }
+
+@test "time-sync:LoadState 查詢失敗或 is-enabled 結束碼不是 0、1 時停止" {
+    chrony_box
+    cp /etc/chrony/chrony.conf "$T/before"
+    stub systemctl 'case "$1" in show) exit 4 ;; esac'
+    run s here --server 192.0.2.10
+    [ "$status" -ne 0 ]
+    [ ! -e "$STATE" ]
+    cmp "$T/before" /etc/chrony/chrony.conf
+    stub systemctl 'case "$1" in is-enabled) echo not-found; exit 4 ;; esac'
+    run s here --server 192.0.2.10 --impl timesyncd
+    [ "$status" -ne 0 ]
+    [ ! -e "$STATE/values/timesyncd-service" ]
+    [ ! -e /etc/systemd/timesyncd.conf.d/zz-nas.conf ]
+}
