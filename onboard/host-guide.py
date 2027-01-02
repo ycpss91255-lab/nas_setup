@@ -239,7 +239,7 @@ def limit_note(names, facts):
     auto = [n for n in names if one(facts[n], "limit_auto") == "enabled"]
     if not auto:
         return "CI 下線時自動解除、上線時套回**尚未生效**。"
-    return f"{'、'.join(auto)}：CI 下線後自動解除上限（有工作時等跑完），上線後套回。其他主機不會自動變動。"
+    return f"{'、'.join(auto)}：CI 下線後自動解除上限（有工作時等跑完），上線後套回。其他主機在收集當天還不會自動變動。"
 
 
 def labels(runners, every=False):
