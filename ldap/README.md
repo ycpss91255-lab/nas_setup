@@ -366,7 +366,7 @@ ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem
 - `remove`:改回 `allow`、拿掉 CA、`ldap.conf` 還原成第一次安裝前的內容,憑證出問題時的退路。
 - `install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh`、`ldap-user.sh` 一律驗證 NAS 憑證(`--tls-reqcert` 只收 `hard`、`demand`,預設 `hard`)。沒有實驗室 CA,或 CA 驗不過 NAS 憑證,就停下,不修改任何設定。
 - 上述腳本預設讀 `/etc/ssl/nas-ldap-ca.pem`。管理電腦要先做 `sudo bash ldap/install-ldap-ca.sh install --ca ca.pem --nas <NAS 名稱>`,或用環境變數 `LDAPTLS_CACERT` 指向 CA。
-- NAS 位址要用憑證裡有寫的名稱或 IP(建議用 NAS 的完整名稱);ssh 設定的別名會先換成 `HostName`,換出來的值也要在憑證裡。
+- NAS 位址要用憑證裡有寫的名稱或 IP(建議用 NAS 的完整名稱);`install-sssd-ldap.sh`、`cleanup-ldap-user.sh` 會把 ssh 設定的別名換成 `HostName`,換出來的值也要在憑證裡。
 - 從管理電腦一次設定多台(deploy)不支援 `--tls-cacert`,目標機器用 `/etc/ssl/nas-ldap-ca.pem`。
 - onboard 設定檔加 `LDAP_CA=<ca.pem 路徑>`、`TLS_REQCERT=hard`,新機器上線時自動做,見 [onboard](../onboard/README.md)。
 - 改之前每台主機要有能用的本機管理帳號,而且已經校時(時間不準時憑證檢查會失敗)。

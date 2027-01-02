@@ -152,6 +152,15 @@ check_ldap_ca() {
     [ -r "$(ldap_ca_file)" ] || die "讀不到 LDAP_CA:$(ldap_ca_file)"
 }
 
+needs_lab_ca() { [ -z "$(ldap_ca_file)" ] && [[ " ${todo[*]} " == *" ldap "* ]]; }
+
+no_lab_ca() {
+    case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+        zh*) printf '%s' "沒有設定 LDAP_CA,目標機器也沒有實驗室 LDAP CA($1);沒有修改任何東西" ;;
+        *) printf '%s' "LDAP_CA is not set and the target has no lab LDAP CA ($1), or it cannot be reached; nothing was changed" ;;
+    esac
+}
+
 check_wifi_group() {
     local w d e k g
     w="$(cfg WIFI_GROUP lab-wifi)"; d="$(cfg DEVICE_GROUP)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
@@ -486,8 +495,7 @@ here_main() {
     check_one
     plan_steps
     local lab_ca="${ONBOARD_LAB_CA:-/etc/ssl/nas-ldap-ca.pem}"
-    [ "$DRY" -eq 1 ] || [ -n "$(ldap_ca_file)" ] || [[ " ${todo[*]} " != *" ldap "* ]] || [ -r "$lab_ca" ] \
-        || die "沒有設定 LDAP_CA,這台也沒有實驗室 LDAP CA($lab_ca);沒有修改任何東西"
+    [ "$DRY" -eq 1 ] || [ "$IN_UNIT" -eq 1 ] || ! needs_lab_ca || [ -r "$lab_ca" ] || die "$(no_lab_ca "$lab_ca")"
     if [ "$IN_UNIT" -eq 1 ]; then unit_start
     else
         check_bind_file
@@ -636,13 +644,17 @@ phase_has() {
     return 1
 }
 
-run_phase() {
-    local target="$1" from="$2" until="$3" key="$4" bind="$5" rd
+set_ssh_opts() {
     SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=600)
     [ -z "$CONNECT_IP" ] || SSH_OPTS+=(-o "HostName=$CONNECT_IP")
     [ -z "$KEY_ALIAS" ] || SSH_OPTS+=(-o "HostKeyAlias=$KEY_ALIAS")
     [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+}
+
+run_phase() {
+    local target="$1" from="$2" until="$3" key="$4" bind="$5" rd
+    set_ssh_opts
     local ts=0 mon=0 gpu=0 staged=0
     phase_has tailscale "$from" "$until" && ts=1
     phase_has monitor "$from" "$until" && mon=1
@@ -802,6 +814,11 @@ remote_main() {
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
     trap 'phase_abort; cleanup' EXIT
+    if needs_lab_ca; then
+        set_ssh_opts
+        ssh "${SSH_OPTS[@]}" "${login}@${HOST}" 'test -r /etc/ssl/nas-ldap-ca.pem' </dev/null \
+            || die "$(no_lab_ca /etc/ssl/nas-ldap-ca.pem)"
+    fi
     if [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
         run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"

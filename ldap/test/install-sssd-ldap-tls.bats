@@ -48,7 +48,7 @@ src() {
 }
 
 @test "install-sssd-ldap:--tls-cacert 的檔案不存在時停止" {
-    run src 'parse_opts --from-deploy --tls-cacert "$T/none.pem"; check_tls_cacert'
+    run src 'parse_opts --from-deploy --tls-cacert "$T/none.pem"; check_tls_cacert "$TLS_CACERT"'
     [ "$status" -ne 0 ]
 }
 

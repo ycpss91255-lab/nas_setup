@@ -119,3 +119,15 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ONBOARD_LAB_CA="$T/none.pem" run h --until uid
     [ "$status" -eq 0 ]
 }
+
+@test "onboard ldapca:遠端模式目標機器沒有實驗室 CA 時，動手之前就停止" {
+    sed -i '/^LDAP_CA=/d' "$T/onboard.conf"
+    stub ssh 'for a; do case "$a" in "test -r /etc/ssl/nas-ldap-ca.pem") exit 1 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    for login in "" other; do
+        run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 ${login:+--login "$login"}
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == */etc/ssl/nas-ldap-ca.pem* ]]
+    done
+    ! calls | grep -qE 'tar -xf|mktemp|onboard.sh here' || false
+}

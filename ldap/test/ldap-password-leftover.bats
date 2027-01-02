@@ -10,9 +10,9 @@ stub() { printf '#!/bin/sh\n%s\n' "$2" > "$T/bin/$1"; chmod +x "$T/bin/$1"; }
 leaked() { grep -rl SECRETPW "$T/tmp" "$T/remote" "$T/work" 2>/dev/null; }
 
 @test "遠端安裝中途失敗,查詢帳號密碼檔要刪掉" {
-    mkdir "$T/remote"; echo SECRETPW > "$T/remote/bindpw"
+    mkdir "$T/remote"; echo SECRETPW > "$T/remote/bindpw"; printf 'ca\n' > "$T/ca.pem"
     stub apt-get "exit 100"
-    run bash -c 'source /repo/ldap/install-sssd-ldap.sh; APT_LOG="$T/apt.log"; nas_reachable() { :; }
+    run bash -c 'source /repo/ldap/install-sssd-ldap.sh; APT_LOG="$T/apt.log"; nas_reachable() { :; }; NAS_LDAP_CA="$T/ca.pem"; verify_tls_cacert() { :; }
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
             --sudo-groups "" --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
     [ "$status" -ne 0 ]

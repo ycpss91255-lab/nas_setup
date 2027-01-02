@@ -3,6 +3,7 @@
 setup() {
     T="$(mktemp -d)"; mkdir "$T/bin"; export T
     export PATH="$T/bin:$PATH"
+    printf 'ca\n' > "$T/ca.pem"; export LDAPTLS_CACERT="$T/ca.pem"
     printf '#!/bin/sh\necho "OpenSSH_9.6p1" >&2\n' > "$T/bin/ssh"
     cp "$T/bin/ssh" "$T/bin/scp"; cp "$T/bin/ssh" "$T/bin/ldapsearch"; chmod +x "$T/bin/"*
     printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"

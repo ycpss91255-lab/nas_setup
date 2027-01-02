@@ -45,8 +45,8 @@ teardown() {
 }
 
 do_install() {
-    echo SECRETPW > "$T/bindpw"
-    bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { :; }; STAMP="$1"
+    echo SECRETPW > "$T/bindpw"; printf 'ca\n' > "$T/ca.pem"
+    bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { :; }; NAS_LDAP_CA="$T/ca.pem"; verify_tls_cacert() { :; }; STAMP="$1"
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
             --sudo-groups lab-admins --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/bindpw"' _ "$1"
 }
