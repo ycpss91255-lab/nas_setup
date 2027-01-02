@@ -8,7 +8,7 @@ services:
     environment:
       SYSLOG_HOST: ${RECEIVER_IP:?}
       INCLUDE_PROJECTS: ${INCLUDE_PROJECTS}
-      ROUTER_IP: ${ROUTER_IP:?}
+      ROUTER_IP: "${ROUTER_IP:?},${SIM_IP:?}=sim-1"
     volumes: !override
       - ${DOCKER_ROOT:?}/containers:/var/lib/docker/containers:ro
       - /etc/localtime:/etc/localtime:ro

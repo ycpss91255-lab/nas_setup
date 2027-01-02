@@ -325,7 +325,21 @@ function enrich(tag, ts, record)
     }
 end
 
-local router_ip = os.getenv("ROUTER_IP") or ""
+local routers = {}
+for entry in string.gmatch(os.getenv("ROUTER_IP") or "", "[^,]+") do
+    local ip, name = string.match(entry, "^([^=]+)=?(.*)$")
+    if ip then
+        routers[ip] = name
+    end
+end
+
+local facilities = {
+    kern = 0, user = 1, mail = 2, daemon = 3, auth = 4, security = 4, syslog = 5,
+    lpr = 6, news = 7, uucp = 8, cron = 9, authpriv = 10, ftp = 11,
+    ntp = 12, audit = 13, alert = 14, clock = 15,
+    local0 = 16, local1 = 17, local2 = 18, local3 = 19,
+    local4 = 20, local5 = 21, local6 = 22, local7 = 23,
+}
 
 local function source_ip(s)
     s = string.gsub(s or "", "^%a+://", "")
@@ -334,17 +348,30 @@ local function source_ip(s)
 end
 
 function router(tag, ts, record)
-    if router_ip == "" or source_ip(record["source"]) ~= router_ip then
+    local name = routers[source_ip(record["source"])]
+    if not name then
         return -1, ts, record
     end
+    local host = record["host"]
+    local facility = facilities[string.lower(record["facility"] or "")]
+    local severity = keyword_levels[string.lower(record["level"] or "")]
     local pri = tonumber(record["pri"] or "")
-    if not pri or pri > 191 then
+    if pri then
+        if pri > 191 then
+            return -1, ts, record
+        end
+        if record["facility"] and not (facility and severity) then
+            host = record["facility"] .. "." .. record["level"]
+        end
+        facility = math.floor(pri / 8)
+        severity = pri % 8
+        if facility == 1 and severity == 0 then
+            severity = 6
+        end
+    elseif not record["facility"] then
         return -1, ts, record
-    end
-    local facility = math.floor(pri / 8)
-    local severity = pri % 8
-    if facility == 1 and severity == 0 then
-        severity = 6
+    elseif not facility or not severity then
+        facility, severity = 1, 6
     end
     if severity < 4 then
         severity = 4
@@ -357,7 +384,7 @@ function router(tag, ts, record)
     end
     return 1, ts + local_offset(ts), {
         log = msg,
-        host = record["host"] or "router",
+        host = name ~= "" and name or host or "router",
         program = record["ident"] or "router",
         facility = facility,
         severity = severity,

@@ -36,6 +36,7 @@ export RECEIVER_IP="$block.$((base + 1))"
 export FORWARDER_IP="$block.$((base + 2))"
 export ROUTER_IP="$block.$((base + 3))"
 export SPOOF_IP="$block.$((base + 4))"
+export SIM_IP="$block.$((base + 5))"
 
 FAILED=0
 check() {
@@ -328,6 +329,19 @@ router_send "$ROUTER_IP" \
     "<8>Dec 29 11:44:19 GT-TEST dnsmasq[123]: MARK-RTR-PID" \
     "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-CTRL"$'\x1b'"[0m tail" \
     "<8>Dec 29 11:44:19 GT-TEST ubinfo: MARK-RTR-NL first"$'\n'"second line"
+router_send "$SIM_IP" \
+    "Dec 31 20:53:39 user.info zHttpd: Account: User 'x' : logout" \
+    "Dec 31 09:42:10 kern.notice ZTR69: Attached to schema shared memory" \
+    "Dec 31 09:42:10 user.debug CM: libtrm_init." \
+    "Dec 31 09:42:10 local7.warn CM: MARK-SIM-WARN" \
+    "Dec 31 09:42:10 daemon.err CM: MARK-SIM-ERR" \
+    "Dec 31 09:42:10 user.emerg CM: MARK-SIM-EMERG" \
+    "Dec 31 09:42:10 kern.unknown CM: MARK-SIM-UNKNOWN" \
+    "<13>Dec 31 09:42:10 original CM[42]: MARK-SIM-NAME"
+router_send "$ROUTER_IP" \
+    "Dec 31 09:42:10 user.info CM: MARK-SIM-DEFAULT" \
+    "<13>Dec 31 09:42:10 kern.debug CM: MARK-SIM-PRI" \
+    "<13>Dec 31 09:42:10 gateway.lan CM: MARK-RTR-DOTTED"
 router_send "$SPOOF_IP" "<11>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-SPOOF"
 check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-CRIT MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL MARK-RTR-NL && echo yes || echo no)"
 check "路由器 user.emerg(ASUS 預設等級)改成 user.info" 14 "$(pri_of MARK-RTR-EMERG)"
@@ -342,6 +356,16 @@ check "路由器紀錄的控制字元換成空白" yes "$(line_of MARK-RTR-CTRL 
 check "路由器紀錄只送一次" 1 "$(count_of MARK-RTR-EMERG)"
 check "路由器多行訊息合成一行送出" yes "$(line_of MARK-RTR-NL | grep -q 'MARK-RTR-NL first second line$' && echo yes || echo no)"
 check "路由器多行訊息的等級也改成 Info" 14 "$(pri_of MARK-RTR-NL)"
+check "SIM 路由器的紀錄有送到" yes "$(wait_for "Account: User 'x' : logout" "Attached to schema shared memory" libtrm_init MARK-SIM-WARN MARK-SIM-ERR MARK-SIM-EMERG MARK-SIM-UNKNOWN MARK-SIM-NAME MARK-SIM-DEFAULT MARK-SIM-PRI MARK-RTR-DOTTED && echo yes || echo no)"
+check "SIM 登出訊息保留帳號和程式名稱" "14 sim-1 zHttpd" "$(pri_of "Account: User 'x' : logout") $(host_of logout) $(app_of logout)"
+check "SIM 核心通知保留設施和等級" "5 ZTR69" "$(pri_of 'Attached to schema shared memory') $(app_of 'Attached to schema shared memory')"
+check "SIM 除錯訊息保留等級" "15 CM" "$(pri_of libtrm_init) $(app_of libtrm_init)"
+check "SIM 的 warn、err、emerg 都以 Warning 送出" "188 28 12" "$(pri_of MARK-SIM-WARN) $(pri_of MARK-SIM-ERR) $(pri_of MARK-SIM-EMERG)"
+check "SIM 等級不明時用 user.info" 14 "$(pri_of MARK-SIM-UNKNOWN)"
+check "指定名稱取代封包的主機名稱" sim-1 "$(host_of MARK-SIM-NAME)"
+check "沒有主機名稱也沒有指定名稱時用 router" router "$(host_of MARK-SIM-DEFAULT)"
+check "同時有 PRI 和文字等級時採用 PRI" "13 router" "$(pri_of MARK-SIM-PRI) $(host_of MARK-SIM-PRI)"
+check "保留帶點的主機名稱" gateway.lan "$(host_of MARK-RTR-DOTTED)"
 router_send "$ROUTER_IP" "<13>Dec 29 11:44:19 GT-TEST kernel: MARK-RTR-LONG ${LONG:0:4000}"
 check "超過 2 KB 的紀錄有送到" yes "$(wait_for MARK-LONG-LINE MARK-RTR-LONG && echo yes || echo no)"
 check "容器的長紀錄截到剛好 2048 bytes(含換行)" 2048 "$(line_of MARK-LONG-LINE | wc -c)"

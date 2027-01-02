@@ -13,7 +13,7 @@ DRY_RUN=0
 
 usage() {
     cat <<EOF
-用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [--router-ip <IP>] [-y] [--dry-run]
+用法：[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [--router-ip <清單>] [-y] [--dry-run]
 
 把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
 重複執行是安全的：檔案沒變、權限正確、上次部署有完成，就不重建容器。
@@ -23,8 +23,9 @@ usage() {
                    紀錄送到哪：填 NAS 自己的區網 IP(也可用環境變數 SYSLOG_HOST)。
                    不能填 127.0.0.1 等本機位址:QNAP 的 Syslog 伺服器會丟掉本機送來的紀錄。
                    會寫進 NAS 上的 $REMOTE_DIR/.env。
-  --router-ip <IP> 也轉送路由器的 syslog(UDP 5514),只收這個來源 IP(也可用環境變數 ROUTER_IP)。
-                   沒給就不轉送路由器;重跑時沒給會關掉路由器轉送。
+  --router-ip <清單> 只轉送清單內路由器的 syslog（UDP 5514），也可用環境變數 ROUTER_IP。
+                   用半形逗號分隔 IPv4 或 IPv4=名稱，例如 192.0.2.3,192.0.2.5=sim。
+                   沒給就不轉送路由器；重跑時沒給會關掉路由器轉送。
   -y               不詢問，直接執行
   --dry-run        只列出要做的事，不改 NAS
 EOF
@@ -73,9 +74,22 @@ case "$REMOTE_DIR" in
     *[!A-Za-z0-9._/-]*) echo "REMOTE_DIR 只能有英數字、點、底線、斜線、減號:$REMOTE_DIR" >&2; exit 1 ;;
     */) echo "REMOTE_DIR 結尾不能有斜線:$REMOTE_DIR" >&2; exit 1 ;;
 esac
-case "$ROUTER_IP" in
-    -* | *[!0-9.]*) echo "--router-ip 只能是 IPv4 位址:$ROUTER_IP" >&2; exit 1 ;;
-esac
+valid_routers() {
+    local LC_ALL=C entry ip seen=, entries
+    local octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+    [[ "$1" != *$'\n'* && "$1" != *, ]] || return 1
+    IFS=, read -r -a entries <<< "$1"
+    for entry in "${entries[@]}"; do
+        [[ "$entry" =~ ^($octet\.){3}$octet(=[A-Za-z0-9][A-Za-z0-9._-]*)?$ ]] || return 1
+        ip="${entry%%=*}"
+        [[ "$seen" != *",$ip,"* ]] || return 1
+        seen+="$ip,"
+    done
+}
+if [ -n "$ROUTER_IP" ] && ! valid_routers "$ROUTER_IP"; then
+    echo "--router-ip 請用半形逗號分隔不重複的 IPv4 或 IPv4=名稱：$ROUTER_IP" >&2
+    exit 1
+fi
 if local_address "$SYSLOG_HOST"; then
     echo "SYSLOG_HOST 不能是本機位址($SYSLOG_HOST):QNAP 的 Syslog 伺服器會丟掉 127.0.0.1 送來的紀錄，請填 NAS 的區網 IP" >&2
     exit 1
@@ -175,7 +189,7 @@ fix_perms() {
 echo "NAS:$NAS"
 echo "目錄:$REMOTE_DIR"
 echo "Syslog:$SYSLOG_HOST:514(TCP)"
-if [ -n "$ROUTER_IP" ]; then echo "路由器:$ROUTER_IP → UDP 5514"; else echo "路由器：不轉送"; fi
+if [ -n "$ROUTER_IP" ]; then echo "路由器：$ROUTER_IP → UDP 5514"; else echo "路由器：不轉送"; fi
 if [ "${#CHANGED[@]}" -eq 0 ]; then
     echo "要上傳的檔案：無(都和 NAS 上的一樣)"
 else

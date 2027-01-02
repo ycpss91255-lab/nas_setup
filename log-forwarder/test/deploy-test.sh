@@ -137,6 +137,15 @@ check "給 --router-ip 時 .env 加上路由器位址" "SYSLOG_HOST=$NAS_IP ROUT
 check "給 --router-ip 時重建容器" 5 "$(ups)"
 check "--router-ip 有不允許的字元時部署失敗" 1 "$(deploy --router-ip '1.2.3.4;x' -y >/dev/null 2>&1; echo $?)"
 check "--router-ip 沒給值時結束碼 2" 2 "$(deploy -y --router-ip >/dev/null 2>&1; echo $?)"
+check "--router-ip 給空字串時照常部署（不轉送路由器）" 0 "$(deploy --router-ip '' -y >/dev/null 2>&1; echo $?)"
+check "--router-ip 給空字串時 .env 沒有路由器位址" no "$(grep -q '^ROUTER_IP=' "$WORK/nas/log-forwarder/.env" && echo yes || echo no)"
+routers='192.0.2.30,192.0.2.31=sim-1'
+check "部署多台路由器" 0 "$(deploy --router-ip "$routers" -y >/dev/null 2>&1; echo $?)"
+check "路由器清單完整寫進 .env" "ROUTER_IP=$routers" "$(grep '^ROUTER_IP=' "$WORK/nas/log-forwarder/.env")"
+for invalid in 192.0.2 192.0.2.256 192.0.2.3= 192.0.2.3=a=b '192.0.2.3=a b' \
+    ,192.0.2.3 192.0.2.3, 192.0.2.3,,192.0.2.5 192.0.2.3,192.0.2.3=sim $'192.0.2.3\nX=y'; do
+    check "拒絕不合法的路由器清單：$invalid" 1 "$(deploy --router-ip "$invalid" -y >/dev/null 2>&1; echo $?)"
+done
 deploy -y >/dev/null
 
 rm -f "$WORK/running"
