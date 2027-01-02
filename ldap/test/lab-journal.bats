@@ -6,7 +6,7 @@ P=/repo/ldap/lab-journal.py
 S=/repo/ldap/lab-journal.sh
 BIN=/usr/local/bin/lab-journal
 SOCKET=/etc/systemd/system/lab-journal.socket
-SERVICE=/etc/systemd/system/lab-journal@.service
+SERVICE=/etc/systemd/system/lab-journal.service
 
 setup() {
     common_setup
@@ -34,13 +34,11 @@ teardown() {
 serve() {
     SOCK="$T/sock"
     LAB_JOURNAL_UID_MIN="${1-4101}" python3 -c '
-import os, socket, subprocess, sys
+import os, socket, sys
 s = socket.socket(socket.AF_UNIX)
-s.bind(sys.argv[1]); os.chmod(sys.argv[1], 0o666); s.listen()
-while True:
-    c, _ = s.accept()
-    subprocess.run([sys.argv[2], "serve"], stdin=c.fileno(), stdout=c.fileno())
-    c.close()
+s.bind(sys.argv[1]); os.chmod(sys.argv[1], 0o666); s.listen(64)
+os.dup2(s.fileno(), 0)
+os.execv(sys.argv[2], [sys.argv[2], "serve"])
 ' "$SOCK" "$T/lab-journal" 3>&- &
     SRV=$!
     for _ in $(seq 50); do [ -S "$SOCK" ] && break; sleep 0.1; done
@@ -107,6 +105,45 @@ sys.stdout.write(out.decode())
     [ ! -s "$T/calls" ]
 }
 
+@test "lab-journal:同一帳號最多占 4 個連線，其他帳號照常使用" {
+    serve
+    runuser -u lj1 -- python3 -c '
+import socket, sys, time
+held = []
+for i in range(40):
+    s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); held.append(s)
+time.sleep(1)
+closed = 0
+for s in held:
+    s.setblocking(False)
+    try:
+        closed += s.recv(1) == b""
+    except BlockingIOError:
+        pass
+    except ConnectionResetError:
+        closed += 1
+print("closed", closed, flush=True)
+time.sleep(5)
+' "$SOCK" > "$T/closed" 3>&- &
+    local holder=$!
+    for _ in $(seq 50); do [ -s "$T/closed" ] && break; sleep 0.1; done
+    as lj2
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARG _UID=4102"* ]]
+    cat "$T/closed"
+    [ "$(cat "$T/closed")" = "closed 36" ]
+    kill "$holder" 2>/dev/null || true
+}
+
+@test "lab-journal:subuid 範圍(2000000000 起)的連線拒絕" {
+    useradd -M -u 2000000001 -s /bin/bash ljsub 2>/dev/null || skip "這個容器對應不到大 uid"
+    serve
+    as ljsub
+    userdel ljsub
+    [ "$status" -eq 2 ]
+    [ ! -s "$T/calls" ]
+}
+
 @test "lab-journal:預設只服務 uid 1000000 以上的帳號" {
     serve ""
     as lj1
@@ -131,18 +168,20 @@ sys.stdout.write(out.decode())
     [ "$(stat -c '%u %a' "$BIN")" = "0 755" ]
     grep -qx 'ListenStream=/run/lab-journal.sock' "$SOCKET"
     grep -qx 'SocketMode=0666' "$SOCKET"
-    grep -qx 'Accept=yes' "$SOCKET"
+    grep -qx 'Accept=no' "$SOCKET"
     grep -qx 'RemoveOnStop=yes' "$SOCKET"
     grep -qx 'DynamicUser=yes' "$SERVICE"
     grep -qx 'SupplementaryGroups=systemd-journal' "$SERVICE"
     ! grep -q '^User=' "$SERVICE" || false
-    grep -q 'enable --now lab-journal.socket' "$T/systemctl"
+    grep -qx 'enable lab-journal.socket' "$T/systemctl"
+    grep -qx 'start lab-journal.socket' "$T/systemctl"
     run bash "$S" check; echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" != *"  NG   "* ]]
     run bash "$S" remove; echo "$output"
     [ "$status" -eq 0 ]
     [ ! -e "$BIN" ]; [ ! -e "$SOCKET" ]; [ ! -e "$SERVICE" ]
+    grep -qx 'stop lab-journal.service' "$T/systemctl"
     run bash "$S" check
     [ "$status" -ne 0 ]
 }
@@ -171,4 +210,5 @@ esac'
     [ "$(sort "$T/ran")" = $'h1 secretpw\nh2 secretpw' ]
     [[ "$output" == *"失敗"*h1* ]]
     [[ "$output" == *"完成"*h2* ]]
+    [[ "$output" != *unbound* ]]
 }

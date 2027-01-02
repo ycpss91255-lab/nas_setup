@@ -806,9 +806,10 @@ esac'
 
 @test "rootless:重跑 here 時檔案沒變也 daemon-reload,上次 reload 失敗可以補(#242 C-4)" {
     s here
+    : > "$T/log/calls"
     run s here
     [ "$status" -eq 0 ]
-    [ "$(calls | grep -cx 'systemctl daemon-reload')" -eq 2 ]
+    [ "$(calls | grep -cx 'systemctl daemon-reload')" -eq 1 ]
 }
 
 @test "rootless:check 確認正在跑的 user manager 已載入兩個 drop-in、不需要 daemon-reload(#242 C-4)" {
