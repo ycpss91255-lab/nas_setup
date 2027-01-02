@@ -77,7 +77,10 @@ case "$trigger" in
         problem="DNS checker offline: cannot check Lab DNS since $time."
         recovery="DNS checker online: checking Lab DNS again since $time." ;;
     *)
-        if [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ has\ no\ data$ ]]; then
+        if [[ "$trigger" =~ ^Linux:\ FS\ \[(.+)\]:\ Space\ is\ critically\ low\ \(used\ \>\ ([0-9.]+)% ]]; then
+            problem="Disk almost full: $zhost ${BASH_REMATCH[1]} is over ${BASH_REMATCH[2]}% used since $time."
+            recovery="Disk space recovered: $zhost ${BASH_REMATCH[1]} has enough free space since $time."
+        elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ has\ no\ data$ ]]; then
             problem="Certificate check failed: no data for ${BASH_REMATCH[1]} since $time."
             recovery="Certificate check recovered: data for ${BASH_REMATCH[1]} again since $time."
         elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ expires\ in\ less\ than\ ([0-9]+)\ days$ ]]; then
