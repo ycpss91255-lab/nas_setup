@@ -1,5 +1,5 @@
-import json, os, re, shutil, sys
-a = sys.argv[1:]
+import json, os, re, shlex, shutil, sys
+a = shlex.split(" ".join(f"'{arg}'" for arg in sys.argv[1:]))
 act = a[a.index("-A") + 1]
 T = os.environ["T"]
 net = os.environ.get("FAKE_NET", "192.0.2")
@@ -63,6 +63,7 @@ for i, l in enumerate(lines):
         lines[i] = "reserved_ip = " + json.dumps(r, separators=(",", ":"))
         out = ["subnet %s.0 netmask 255.255.255.0{" % net, 'interface "eth0";', "range %s.%d %s.%d;" % (net, lo, net, hi)]
         if act == "edit":
+            out.append(f"option domain-name-servers {dns};")
             out += [f"default-lease-time {lease};", f"max-lease-time {lease};"]
         for x in r:
             out += ["host %s {" % x["IP_address"], '#dev_name "%s";' % x["Device_name"], "hardware ethernet %s;" % x["MAC_address"], "fixed-address %s;" % x["IP_address"], "}"]

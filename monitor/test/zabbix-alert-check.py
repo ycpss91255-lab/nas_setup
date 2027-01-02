@@ -77,7 +77,8 @@ def host(auth, name):
 
 
 def triggers(auth, hostid):
-    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority"],
+    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority",
+                                           "recovery_mode", "recovery_expression"],
                                 "selectDependencies": ["triggerid", "description"],
                                 "expandExpression": True, "inherited": False, "hostids": [hostid]}, auth)
 
@@ -87,6 +88,7 @@ def deps(trigs):
 
 
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
+HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 LEGACY_ACTION = "Lab syslog: DNS, agent, uplink"
 ACTION = LEGACY_ACTION + ", certificates"
 
@@ -136,6 +138,7 @@ def check_config(auth):
     for k, i in keys.items():
         if i["type"] == "0" and i["timeout"] != "6s":
             errors.append(f"agent item {k} timeout is {i['timeout']!r}, want 6s (net.dns 2 tries x 2s)")
+    conf_delay = next(i["delay"] for k, i in keys.items() if k.endswith(",udp]") and k.startswith("net.dns["))
     dtrig = triggers(auth, dns["hostid"])
     trig = {t["description"]: t for t in dtrig}
     agent_down = "Lab DNS: checker agent unavailable"
@@ -151,8 +154,27 @@ def check_config(auth):
         want = part.format("udp") + " or " + part.format("tcp")
         if not re.fullmatch(want, trig[no_answer]["expression"]):
             errors.append(f"trigger {no_answer} expression is {trig[no_answer]['expression']}, want UDP or TCP")
+        part = r"nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],(?:3m|\{{\$LAB_DNS_NODATA\}})\)=0"
+        recovery = trig[no_answer]["recovery_expression"]
+        if trig[no_answer]["recovery_mode"] != "1" or not re.fullmatch(
+                part.format("udp") + " and " + part.format("tcp"), recovery):
+            errors.append(f"trigger {no_answer} recovery is {recovery!r}, want new UDP and TCP data")
     if deps(dtrig).get(no_answer) != [agent_down]:
         errors.append(f"trigger {no_answer} does not depend on {agent_down}: {deps(dtrig).get(no_answer)}")
+    unstable = "Lab DNS: recent query failure"
+    part = r"min\(/Lab DNS/net\.dns\[[^\]]*,udp\],(?:240s|4m)\)=0 and nodata\(/Lab DNS/net\.dns\[[^\]]*,udp\],(?:240s|4m)\)=0"
+    if unstable not in trig:
+        errors.append(f"trigger {unstable} missing")
+    elif trig[unstable]["priority"] != "0" or (
+            conf_delay == "1m" and not re.fullmatch(part, trig[unstable]["expression"])):
+        errors.append(f"trigger {unstable}: {trig[unstable]}")
+    down = call("trigger.get", {"output": ["triggerid", "description"], "tags": [HOST_DOWN_TAG],
+                                "selectDependencies": ["description"]}, auth)
+    if len(down) < 2:
+        errors.append(f"host down triggers: {down}, want template and host")
+    for t in down:
+        if [d["description"] for d in t["dependencies"]] != [unstable]:
+            errors.append(f"host down trigger does not depend on {unstable}: {t}")
     nas = host(auth, "NAS")
     if not nas:
         errors.append("host NAS missing")

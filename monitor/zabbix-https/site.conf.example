@@ -1,0 +1,7 @@
+NAS_SSH=nas
+SITE_NAME=zabbix.example.test
+SITE_IP=192.0.2.5
+LAN_SUBNET=192.0.2.0/24
+LAN_PARENT=eth0
+CA_DIR=/path/to/lab-ca
+CA_FILE=~/lab-ca.pem

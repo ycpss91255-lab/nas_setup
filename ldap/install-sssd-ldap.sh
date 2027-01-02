@@ -452,6 +452,13 @@ require_group() {
     ! is_excluded "$g" || die "群組 $g 不能使用(Domain Users 或名稱含空白)"
 }
 
+require_login_group() {
+    local g x
+    g="$(echo "$1" | xargs)"; shift
+    for x in "$@"; do [ "$(echo "$x" | xargs)" != "$g" ] || return 0; done
+    die "sudo 群組 $g 不在可登入的群組($ALLOW_GROUPS)裡,沒有寫入任何設定。請把它加進 --allow-groups,或從 --sudo-groups 拿掉"
+}
+
 # Menus (unless given by options) + every chosen group must exist on the NAS.
 choose_groups() {
     local target="$1" all=() offer=() g
@@ -477,7 +484,10 @@ choose_groups() {
         SUDO_GROUPS_SET=1
     fi
     IFS=',' read -ra sreq <<< "$SUDO_GROUPS"
-    for g in "${sreq[@]}"; do require_group "$g" "${all[@]}"; done
+    for g in "${sreq[@]}"; do
+        require_group "$g" "${all[@]}"
+        require_login_group "$g" "${req[@]}"
+    done
 }
 
 # --- install on THIS machine -------------------------------------------------

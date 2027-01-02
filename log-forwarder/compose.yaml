@@ -16,7 +16,7 @@ services:
     environment:
       SYSLOG_HOST: ${SYSLOG_HOST:-}
       SYSLOG_PORT: "514"
-      INCLUDE_PROJECTS: "dns zabbix"
+      INCLUDE_PROJECTS: "dns zabbix zabbix-https"
       ROUTER_IP: ${ROUTER_IP:-}
       BUFFER_LIMIT: 500M
     volumes:
