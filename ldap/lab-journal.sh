@@ -79,15 +79,14 @@ need_ours() {
 }
 
 here_main() {
-    local changed=0
     [ -f "$SRC" ] || die "找不到 $SRC"
     [ -x /usr/bin/python3 ] || die "沒有 /usr/bin/python3"
     need_ours
     install -m0755 "$SRC" "$BIN"
-    [ -f "$SOCKET" ] && [ "$(cat "$SOCKET")" = "$(socket_text)" ] || { socket_text > "$SOCKET"; changed=1; }
-    [ -f "$SERVICE" ] && [ "$(cat "$SERVICE")" = "$(service_text)" ] || { service_text > "$SERVICE"; changed=1; }
+    socket_text > "$SOCKET"
+    service_text > "$SERVICE"
     chmod 0644 "$SOCKET" "$SERVICE"
-    [ "$changed" -eq 0 ] || systemctl daemon-reload
+    systemctl daemon-reload
     systemctl enable "$SOCKET_NAME"
     systemctl stop "$SOCKET_NAME" "$SERVICE_NAME"
     systemctl start "$SOCKET_NAME"

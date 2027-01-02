@@ -121,6 +121,9 @@ def answer(conn, uid):
 
 
 def serve():
+    if UID_MIN <= os.getuid() < UID_END:
+        print("lab-journal: refusing to serve with the uid of an account", file=sys.stderr)
+        return 1
     listener = socket.socket(fileno=os.dup(0))
     lock = threading.Lock()
     active = collections.Counter()
