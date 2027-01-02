@@ -74,7 +74,7 @@ bash share-account.sh remove --nas admin@nas --admin-user operator \
 4. 工作站以 Dockerfile 和映像內三個檔案內容的 SHA-256 前 12 碼作為標籤。NAS 若已有 `welcome-mail:<標籤>` 就直接使用。否則工作站建置 `linux/amd64` 映像，經 SSH 載入 NAS，比對 Image ID 後才上傳 `compose.yaml` 與 `.env` 到 `/share/Container/welcome-mail`，啟動服務。容器使用主機網路與 `CST-8` 時區。
 5. 每 2 秒執行一次服務檢查，最多等待 120 秒。這次啟動後同步完成、狀態檔有效、狀態目錄可寫且沒有故障標記才成功。逾時請在 NAS 查看 `docker logs welcome-mail`。
 
-可用 `--config FILE` 指定其他設定檔，格式見 [welcome-mail.conf.example](welcome-mail.conf.example)。每行 `KEY=值`，空格直接寫，不加引號。只有選填的 `DENY_SHARE` 可重複。指令參數優先，例如 `--admin-user operator` 覆蓋 `ADMIN_USER`，一或多個 `--deny-share` 取代整份禁止清單。參數給齊時不寫設定檔。請勿在設定檔填入密碼或寄件地址。
+可用 `--config FILE` 指定其他設定檔，格式見 [welcome-mail.conf.example](welcome-mail.conf.example)。每行 `KEY=值`，空格直接寫，不加引號。只有選填的 `DENY_SHARE` 可重複。選填的 `SUBJECT_PREFIX` 會加在歡迎信主旨前面（主旨已以它開頭就不重複加），只能從設定檔讀，不能含單引號或反斜線；改過後重跑 `install` 生效。指令參數優先，例如 `--admin-user operator` 覆蓋 `ADMIN_USER`，一或多個 `--deny-share` 取代整份禁止清單。參數給齊時不寫設定檔。請勿在設定檔填入密碼或寄件地址。
 
 重跑會沿用設定、帳號、密碼檔與 `state/`，已通知的帳號不重寄。設定與映像相同時 Compose 不重建容器。沒有終端機時，缺設定會列出缺項並以 2 結束，不連 NAS。無人安裝須先備妥三個機密檔，並指定管理員密碼檔。
 

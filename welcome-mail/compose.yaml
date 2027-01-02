@@ -9,6 +9,7 @@ services:
       TZ: CST-8
       SHARE_USER: ${SHARE_USER}
       SHARE_PATH: ${SHARE_PATH}
+      SUBJECT_PREFIX: ${SUBJECT_PREFIX:-}
       SYSLOG_HOST: ${SYSLOG_HOST}
       LDAP_BASE: ${LDAP_BASE}
       LDAP_URI: ${LDAP_URI}

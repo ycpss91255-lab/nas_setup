@@ -9,5 +9,6 @@ SHARE_USER=share-user
 SHARE_PASSWORD_FILE=/vault/share
 SHARE_PATH=/shared/新人資料
 ADMIN_USER=operator
+SUBJECT_PREFIX=[Example Lab]
 DENY_SHARE=Home
 DENY_SHARE=Other

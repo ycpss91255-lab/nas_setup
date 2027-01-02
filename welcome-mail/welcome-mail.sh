@@ -12,7 +12,7 @@ config=$base/welcome-mail.conf
 required=(nas)
 deny=()
 account_args=()
-unset NAS ADMIN_USER SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH
+unset NAS ADMIN_USER SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH SUBJECT_PREFIX
 users=()
 dry_run=
 if [[ $action == install ]]; then
@@ -89,7 +89,7 @@ read_config() {
         fi
         option=${key,,}
         option=${option//_/-}
-        [[ $key =~ ^[A-Z_]+$ && " ${required[*]} " == *" $option "* ]] || fail "未知設定欄位"
+        [[ $key =~ ^[A-Z_]+$ && " ${required[*]} subject-prefix " == *" $option "* ]] || fail "未知設定欄位"
         [[ -n $value ]] || fail "設定欄位 $key 不可為空"
         [[ ! -v seen[$key] ]] || fail "重複設定 $key"
         seen[$key]=1
@@ -105,6 +105,7 @@ configure() {
         [[ -f $config && -r $config ]] || fail "無法讀取設定檔"
         read_config
     fi
+    [[ -z ${SUBJECT_PREFIX:-} ]] || valid subject-prefix "$SUBJECT_PREFIX" || fail "Invalid SUBJECT_PREFIX"
     for answer in "${deny[@]}"; do
         valid deny-share "$answer" || fail "Invalid --deny-share"
         account_args+=(--deny-share "$answer")
@@ -283,6 +284,7 @@ case "$action" in
         for key in SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH IMAGE_TAG; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
+        [[ -z ${SUBJECT_PREFIX:-} ]] || printf "SUBJECT_PREFIX='%s'\n" "$SUBJECT_PREFIX" >> "$tmp/.env"
         tar -cf - -C "$base" compose.yaml -C "$tmp" .env | nas_run "$setup
 umask 077
 DOCKER_CONFIG=\$(mktemp -d)
