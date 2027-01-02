@@ -12,6 +12,11 @@ PACKAGES='tailscale|wireguard(-tools|-go|-dkms)?|amneziawg.*|openvpn3?(-client)?
 IMAGES='(^|[^a-z0-9])(tailscale|derper|headscale|wireguard|wg-easy|amneziawg|openvpn|zerotier|cloudflared|frpc|frps|ngrok|netbird|nebula|softether|strongswan|ipsec|gluetun|xray|v2ray|v2raya|sing-box|clash|mihomo|shadowsocks|hysteria|trojan|openconnect|ocserv|rathole|chisel|bore|gost|cpolar|localxpose|playit|zrok|ziti|inlets|pagekite|openp2p)([^a-z0-9]|$)'
 KINDS='wireguard|amneziawg|ovpn|tun|ppp|ipip|gre|gretap|sit|vti|vti6|ip6tnl|xfrm|l2tp'
 DEFAULTS='tunl0|gre0|gretap0|erspan0|sit0|ip6tnl0|ip_vti0|ip6_vti0|ip6gre0'
+declare -A PORTS=()
+while read -r proto port group _ || [[ $proto ]]; do
+    [[ $group == vpn ]] && PORTS[$proto:$port]=1
+done < "$(dirname -- "${BASH_SOURCE[0]}")/vpn-ports.conf"
+(( ${#PORTS[@]} )) || { echo '讀不到 port 清單' >&2; exit 1; }
 
 emit() {
     local field line=VPN
@@ -158,10 +163,7 @@ scan_ports() {
     local -A seen=()
     while read -r proto _ _ _ address _ who; do
         port=${address##*:}
-        case $proto:$port in
-            udp:51820|udp:1194|udp:500|udp:4500|udp:1701|udp:41641|udp:9993|tcp:1194|tcp:1723) ;;
-            *) continue ;;
-        esac
+        [[ $port =~ ^[0-9]+$ && ${PORTS[$proto:$port]:-} ]] || continue
         [[ $address == 127.* || $address == '[::1]'* ]] && continue
         all_trusted "$who" && continue
         [[ ${seen[$proto$port]+x} ]] && continue

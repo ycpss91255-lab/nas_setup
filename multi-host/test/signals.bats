@@ -45,7 +45,23 @@ start=$SECONDS
 rc=0
 mh_run --grace 2 -- task a || rc=$?
 [[ $rc == 129 && ${MH_STATE[a]} == stopped && ! -d /proc/$(cat pid) ]]
-(( SECONDS - start >= 2 && SECONDS - start < 10 ))
+(( SECONDS - start >= 4 && SECONDS - start < 10 ))
+SH
+}
+
+@test "漏收第一次 TERM 的指令到寬限時間再收一次，收尾照常執行" {
+    library <<'SH'
+task() {
+    trap 'echo done > cleaned' EXIT
+    bash -c 'n=0; trap "n=\$((n+1)); ((n<2)) || exit 0" TERM; echo ready > ready; while :; do sleep .05; done'
+}
+parent=$BASHPID
+( until [[ -s ready ]]; do sleep .02; done; kill -TERM "$parent" ) &
+start=$SECONDS
+rc=0
+mh_run --grace 2 -- task a || rc=$?
+[[ $rc == 143 && ${MH_STATE[a]} == stopped && $(cat cleaned) == done ]]
+(( SECONDS - start >= 2 ))
 SH
 }
 
