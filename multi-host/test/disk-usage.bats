@@ -22,6 +22,7 @@ setup_file() {
     mb 1 /var/tmp/du/sub; chown 40005 /var/tmp/du/sub
     mb 6 /srv/du/gone; chown 5555 /srv/du/gone
     mb 7 /srv/du/system; chown 500 /srv/du/system
+    : > /srv/du/empty; chown 5556 /srv/du/empty
     mb 8 /var/lib/docker/du/layer; chown du-bob /var/lib/docker/du/layer
     mb 8 /var/lib/rancher/du/layer; chown du-bob /var/lib/rancher/du/layer
 }
@@ -107,6 +108,7 @@ du_cli() {
     grep -Eq '^node2 +du-alice ' <<< "$output"
     grep -Eq '^du-alice +28MiB' <<< "$output"
     [[ $output != *DU-END* ]]
+    ! grep -q '5556' <<< "$output" || false
     [ -z "$(find "$T/state" -name '*.log' 2>/dev/null)" ]
 }
 

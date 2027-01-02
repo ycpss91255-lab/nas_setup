@@ -195,7 +195,7 @@ report() {
         while IFS=$'\t' read -r total user h r o; do
             sum[$user]=$((${sum[$user]:-0} + total))
             rows+=$'\n'"$host"$'\t'"$user"$'\t'"$(size "$h")"$'\t'"$(size "$r")"$'\t'"$(size "$o")"$'\t'"$(size "$total")"
-        done < <(awk -F '\t' -v OFS='\t' '$1 == "DU" { printf "%.0f\t%s\t%s\t%s\t%s\n", $3 + $4 + $5, $2, $3, $4, $5 }' "$MH_LOG_DIR/$host.log" | sort -t $'\t' -k1,1nr -k2,2)
+        done < <(awk -F '\t' -v OFS='\t' '$1 == "DU" && $3 + $4 + $5 > 0 { printf "%.0f\t%s\t%s\t%s\t%s\n", $3 + $4 + $5, $2, $3, $4, $5 }' "$MH_LOG_DIR/$host.log" | sort -t $'\t' -k1,1nr -k2,2)
     done
     align <<< "$rows"
     if [ ${#sum[@]} -gt 0 ]; then
