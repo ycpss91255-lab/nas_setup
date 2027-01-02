@@ -123,9 +123,29 @@ def read_fault(path):
     if path in _unwritten_faults:
         return _unwritten_faults[path]
     try:
-        return path.read_text().strip()
+        started = path.stat().st_mtime_ns
     except OSError:
-        return None
+        return None, None
+    try:
+        kind = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        kind = None
+    return kind, started
+
+
+def write_fault(path, kind, started):
+    tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(kind)
+        os.utime(tmp, ns=(started, started))
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def local_minute(timestamp):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
 
 
 class LoginRound:
@@ -166,7 +186,7 @@ class LoginRound:
 
 
 class Consumer:
-    def __init__(self, directory, send, report_err, login=None):
+    def __init__(self, directory, send, report_err, login=None, *, report_recovery):
         self.login = login
         self.state = directory / "notified.json"
         self.fault = directory / "fault"
@@ -174,6 +194,8 @@ class Consumer:
         self.refreshed = False
         self.send = send
         self.report_err = report_err
+        self.report_recovery = report_recovery
+        self.failed_accounts = set()
         self.lock = partial(state_lock, directory)
         self.initial = not self.state.exists()
         self.notified = {} if self.initial else load_state(self.state)
@@ -182,19 +204,35 @@ class Consumer:
         write_state(self.state, self.notified)
 
     def clear_fault(self, path):
+        _, started = read_fault(path)
+        if started is None:
+            return
+        subject = "delivery" if path == self.mail_fault else "service"
+        recovered = local_minute(time.time())
+        since = local_minute(started / 1_000_000_000)
+        try:
+            self.report_recovery(f"Welcome mail {subject} recovered at {recovered} (failing since {since}).")
+        except OSError:
+            return
         path.unlink(missing_ok=True)
         _unwritten_faults.pop(path, None)
+
+    def check_mail_recovery(self):
+        if self.refreshed and not self.failed_accounts:
+            self.clear_fault(self.mail_fault)
 
     def syncrepl_refreshdone(self):
         with self.lock():
             if not self.initial:
                 self.notified = load_state(self.state)
+            self.failed_accounts.difference_update(self.notified)
             self.save()
             if self.login:
                 self.login.ready()
         self.initial = False
         self.clear_fault(self.fault)
         self.refreshed = True
+        self.check_mail_recovery()
 
     def syncrepl_entry(self, dn, attrs, uuid):
         if self.initial:
@@ -205,11 +243,20 @@ class Consumer:
         if delivered is False:
             self.report_err("mail", "Welcome mail delivery failed.")
 
+    def syncrepl_delete(self, uuids):
+        self.failed_accounts.difference_update(uuids)
+        self.check_mail_recovery()
+
     def deliver(self, attrs, uuid):
         self.notified = load_state(self.state)
         address, uid, name = account_fields(attrs)
-        if not address or uuid in self.notified:
+        if not address:
+            self.failed_accounts.discard(uuid)
+            self.check_mail_recovery()
             return None
+        if uuid in self.notified:
+            return None
+        self.failed_accounts.add(uuid)
         if self.login and not self.login.ready():
             return False if self.login.needs_probe else None
         self.save()
@@ -224,7 +271,8 @@ class Consumer:
             return False
         self.notified[uuid] = True
         self.save()
-        self.clear_fault(self.mail_fault)
+        self.failed_accounts.discard(uuid)
+        self.check_mail_recovery()
         return True
 
 
@@ -295,33 +343,46 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
     return 1 if failed else 0
 
 
-def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3):
-    def report_once(kind, message):
+def run(*, state_dir, listen, send, report_err, sleep=time.sleep, outage_limit=180):
+    def report_once(kind, message, since=None):
         fault = state_dir / ("fault-mail" if kind == "mail" else "fault")
-        if read_fault(fault) == kind:
+        previous, started = read_fault(fault)
+        if previous == kind:
             return
+        if started is None:
+            started = since or int(time.time() * 1_000_000_000)
         report_err(message)
-        try:
-            fault.write_text(kind)
-        except OSError:
-            _unwritten_faults[fault] = kind
-            sleep(3600)
-        else:
+        for attempt in range(2):
+            try:
+                write_fault(fault, kind, started)
+            except OSError:
+                if attempt == 0:
+                    _unwritten_faults[fault] = kind, started
+                    sleep(3600)
+                continue
             _unwritten_faults.pop(fault, None)
+            return
 
-    failures = 0
+    attempts = 0
+    down_since = None
     try:
         login = LoginRound(state_dir, report_err)
-        while failures < max_attempts:
-            consumer = Consumer(state_dir, send, report_once, login)
+        while True:
+            consumer = Consumer(state_dir, send, report_once, login, report_recovery=report_err)
             try:
                 listen(consumer)
                 return 0
             except (ldap.SERVER_DOWN, ldap.TIMEOUT):
-                failures = 0 if consumer.refreshed else failures + 1
-                if failures < max_attempts:
-                    sleep(2 ** max(0, failures - 1))
-        report_once("ldap", "Welcome mail service cannot reach the LDAP server.")
+                if consumer.refreshed or down_since is None:
+                    attempts = 0
+                    down_since = time.monotonic()
+                    failed_at = int(time.time() * 1_000_000_000)
+                remaining = outage_limit - (time.monotonic() - down_since)
+                if remaining <= 0:
+                    break
+                sleep(min(2 ** attempts, 30, remaining))
+                attempts += 1
+        report_once("ldap", "Welcome mail service cannot reach the LDAP server.", failed_at)
     except (ValueError, OSError):
         report_once("state", STATE_ERROR)
     except Exception as exc:
@@ -367,6 +428,7 @@ def listen(consumer):
 
     class Connection(SimpleLDAPObject, SyncreplConsumer):
         syncrepl_entry = consumer.syncrepl_entry
+        syncrepl_delete = consumer.syncrepl_delete
         syncrepl_refreshdone = consumer.syncrepl_refreshdone
 
     conn = Connection(os.environ["LDAP_URI"])

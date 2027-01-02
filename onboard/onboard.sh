@@ -120,6 +120,7 @@ load_config() {
         [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
         [[ "$line" =~ $re ]] || die "設定檔第 ${n} 行格式不對(只能是 KEY=值,值不能有引號、\$、;):$line"
         v="${BASH_REMATCH[2]}"
+        v="${v#"${v%%[![:space:]]*}"}"
         C["${BASH_REMATCH[1]}"]="${v%"${v##*[![:space:]]}"}"
     done < "$CONFIG"
     local k
@@ -835,6 +836,7 @@ info_main() {
     echo "rootless $(cls ROOTLESS yes)"
     echo "docker $(cls DOCKER remove)"
     echo "gpu $(cls GPU no)"
+    echo "allow $(cls ALLOW)"
 }
 
 parse "$@"

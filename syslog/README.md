@@ -171,7 +171,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 機器下線/恢復 | [機器下線告警](../monitor/zabbix/README.md#機器下線告警可替換監控工具) → NAS Syslog (`daemon.err`) | 每 1 分鐘檢查一次 node-exporter TCP 埠，連續 3 次無回應就寄信，恢復也寄。例如 `Host down: node-01 has not responded since about 08:00 (3 checks, 3 min).`、`Host up: node-01 responding again since 09:30 (problem since 2024-01-01 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
 | 跳板公司路由同步 | [`gateway/`](../gateway/) | 同步連續失敗達 `FAIL_ALERT`（預設 5 次）及告警後首次恢復時各記一筆 `daemon.err` | 每段連續失敗只寄一封發生信與一封恢復信，未達門檻就恢復則不寄信 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入。例如 `Jump restore failed: <uplink> could not be reverted to its original settings.`、`Jump restore done, but the egress firewall rules are not loaded.` | 每次發生一筆 |
-| LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、NAS 拒絕分享帳號登入（含要求兩步驟驗證）及恢復、狀態或設定檔讀寫失敗、服務異常停止 | 登入遭拒時先寫入 `fault-login`，恢復時先刪除，各通知一次。試登入遇到其他錯誤時，寄信前算寄信失敗，同步完成時只印出原因。寄信失敗與其他故障分開記錄，同一故障種類只通知一次。寄信成功後清除寄信故障，其餘故障在同步完成後清除。狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
+| LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線持續中斷 3 分鐘、寄信失敗、NAS 拒絕分享帳號登入（含要求兩步驟驗證）、狀態或設定檔讀寫失敗、服務異常停止，以及上述故障恢復 | 登入遭拒時先寫入 `fault-login`，恢復時先刪除，各通知一次。試登入遇到其他錯誤時，寄信前算寄信失敗，同步完成時只印出原因。寄信失敗與其他故障分開記錄，同一故障種類只告警一次。本次 LDAP 連線已完成同步且沒有待處理的失敗帳號時，或其他故障後完成同步且狀態寫入成功時，若有對應故障紀錄就再送一筆含故障開始與恢復時間的 Err，送出後才清除，失敗則下次重試。狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
 | 到期日提醒 | [`expiry-reminder.sh`](expiry-reminder.sh) | 到期項目剩 30 天(16 到 30 天)、剩 15 天(0 到 15 天)時各一筆 | 每個項目的每個時間點只寄一次;漏跑時下次執行補寄一筆 |
 
 ## 寄信白名單

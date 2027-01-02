@@ -230,6 +230,30 @@ assert u['hostgroup_rights']==[], u"
     [ -z "$found" ] || { echo "$found"; false; }
 }
 
+@test "access: team+other 把主機加入 Nodes/team 和 Nodes/other" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    sed -i 's/access: team/access: team+other/' "$NODES_FILE"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+g=d['groups']
+h=find('host.create', host='big-1')[0]
+assert sorted(x['groupid'] for x in h['groups'])==sorted([g['Nodes/team'], g['Nodes/other']]), h['groups']"
+}
+
+@test "access 標籤含空名稱或 + 前後有空白時停止建立主機" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    cp "$NODES_FILE" "$NODES_FILE.orig"
+    for label in team++other +team team+ 'team +other' 'team + other'; do
+        sed "s/access: team/access: $label/" "$NODES_FILE.orig" > "$NODES_FILE"
+        run_setup
+        q "assert d['exit']==1, d['exit']
+assert not find('host.create')"
+    done
+}
+
 @test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
     write_team
     run_setup
@@ -298,7 +322,7 @@ assert not any(t["description"].startswith("Host down:") for t in find("trigger.
     check_host_down_trigger "find('trigger.update', triggerid='83')"
 }
 
-@test "磁碟超過 90% 的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
+@test "磁碟快滿的 trigger 加寄信標籤，降到門檻以下 5% 滿 15 分鐘才恢復" {
     write_team
     run_setup
     [ "$status" -eq 0 ]
@@ -310,6 +334,33 @@ assert t["recovery_mode"]=="1", t
 assert t["recovery_expression"]==("max(/Linux by Prom/vfs.fs.pused[node_exporter,\"{#FSNAME}\"],15m)"
     "<{$VFS.FS.PUSED.MAX.CRIT:\"{#FSNAME}\"}-5"), t
 assert set(t)=={"triggerid","tags","recovery_mode","recovery_expression"}, t'
+}
+
+@test "磁碟寄信門檻把範本 macro 從 90 改成 80，只改這個 macro" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("usermacro.update", hostmacroid="85")
+assert found==[{"hostmacroid":"85","value":"80"}], found
+assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
+}
+
+@test "範本沒有磁碟門檻 macro 時建立成 80" {
+    write_team
+    export FAKE_DISK_MACRO=
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'found=find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")
+assert found==[{"hostid":"10","macro":"{$VFS.FS.PUSED.MAX.CRIT}","value":"80"}], found'
+}
+
+@test "磁碟門檻已經是 80 時重跑不再寫入" {
+    write_team
+    export FAKE_DISK_MACRO=80
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'assert not find("usermacro.update", hostmacroid="85")
+assert not find("usermacro.create", macro="{$VFS.FS.PUSED.MAX.CRIT}")'
 }
 
 @test "範本沒有磁碟 trigger 時警告，其他設定照做" {

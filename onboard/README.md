@@ -28,6 +28,7 @@
   - [升級 Ubuntu 版本](#升級-ubuntu-版本)
   - [管理帳號的維護](#管理帳號的維護)
   - [舊的本機帳號與孤兒設定](#舊的本機帳號與孤兒設定)
+  - [NAS 改名後更新主機設定](#nas-改名後更新主機設定)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [依 CSV 對齊登入與 sudo 權限](#依-csv-對齊登入與-sudo-權限)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
@@ -115,11 +116,14 @@ nvidia-smi
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from gpu-exporter --until gpu-exporter
 ```
 
+這台若已經加進 Zabbix，`new-host.sh` 不會覆寫既有的項目。在 NAS 的 `Container/monitor/zabbix/nodes.yml` 替那一筆的 `labels` 加 `gpu`(`nvidia` 或 `jetson`)，位置在 `host` 之後、`access` 之前，例如 `labels: {host: box-01, gpu: nvidia, access: team}`(順序不同時 `add-node.sh` 之後會判定設定不同)，再啟動 `zabbix-setup`，見 [Zabbix 的加減機器](../monitor/zabbix/README.md#加減機器改權限)。
+
 ### 密碼
 
 | 時機 | 準備內容 |
 |---|---|
 | NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）及密碼 |
+| 加入 Zabbix | 再次使用 NAS 管理員帳號及密碼，可與 NFS 共用 `--nas-pw-file` |
 | 每台首次連線 | 安裝帳號的 SSH 與 sudo 密碼。已有管理帳號時用金鑰登入並提供其 sudo 密碼 |
 | sudo 後 | 需要執行 `ldap` 時輸入 `SCAN_USER` 的查詢密碼 |
 | 建立管理帳號 | 依提示設定新密碼，供 sudo 和主控台使用，SSH 只接受金鑰 |
@@ -302,13 +306,31 @@ id <管理帳號>
 
 `hostaudit` 會啟用 auditd，把檔案異動事件以 `authpriv.info` 轉送到 NAS。在節點執行 `sudo bash onboard/host-audit.sh check` 可確認本機設定。
 
-不裝 `monitor` 的類別跳過以下 Zabbix 設定。`monitor`(與 `CLASS_<類別>_GPU=yes` 類別的 `gpu-exporter`)裝好 exporter 後，要把這台加進 Zabbix(見 [`../monitor/zabbix/README.md`](../monitor/zabbix/README.md)「加減機器、改權限」):
+`new-host.sh` 最後的 `zabbix` 步驟會把已裝好 `monitor` 的主機整批加入 Zabbix，確認主機已啟用、最近十分鐘有資料，並檢查下線告警是否啟用。下線告警檢查依賴 Zabbix 告警部署在範本中建立、帶有 `lab-mail=host-down` 標籤的觸發器，缺少時 `check` 會回報 NG。GPU 主機也會檢查 GPU 資料。跳過 `monitor` 的類別和還在等 Docker 的主機不會加入。新增後預設最多等五分鐘，逾時會保留設定，可用 `--from zabbix` 續跑。
 
-1. 先備份，再改 NAS 上的 `Container/monitor/zabbix/nodes.yml`,加一筆:`targets` 是 `<IP>:9100`,`labels` 的 `host` 是主機名稱;GPU 機器另加 `gpu`(`nvidia` 或 `jetson`)。
-2. 看 NAS 上的 `access`:這台的主機名稱要符合應該看得到它的那一行的正規式，不符合就改正規式，或在 `nodes.yml` 加 `access` 標籤。都不符合時，只有 Super admin 看得到。
-3. Container Station → 容器 → `zabbix-setup` 的齒輪 → 啟動。跑完會自己停。
+也可以在管理用電腦的 repo 根目錄單獨執行。新增或檢查時把 `<群組清單>` 換成類別的 `ALLOW` 值，多個群組用逗號分隔。已裝 GPU exporter 的主機加上 `--gpu auto`。
 
-成功的樣子:`zabbix-setup` 的 log 最後一行 `setup done: <台數> hosts ...`,台數多了一台;Zabbix 網頁上這台有最新資料。
+```bash
+bash monitor/zabbix/add-node.sh add --host box-01 --groups '<群組清單>'
+```
+
+新增時會依 `access` 檔順序，將群組欄與登入群組有交集、且正規式尚未涵蓋這台主機的規則名稱寫進標籤，例如 `access: team+other`。若正規式讓不能登入的群組也看得到主機，新增會停止，請先修正該規則。
+
+以下指令會檢查資料與告警，並核對 Zabbix 可見範圍是否與登入群組一致，不修改設定。
+
+```bash
+bash monitor/zabbix/add-node.sh check --host box-01 --groups '<群組清單>'
+```
+
+移除前會要求確認。刪除 Zabbix 主機也會刪除歷史資料。
+
+```bash
+bash monitor/zabbix/add-node.sh remove --host box-01
+```
+
+腳本只讀取 `access`，略過 `super` 規則。沒有群組有交集的規則時不加標籤，並警告只有 Super admin 看得到。
+
+即使從 NAS 本機的 `127.0.0.1` 登入，Container Station API 仍要求兩步驟驗證，因此腳本透過 SSH 在 NAS 上用 Docker 啟動 `zabbix-setup`。檔案由 File Station API 讀寫，NAS 與 Zabbix 的登入請求都在 NAS 本機送出。
 
 ### 驗證
 
@@ -412,7 +434,7 @@ bash user-ssh-key.sh remove
 bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 ```
 
-`new-host.sh` 先做 `add-host` 和 `nfs`，再按下表執行。所有類別都在 `noise` 後執行 `sshdlog`，接著才是適用的 `mdns` 步驟。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
+`new-host.sh` 先做 `add-host` 和 `nfs`，再逐台執行到 `verify`，最後整批執行 `zabbix`。所有類別都在 `noise` 後執行 `sshdlog`，接著才是適用的 `mdns` 步驟。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
 
 | 步驟 | 做什麼 | 腳本 |
 |---|---|---|
@@ -440,6 +462,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
+| `zabbix` | 加入 Zabbix，確認最新資料與下線告警（由 `new-host.sh` 執行） | [`../monitor/zabbix/add-node.sh`](../monitor/zabbix/add-node.sh) |
 
 實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
 
@@ -470,7 +493,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--class`、`--login` | 必填類別，選填首次登入帳號 |
 | `--config`、`--add-host-config` | 分別指定兩份設定檔。後者未給時先查 `ADD_HOST_CONF`，再用預設位置 |
 | `--bind-pw-file`、`--nas-pw-file` | LDAP 查詢、NAS 管理員密碼檔 |
-| `--from <步驟>` | 從指定步驟開始，也可指定 `add-host` 或 `nfs` |
+| `--from <步驟>` | 從指定步驟開始，也可指定 `add-host`、`nfs` 或 `zabbix` |
 | `--merge-to-ldap <清單>` | 逗號分隔同名帳號，不能包含管理帳號 |
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
@@ -901,6 +924,20 @@ sudo bash onboard/cleanup-orphans.sh here [--dry-run]
 - 原檔備份在 `/root/backup-<日期>/`(同一天已經有的話加上時間)。這兩支腳本的備份都不是 `*.bak-<日期>`:sudoers.d 裡的備份檔會被當成「不會載入的檔案」。
 - 這台用 sss 查帳號時,要 sssd 在跑而且 `sssctl domain-status -o` 每個網域都是 Online 才刪;不能確認(sssd 沒在跑、網域離線、沒有 `sssctl`)就只列出、不刪,結束碼非零。LDAP 離線時帳號、群組查不到,會被誤判成孤兒。
 - `check` 有發現時結束碼非零。
+
+### NAS 改名後更新主機設定
+
+NAS 多了新名稱、位址不變時，用 [nas-name.sh](nas-name.sh) 把主機設定裡的舊名稱換成新名稱。DNS 和 NAS 的憑證要先有新名稱，新舊名稱要指向同一個位址。
+
+```bash
+sudo bash onboard/nas-name.sh check --from <舊完整名稱> --to <新完整名稱>
+sudo bash onboard/nas-name.sh here --from <舊完整名稱> --to <新完整名稱>
+```
+
+- 會改 fstab、NAS 資料夾、sssd、rsyslog 和校時設定，並重新啟動有改到的服務。LDAP base 不動。
+- 任何一步失敗就還原設定。要換回來，把 `--from` 和 `--to` 對調再跑一次。
+- 有其他人登入、有使用者的服務或容器在跑(含登出後的 rootless docker)或掛載使用中時，不卸載，結束碼是 `3`。下次重新開機後就會用新名稱。只想改設定檔就加 `--no-remount`。
+- NAS 上的資料夾要在各自獨立的檔案系統(QNAP 的共用資料夾就是)。放在同一個檔案系統時，逐一重新掛載仍會顯示舊名稱，`here` 會停下並還原；先加 `--no-remount` 改設定，再重新開機。
 
 ### 多台主機一致性稽核
 

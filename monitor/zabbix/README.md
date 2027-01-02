@@ -60,10 +60,11 @@
 - 同時在多個群組的人，會同時加入多個 user group,看得到的是聯集;在 `super` 群組的人一律是 Super admin。
 - 一台機器可以符合多行，同時屬於多個 host group。
 - 機器名稱沒有共同規則、要個別指定給某一行時(例如某個團隊自己的伺服器),那一行的主機欄寫 `-`,在 `nodes.yml` 那台機器的 `labels` 加 `access: <名稱>`。之後加同一團隊的機器只要在 `nodes.yml` 加一筆帶同樣標籤的機器。
-  - `access` 標籤只能寫一個名稱，要是 `access` 裡非 `super` 的名稱，寫錯時 `zabbix-setup` 會停下，不改任何東西。
-  - 有標籤的機器也照樣比對其他行的正規式。
+  - `access` 標籤可以用 `+` 連接多個名稱，例如 `access: team+other`，`+` 前後不要空白。每個名稱都必須是 `access` 裡非 `super` 的名稱，寫錯時 `zabbix-setup` 會停下，不改任何東西。
+  - 有標籤的機器也照樣比對其他行的正規式。在 repo 根目錄執行 `bash monitor/zabbix/add-node.sh check --host box-01 --groups grp-a,grp-b`，可核對實際的 `Nodes/<名稱>` 是否與可登入群組對應的所有非 `super` 規則一致。
+  - 一行寫多個 LDAP 群組時，這些群組看得到的主機完全相同。登入範圍不同的群組要分行寫，否則 `add-node.sh` 查不出「不能登入卻看得到」的群組。
 - `dashboard` 只能加在非 `super` 的行。
-- 不符合任何正規式的機器放進 `Nodes/unassigned`,只有 Super admin 看得到。
+- 沒有標籤指定且不符合任何正規式的機器放進 `Nodes/unassigned`,只有 Super admin 看得到。
 - 不在任何對應群組的 LDAP 帳號：第一次登入被拒;已經建立過的帳號會被移到 `Disabled` 群組，不能登入。
 - `Read-only user` 角色:
   - 只能看「監測」底下的儀表板、主機、最新資料。
@@ -314,17 +315,18 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ### 磁碟快滿告警
 
-主機的磁碟使用量連續 5 分鐘超過 90% 就寄一封，恢復再寄一封。只看範本收集的本機檔案系統(ext4、xfs、btrfs、zfs 等)，不含 NFS 和開機分割區(vfat)。
+主機的磁碟使用量連續 5 分鐘超過 80% 就寄一封，恢復再寄一封。只看範本收集的本機檔案系統(ext4、xfs、btrfs、zfs 等)，不含 NFS 和開機分割區(vfat)。
 
 | 事件 | Syslog 訊息內容 |
 |---|---|
-| 快滿 | `Disk almost full: node-01 /home is over 90% used since 08:00.` |
+| 快滿 | `Disk almost full: node-01 /home is over 80% used since 08:00.` |
 | 恢復 | `Disk space recovered: node-01 /home has enough free space since 09:00 (problem since 2024-01-01 08:00).` |
 
-- **不反覆寄**：要連續 15 分鐘都低於 85% 才算恢復，所以在 90% 附近來回不會一直寄。
-- **門檻**：範本 macro `{$VFS.FS.PUSED.MAX.CRIT}`，預設 90。恢復門檻固定比它低 5%。
+- **不反覆寄**：要連續 15 分鐘都低於 75% 才算恢復，所以在 80% 附近來回不會一直寄。降到 75～80% 之間不會寄恢復信。信裡的百分比是門檻，不是當下使用率。
+- **門檻**：範本 macro `{$VFS.FS.PUSED.MAX.CRIT}`，`zabbix-setup` 每次都設成 80(範本原本是 90),在網頁改範本的值會被蓋回去;個別主機要不同門檻就設主機 macro。恢復門檻固定比它低 5%。
 - **做法**：`zabbix-setup` 在範本 `Linux by Prom` 的磁碟 trigger 加上事件標籤 `lab-mail=disk-full` 和恢復條件。重新匯入範本會還原成預設，要再跑一次 `zabbix-setup`。
-- **已有的主機最慢約 1 小時才生效**：掛載清單沒變時，Zabbix 每小時才更新一次各主機的 trigger。這段期間才超過 90% 的磁碟不會寄信，要等它恢復後再次超過才寄。
+- **生效時間**：門檻是範本 macro，已經帶有寄信標籤的主機在 `zabbix-setup` 跑完後很快就用新門檻。第一次加標籤和恢復條件(或重新匯入範本後)最慢約 1 小時才套到各主機；這段期間超過門檻的磁碟不會寄信，要等它恢復後再次超過才寄。
+- **網頁警告**：範本原本的 80% 警告(`Space is low`)依賴嚴重那一個,門檻相同後不會再單獨出現。
 - **套用順序**：先換 `zabbix-syslog.sh`，再跑 `zabbix-setup`，最後跑 `zabbix-alert syslog`。
 - **NAS 不經過這裡**：儲存池用 QNAP 內建的容量警示（預設 80%），由 NAS 的通知規則寄信。
 

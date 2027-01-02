@@ -162,10 +162,10 @@ class DeliveryTest(unittest.TestCase):
 
     def automatic(self, count=1):
         def listen(sync):
-            sync.syncrepl_refreshdone()
             for _ in range(count):
                 sync.syncrepl_entry("uid=student", dict(uid=[b"student"], mail=[b"s@example.org"],
                                      gecos=["小明".encode()], cn=[b"wrong"]), self.key)
+            sync.syncrepl_refreshdone()
 
         with patch("welcome.listen", listen):
             self.assertEqual(welcome.daemon(), 0)
@@ -372,13 +372,16 @@ class DeliveryTest(unittest.TestCase):
             self.assertEqual(self.login_fault.read_text(), "1704128400")
             self.login_reply = success
             self.pending_entry(sync, "student", self.key)
+            self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
             sync.syncrepl_refreshdone()
 
         with patch("welcome.listen", listen), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(welcome.daemon(), 0)
         self.assertEqual(err.getvalue().splitlines(), ["ShareLinkError: 登入 NAS 失敗(reader),不重試"] * 2)
         self.assertEqual(self.err.call_args_list, [call("log.invalid", "Welcome mail delivery failed."),
-                                                   call("log.invalid", LOGIN_RECOVERY)])
+                                                   call("log.invalid", LOGIN_RECOVERY),
+                                                   call("log.invalid", "Welcome mail delivery recovered at "
+                                                        "2024-01-02 02:00 (failing since 2024-01-02 02:00).")])
         self.assertEqual(self.events, ["login"] * 4 + [("create", "student"), ("mail", "student@example.org")])
         self.assertFalse(self.login_fault.exists())
         self.assertFalse((self.directory / "fault-mail").exists())
