@@ -206,14 +206,14 @@ client() {
                 printf '%s\n' "$dn" > attempted
                 found=$(ldapadd "${auth[@]}" -e '!postread=entryUUID' -f entry) || {
                     rc=$?
-                    if (( rc < 128 )); then : > attempted; fi
+                    if (( rc < 128 )) && [[ -f attempted ]]; then : > attempted; fi
                     return 1
                 }
                 [[ $found == *'entryUUID: '* ]] || return 1
                 uuid=${found##*entryUUID: }
                 uuid=${uuid%%$'\n'*}
                 [[ $uuid =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-                [[ -f done ]] || return 1
+                [[ -f done && -f attempted ]] || return 1
                 printf '%s\t%s\t%s\n' "$uuid" "$line" "$dn" >> done
                 : > attempted
             done < input ;;
