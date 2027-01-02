@@ -212,7 +212,7 @@ run_all() {
             q=$(quote "$dest")
             command="set -e; $command; setfacl -m g::---,o::--- $q"
             command+="; acl=\$(getfacl -cpn $q); for g in \$(printf '%s\n' \"\$acl\" | sed -n 's/^group:\([1-9][0-9]*\):.*/\1/p'); do setfacl -x g:\$g $q; setfacl -d -x g:\$g $q; done"
-            command+="; acl=\$(getfacl -cpn $q); ! printf '%s\n' \"\$acl\" | grep -qE '^group:[1-9]|^other::.*[rwx]|^group::.*[rwx]'"
+            command+="; acl=\$(getfacl -cpn $q); r=0; printf '%s\n' \"\$acl\" | grep -qE '^group:[1-9]|^other::.*[rwx]|^group::.*[rwx]' || r=\$?; [ \$r -eq 1 ]"
         fi
         ssh -o BatchMode=yes -- "$nas" "$command" </dev/null || die "NAS 目的地權限設定失敗，沒有發佈"
         mode=()

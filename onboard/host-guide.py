@@ -397,7 +397,7 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_no
               "主機連得到但 120 分鐘沒有紀錄（`syslog-watch/README.md`）。\n"
               "- 主機下線與狀態看 Zabbix。")
     field = ("帶到場域、長時間連不到 NAS 的主機。上線用 `--class field`：LDAP 帳號離線登入不過期（見 `ldap/README.md`「場域主機:離線不過期」）。"
-             "帶出去前，要用的人在連得到 NAS 時先登入一次；有連接埠限制的主機另外解除。目前沒有任何主機標為場域。\n\n"
+             "帶出去前，要用的人在連得到 NAS 時先用**密碼**登入一次（只用 SSH key 登入，離線時不能用密碼登入和 sudo）；有連接埠限制的主機另外解除。目前沒有任何主機標為場域。\n\n"
              "以下**尚未生效**（#371，腳本未合併）：`--field` 旗標，以及另外兩個本機帳號。\n\n"
              + table(["用途", "帳號", "權限", "SSH"], [
                  ["正式部署", "本機帳號，場域主機共用", "沒有 sudo，rootless docker，開機自動啟動", "只收 key"],
