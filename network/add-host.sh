@@ -323,12 +323,15 @@ check_route() {
 
 SEEN_MAC=""
 alive() {
-    local ip="$1" up=1
+    local ip="$1" up=1 near far
     check_route "$ip"
-    SEEN_MAC=""
+    SELF=0
     ping -c1 -W1 "$ip" >/dev/null 2>&1 && up=0
-    SEEN_MAC="$(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print tolower($(i+1)); exit}}')"
-    [ -n "$SEEN_MAC" ] || SEEN_MAC="$(awk -v ip="$ip" '$1==ip && $3=="0x2"{print tolower($4); exit}' "$WORK/arp")"
+    near="$(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr") print tolower($(i+1))}')"
+    far="$(awk -v ip="$ip" '$1==ip && $3~/^0x[26]$/{print tolower($4)}' "$WORK/arp")"
+    if [ "$up" = 0 ] && [ -n "$near" ] && ! grep -qvxF "$MAC" <<< "$near${far:+$'\n'$far}"; then SELF=1; fi
+    near="${near%%$'\n'*}"; far="${far%%$'\n'*}"
+    SEEN_MAC="${near:-$far}"
     [ -n "$SEEN_MAC" ] && up=0
     return "$up"
 }
@@ -346,16 +349,18 @@ pool_for() {
 }
 
 pick_ip() {
-    local range s e o ip who
+    local range s e o ip who own=()
     range="$(pool_for)" || die "名稱 $NAME 不符合設定檔 POOLS 的任何規則;請用 --ip 指定，或在 POOLS 加規則"
     read -r s e <<< "$range"
-    for ((o=s; o<=e; o++)); do
+    mapfile -t own < <(awk -v mac="$MAC" -v net="$NET." -v s="$s" -v e="$e" '
+        $3=="0x2" && tolower($4)==mac && index($1,net)==1 {o=substr($1,length(net)+1)+0; if(o>=s && o<=e) print o}' "$WORK/arp")
+    for o in "${own[@]}" $(seq "$s" "$e"); do
         ip="$NET.$o"
         in_dynamic "$ip" && continue
         excluded "$ip" && continue
         helper_ip_ok "$ip" || continue
         who="$(owner_of "$ip")" && continue
-        if alive "$ip"; then echo "    略過 $ip:有裝置回應" >&2; continue; fi
+        if alive "$ip" && [ "$SELF" = 0 ]; then echo "    略過 $ip:有裝置回應" >&2; continue; fi
         echo "$ip"; return 0
     done
     die "範圍 $NET.$s ~ $NET.$e 已經沒有可用的 IP"

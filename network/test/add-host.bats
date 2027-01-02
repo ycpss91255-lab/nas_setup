@@ -131,7 +131,9 @@ case "$args" in
     "-o link show dev tun9") echo "9: tun9: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1280 qdisc fq state UNKNOWN mode DEFAULT group default qlen 500\    link/none" ;;
     "neigh show "*)
         a="${args#neigh show }"
-        if grep -qx "$a" "$T/up"; then echo "$a dev lab0 lladdr 02:aa:00:00:00:01 REACHABLE"; else echo "$a dev lab0 FAILED"; fi ;;
+        mac="$(awk -v a="$a" '$1==a{print $2; exit}' "$T/neigh" 2>/dev/null)"
+        awk -v a="$a" '$1==a && $3{print a" dev lab1 lladdr "$3" STALE"}' "$T/neigh" 2>/dev/null
+        if [ "$mac" != none ] && { [ -n "$mac" ] || grep -qx "$a" "$T/up"; }; then echo "$a dev lab0 lladdr ${mac:-02:aa:00:00:00:01} REACHABLE"; else echo "$a dev lab0 FAILED"; fi ;;
     *) exit 1 ;;
 esac
 EOF
@@ -667,6 +669,94 @@ PY
     [ "$status" -ne 0 ]
     [[ "$output" == *"192.0.2.60"* ]]
     [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:自動挑號時回應的就是這台，沿用它現在的 IP" {
+    printf '192.0.2.47\n' > "$T/up"
+    printf '192.0.2.47 02:00:00:00:00:01\n' > "$T/neigh"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.47(自動選出)' <<< "$output"
+}
+
+@test "add-host:自動挑號優先沿用這台在 NAS ARP 裡的 IP" {
+    printf '192.0.2.60\n' > "$T/up"
+    printf '192.0.2.60 02:00:00:00:00:01\n' > "$T/neigh"
+    printf '192.0.2.60       0x1         0x2         02:00:00:00:00:01     *        eth0\n' >> "$T/nas/arp"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.60(自動選出)' <<< "$output"
+}
+
+@test "add-host:這台現在的 IP 被排除、在動態範圍、超出範圍或已保留給別台時不沿用" {
+    sed -i 's/^POOLS=.*/POOLS=*=45-210/' "$T/add-host.conf"
+    for o in 46 200 220 45; do
+        printf '192.0.2.%s\n' "$o" > "$T/up"
+        printf '192.0.2.%s 02:00:00:00:00:01\n' "$o" > "$T/neigh"
+        printf '192.0.2.%s       0x1         0x2         02:00:00:00:00:01     *        eth0\n' "$o" > "$T/nas/arp"
+        run ah add box-02 02:00:00:00:00:01 --dry-run
+        echo "$o: $output"
+        [ "$status" -eq 0 ]
+        grep -qx 'IP:192.0.2.47(自動選出)' <<< "$output"
+    done
+}
+
+@test "add-host:自動挑號時沒回應、查不到 MAC 或兩邊的 MAC 不一致，就不當成這台" {
+    while read -r pinged near far; do
+        : > "$T/up"
+        [ "$pinged" = no ] || echo 192.0.2.47 > "$T/up"
+        echo "192.0.2.47 $near" > "$T/neigh"
+        printf '192.0.2.47       0x1         0x2         %s     *        eth0\n' "$far" > "$T/nas/arp"
+        run ah add box-02 02:00:00:00:00:01 --dry-run
+        echo "$pinged $near $far: $output"
+        [ "$status" -eq 0 ]
+        grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
+    done <<'CASES'
+yes none 02:00:00:00:00:01
+yes 02:aa:00:00:00:47 02:00:00:00:00:01
+yes 02:00:00:00:00:01 02:aa:00:00:00:47
+no 02:00:00:00:00:01 02:aa:00:00:00:47
+no none 02:00:00:00:00:01
+no 02:00:00:00:00:01 02:00:00:00:00:01
+CASES
+}
+
+@test "add-host:同一個 IP 在任一邊還有別的 MAC 時，不當成這台" {
+    echo 192.0.2.47 > "$T/up"
+    printf '192.0.2.47       0x1         0x2         02:00:00:00:00:01     *        eth0\n' > "$T/nas/arp"
+    echo '192.0.2.47 02:aa:00:00:00:47 02:00:00:00:00:01' > "$T/neigh"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
+    echo '192.0.2.47 02:00:00:00:00:01' > "$T/neigh"
+    printf '192.0.2.47       0x1         0x2         02:aa:00:00:00:47     *        eth1\n' >> "$T/nas/arp"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
+}
+
+@test "add-host:NAS 上固定的 ARP 紀錄是別的 MAC 時，不當成這台" {
+    echo 192.0.2.47 > "$T/up"
+    echo '192.0.2.47 02:00:00:00:00:01' > "$T/neigh"
+    printf '192.0.2.47       0x1         0x6         02:aa:00:00:00:47     *        eth0\n' > "$T/nas/arp"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.48(自動選出)' <<< "$output"
+}
+
+@test "add-host:NAS 記得這台的好幾個 IP 時，只用現在有回應的" {
+    printf '192.0.2.%s       0x1         0x2         02:00:00:00:00:01     *        eth0\n' 47 70 > "$T/nas/arp"
+    printf '192.0.2.47 none\n192.0.2.70 02:00:00:00:00:01\n' > "$T/neigh"
+    echo 192.0.2.70 > "$T/up"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'IP:192.0.2.70(自動選出)' <<< "$output"
 }
 
 @test "add-host:DNS 那行有行尾註解，重跑不會重複加" {
