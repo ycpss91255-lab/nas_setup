@@ -191,15 +191,14 @@ AT='- - [23/Dec/2026:08:44:44 +0000]'
 UA='"http://192.0.2.5/zabbix.php?action=dashboard.view" "Mozilla/5.0"'
 access() { echo "192.0.2.9 $AT \"$1 HTTP/1.1\" $2 $3 $UA"; }
 health() { echo "$1 $AT \"GET ${4:-/} HTTP/1.1\" $2 $3 \"-\" \"curl/8.23.0\" \"$1\""; }
-DONE='checkpoint complete: wrote 990001 buffers (0.1%); 0 WAL file(s) added, 0 removed, 0 recycled; write=1.000 s, sync=0.001 s, total=1.010 s; sync files=5, longest=0.001 s, average=0.001 s'
-HOUSE='housekeeper [deleted 990002 hist/trends, 0 events, 0 problems, 0 sessions, 0 alarms, 0 audit, 0 autoreg_host, 0 records in 1.500000 sec, idle for 1 hour(s)]'
+DONE='checkpoint complete: wrote 990001 buffers (0.1%); 0 WAL file(s) added, 0 removed, 0 recycled; write=1.000 s, sync=0.001 s, total=1.010 s; sync files=5, longest=0.001 s, average=0.001 s; distance=1 kB, estimate=1 kB; lsn=C/A2D47DD8, redo lsn=C/A18689D0'
+HOUSE='housekeeper [deleted 990002 hist/trends, 0 events, 0 problems, 0 sessions, 0 alarms, 0 audit, 0 autoreg_host, 0 records, 0 sets, 0 expired device authentication records in 1.500000 sec, idle for 1 hour(s)]'
 NOTIFY='POST /zabbix.php?action=notifications.get&output=ajax'
-routine() { source_container "$1" zabbix "${@:2}"; }
 routine_as() {
-    local name="$PFX-$1-routine" service="$1"
+    local name="$PFX-$1-routine${PROJECT:+-$PROJECT}" service="$1"
     shift
     SOURCES+=("$name")
-    docker run -d --rm --name "$name" --label "com.docker.compose.project=$PFX-zabbix" \
+    docker run -d --rm --name "$name" --label "com.docker.compose.project=$PFX-${PROJECT:-zabbix}" \
         --label "com.docker.compose.service=$service" "$BUSYBOX" \
         sh -c 'for l in "$@"; do echo "$l"; done; exec sleep 3600' sh "$@" >/dev/null
 }
@@ -208,11 +207,13 @@ routine_as db \
     "$PG $DONE" \
     "$PG checkpoint starting: wal KEEP-CKPT-WAL" \
     "$PG checkpoint starting: shutdown immediate" \
+    "$PG checkpoint complete: wrote 880012 buffers (0.1%); ERROR: disk full; sync files=5, longest=0.001 s, average=0.001 s" \
     "2026-12-23 08:44:44.000 UTC [30] ERROR:  KEEP-DB-ERR at: LOG:  checkpoint starting: time"
 routine_as server \
     "$ZBX executing housekeeper" \
     "$ZBX $HOUSE" \
     "$ZBX executing housekeeper KEEP-HK-TAIL" \
+    "$ZBX housekeeper [deleted 880013 hist/trends, database error in 1.500000 sec, idle for 1 hour(s)]" \
     "$ZBX error reason for \"h:k\" changed: Cannot perform request: KEEP-FETCH" \
     "$ZBX item \"h:KEEP-SUPPORTED\" became supported" \
     "$ZBX item \"h:KEEP-UNSUPPORTED\" became not supported: x"
@@ -230,10 +231,11 @@ routine_as web \
     "192.0.2.9 $AT \"POST /zabbix.php?action=widget.problems.view HTTP/1.1\" 200 880011 \"-\" \"curl/8.23.0\" \"-\""
 routine_as frontend \
     "$(health 127.0.0.1 200 990007)" \
-    "$(access "$NOTIFY" 200 990008)" \
+    "$(access "$NOTIFY" 200 990008) \"192.0.2.9\"" \
     "$(health 192.0.2.9 200 880007)" \
     "$(health 127.0.0.1 503 880008)" \
     "$(health 127.0.0.1 200 880009 /index.php)"
+PROJECT=dns routine_as db "$PG checkpoint starting: time"
 routine_as other \
     "$PG checkpoint starting: time" \
     "$(access "$NOTIFY" 200 880010)"
@@ -265,13 +267,15 @@ ALL=(MARK-DNS-INFO MARK-DNS-QUERY MARK-DNS-ERR MARK-PG-LOG MARK-PG-ERR MARK-PG-F
 check "接收端恢復後補送暫存的紀錄" yes "$(wait_for "${ALL[@]}" && echo yes || echo no)"
 sleep 3
 
-KEEPS=("KEEP-CKPT-WAL" "checkpoint starting: shutdown immediate" "KEEP-DB-ERR" "KEEP-HK-TAIL" "KEEP-FETCH" "KEEP-SUPPORTED" "KEEP-UNSUPPORTED" " 880001 " " 880002 " " 880003 " " 880004 " " 880005 " " 880006 " " 880007 " " 880008 " " 880009 " " 880010 " " 880011 ")
+KEEPS=("KEEP-CKPT-WAL" "checkpoint starting: shutdown immediate" "KEEP-DB-ERR" "KEEP-HK-TAIL" "KEEP-FETCH" "KEEP-SUPPORTED" "KEEP-UNSUPPORTED" " 880001 " " 880002 " " 880003 " " 880004 " " 880005 " " 880006 " " 880007 " " 880008 " " 880009 " " 880010 " " 880011 " " 880012 " "deleted 880013 ")
 check "非例行的 Zabbix 紀錄都有送到" yes "$(wait_for "${KEEPS[@]}" && echo yes || echo no)"
 sleep 3
 for m in "${KEEPS[@]}"; do
     check "保留 $m" 1 "$(count_of "$m")"
 done
 check "非 db 服務的 checkpoint 紀錄照送" 1 "$(line_of " $PFX-other-routine: " | grep -c 'checkpoint starting: time$' || true)"
+check "非 Zabbix 專案的 db checkpoint 照送" 1 "$(line_of " $PFX-db-routine-dns: " | grep -c 'checkpoint starting: time$' || true)"
+check "來源容器自己的紀錄保留" 1 "$(docker logs "$PFX-server-routine" 2>&1 | grep -c 'executing housekeeper$' || true)"
 check "db 的例行 checkpoint 不送" 0 "$(line_of " $PFX-db-routine: " | grep -v KEEP-DB-ERR | grep -c 'LOG:  checkpoint starting: time$' || true)"
 for n in 1 2 3 4 5 6 7 8; do
     check "不送例行紀錄 99000$n" 0 "$(count_of "99000$n")"
