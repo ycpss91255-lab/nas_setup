@@ -217,6 +217,7 @@ setup_rootless() {
 }
 
 do_add() {
+    [ "$ROLE" = admin ] || [[ "$USER_NAME" != @(admin|wheel) ]] || die "部署帳號不能叫 ${USER_NAME}:同名群組會被 sudo 規則給權限,換一個名稱"
     refuse_others
     grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" \
         || die "$SSHD_CONFIG 沒有 Include /etc/ssh/sshd_config.d/*.conf,drop-in 不會生效;先補上 Include 再執行"
