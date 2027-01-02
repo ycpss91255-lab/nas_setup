@@ -10,7 +10,7 @@
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
 > - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
-給使用者的連線步驟:[guide/README.md](guide/README.md)(各系統一份，放在 `guide/<系統>/`)。
+給使用者的連線步驟:[guide/README.md](guide/README.md)(一份，各系統一章)。新人須知:[newcomer/README.md](newcomer/README.md)。
 
 ```
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
@@ -41,6 +41,8 @@
 - [還原(不用了)](#還原不用了)
 - [用戶端一鍵設定檔](#用戶端一鍵設定檔)
   - [產生和發佈(管理員)](#產生和發佈管理員)
+  - [說明轉 PDF](#說明轉-pdf)
+  - [產生新人須知](#產生新人須知)
 - [檔案說明](#檔案說明)
 
 ## 新成員連 Wi-Fi
@@ -96,7 +98,7 @@ bash radius/wifi-allow.sh import-file <檔案> <使用者>
 bash radius/wifi-allow.sh add <MAC> "<裝置名稱>" <帳號>
 ```
 
-4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 `Windows`、`macOS與iPhone`、`Android` 或 `Linux` 資料夾。請成員依內附說明用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。也可以用 [新人分享連結](#新人分享連結) 給每個新人一條有密碼、會到期的下載連結。
+4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 Wi-Fi 資料夾。請成員依最上層的 `README` 用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。也可以用 [新人分享連結](#新人分享連結) 給每個新人一條有密碼、會到期的下載連結。
 
 ## 新人分享連結
 
@@ -400,7 +402,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[Wi-Fi 說明](guide/README.md#登記裝置)中的 [Linux「連不上」](guide/Linux/README.md#連不上) |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[Wi-Fi 說明](guide/README.md#登記裝置)中的 [Linux](guide/README.md#linux)「連不上」 |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
@@ -660,7 +662,7 @@ docker logs wifi-radius
 
 ## 用戶端一鍵設定檔
 
-每個系統各有一個檔案，使用者不用自己填 EAP 欄位，執行或安裝後只要輸入自己的 LDAP 帳號密碼。
+Linux、Windows、Mac 有一鍵設定檔，iPhone、iPad 手動下載安裝描述檔，Android 手動設定。用設定檔的系統不用自己填 EAP 欄位，執行或安裝後只要輸入自己的 LDAP 帳號密碼。
 
 SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，產生的檔案只放 NAS 共用資料夾和隨身碟。
 
@@ -687,7 +689,7 @@ chmod 600 "<工作資料夾>/kit.conf"
 | `SSID` | Wi-Fi 名稱 |
 | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
 | `CA_SHA256` | CA 的 SHA-256 指紋，可貼下方指令輸出的整行或 `=` 後面的值 |
-| `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `README.md` 和各系統資料夾裡的說明 |
+| `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `README.md` |
 | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
 | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
 | `PUBLISH_NO_SUMS` | 格式同 `PUBLISH`，可單用或混用。新人資料夾用這個設定，目的地核對通過後會刪除 `管理員用/SHA256SUMS`，若 `管理員用` 變空也會一併刪除。 |
@@ -708,9 +710,9 @@ openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
 bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
 ```
 
-   - 有給 `--guide` 時，每份說明會另外產生同名 PDF。轉檔在 Docker 容器裡執行(`radius/client/pdf/`)，所以這台電腦要能執行 `docker`。PDF 裡指向其他說明的連結點得開(相對路徑，指到同名 PDF),文字後面也寫出要開啟的 PDF 檔名;說明裡的圖片會嵌進 PDF;每個章節不拆到兩頁(章節比一頁長時除外)。
+   - 有給 `--guide` 時，說明會另外產生同名 PDF，見[說明轉 PDF](#說明轉-pdf)。
    - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
-   - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
+   - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題或標題重複、或連結指到說明裡沒有的檔案，也會停止。
    - `OUT` 裡有不屬於這次成品的檔案(例如舊的平放版、舊 SSID 的描述檔)時，什麼都不寫就停止，先把它們移走。
 
 3. 插上隨身碟，確認 NAS 連得到，然後發佈:
@@ -724,10 +726,10 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
      - 內容相同的檔案不動。
      - 內容不同的檔案直接換新，不另做備份。
      - 若目的地的 `.ps1` 已簽章而新成品未簽章，去掉簽章後內容相同就保留目的地原檔，並用已簽章檔案的雜湊更新核對清單。若內容有更新，會在更動該目的地前列出所有需要重新簽章的檔案並停止發佈。
-     - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
+     - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1` 和各系統資料夾裡的舊說明 `README*.md`、`README*.pdf`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
      - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。`PUBLISH_NO_SUMS` 目的地核對通過後會刪除 `管理員用/SHA256SUMS`。每個目的地都看到「核對完成」才拔隨身碟。
-   - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
+   - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。舊版的 `Android/wifi-ca.pem` 也一樣，現在改用 `Android/wifi-ca.crt`。
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
 - 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge。
@@ -745,7 +747,7 @@ bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾>
 bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 ```
 
-產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
+說明在最上層，腳本和憑證依系統分資料夾(需要 CA 的資料夾各有一份 CA)。使用者拿最上層的 `README` 和自己系統的資料夾:
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
@@ -753,12 +755,12 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 | `Windows/scripts/wifi-windows.ps1` | Windows 11 | 依選項執行查詢或設定腳本 |
 | `Windows/scripts/wifi-mac-windows.ps1` | Windows 11 | 查 MAC，報告優先存到 `Windows/`，失敗再試桌面、家目錄 |
 | `Windows/scripts/wifi-setup-windows.ps1` | Windows 11 | 匯入 CA 到目前使用者、加入 Wi-Fi 設定、嘗試連線 |
-| `Windows/wifi-ca.crt` | Windows 11 | CA(DER),圖形介面設定時點兩下匯入 |
+| `Windows/wifi-ca.crt` | Windows 11 | CA(DER),手動設定時點兩下匯入 |
 | `macOS與iPhone/<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
-| `Android/wifi-ca.pem` | Android | 手動安裝用 |
+| `Android/wifi-ca.crt` | Android | CA(DER),手動設定時安裝。Android 的選檔畫面依檔案類型過濾，`.pem` 可能選不到 |
 | `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `Linux/wifi-ca.pem` | Linux | 手動設定用 |
-| `README.md`、`<系統>/README*.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和連線，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
+| `README.md`、`README.pdf` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。先是登記裝置和連線，再來各系統一章(順序：一鍵設定、手動設定、疑難雜症)。macOS 是一鍵設定，iPhone 和 Android 只有手動設定(iPhone 的手動設定是自己下載並安裝描述檔) |
 | `管理員用/SHA256SUMS` | 管理員 | 列出全部檔案(相對於成品最上層)。發佈時用來核對。自己複製的話在最上層執行 `sha256sum -c 管理員用/SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
@@ -767,7 +769,7 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 
 ```sh
 bash wifi-setup-linux.sh
-bash wifi-setup-linux.sh --lang zh
+bash wifi-setup-linux.sh --lang en
 bash wifi-setup-linux.sh --ifname wlan0
 bash wifi-setup-linux.sh --ask-every-time
 bash wifi-setup-linux.sh --no-connect
@@ -775,9 +777,9 @@ bash wifi-setup-linux.sh --remove
 ```
 
 - 用自己的帳號執行，不要用 root 或 sudo(用 root 會停止)。
-- 預設顯示英文，指定 `--lang zh` 可切換成繁體中文。
-- 腳本只列出由 NetworkManager 管理的無線網卡。有多張時會顯示網卡名稱、永久 MAC 和狀態。請輸入已登記網卡的編號，或用 `--ifname` 直接指定。只有一張時會自動選用。連線會綁定選好的網卡。
-- 非互動執行時，腳本從 stdin 逐行讀取網卡編號（有多張可用網卡且未指定 `--ifname` 時）、帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
+- 依系統語言顯示，中文(含簡體)用繁體中文，其他用英文。可用 `--lang zh` 或 `--lang en` 指定。Windows 和 macOS 的腳本也一樣。
+- 腳本只用系統內建的無線網卡，不詢問，規則見[只用內建無線網卡](#只用內建無線網卡)。連線會綁定這張網卡。`--ifname` 只能指定這張網卡。
+- 非互動執行時，腳本從 stdin 逐行讀取帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
 - 若 `ethtool -P` 和 `ip link` 的 `permaddr` 都無法提供永久 MAC，只有在核心確認目前位址是永久位址時才會顯示該位址，否則顯示 `unknown`。
 - 腳本把 `802-11-wireless.cloned-mac-address` 設成 `permanent`，讓網卡用永久 MAC 連線。
 - 第一次連線成功後才開啟自動連線，避免 NetworkManager 在密碼存好前就嘗試連線。
@@ -787,10 +789,10 @@ bash wifi-setup-linux.sh --remove
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
 - 伺服器名稱用 `802-1x.domain-match`(完全符合，伺服器憑證的 SAN 就是 `radius.wifi.lan`)。
   - NetworkManager 1.24 以前沒有這個欄位，腳本看 `nmcli --version`,舊版改用 `domain-suffix-match`。舊版也會接受 `radius.wifi.lan` 底下的子網域(例如 `x.radius.wifi.lan`),但這張 CA 只簽 `radius.wifi.lan`,實際上沒有差別。
-- CA 放在 `~/.cert/lab-wifi-ca.pem`,和說明裡圖形介面設定放家目錄的位置(`~/.cert/`)一樣。
+- CA 放在 `~/.cert/lab-wifi-ca.pem`,和說明裡手動設定放家目錄的位置(`~/.cert/`)一樣。
   - Fedora、RHEL 這類開著 SELinux 的系統,NetworkManager 只讀得到 `~/.cert` 裡的憑證。有 `restorecon` 時，腳本會重新標記這個資料夾。
   - 檔名和手動設定的 `wifi-ca.pem` 不同,`--remove` 只刪自己放的那個。
-  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照說明的「用指令設定」,把 CA 放 `/etc/ssl/`。
+  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來，請使用者聯絡管理員。管理員可以把 CA 放到本機的 `/etc/ssl/wifi-radius-ca.pem`，再用 `nmcli` 建立連線。
 - 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
   - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
   - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
@@ -819,15 +821,33 @@ bash wifi-setup-linux.sh --remove
 - 移除時在 `Windows` 資料夾開啟 PowerShell，執行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifi-setup-windows.ps1 -Remove`。
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
   - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
-- 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
+- 設定檔會關掉這個網路的隨機硬體位址([`MacRandomization`](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wlan-profileschema-macrandomization-wlanprofile-element)),實機效果未驗證。
+- 設定只加到系統內建的無線網卡，規則見[只用內建無線網卡](#只用內建無線網卡)。
 
 **iPhone、iPad、Mac**
 
 - 用 AirDrop、郵件或網頁打開 `macOS與iPhone` 資料夾裡的 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
 - 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
+- 描述檔會關掉這個網路的專用 Wi-Fi 位址([`DisableAssociationMACRandomization`](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.wifi.managed.yaml),iOS 14、macOS 15 以上),系統會顯示隱私警告。實機效果未驗證。
 - 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。比 macOS 13 舊的 Mac 不保證能用。
 
-**Android**:沒辦法用腳本或描述檔設定，照說明手動填。
+**Android**:照說明手動填。Wi-Fi QR code 只支援開放、WEP、WPA 密碼和 SAE 網路，不支援這種用帳號密碼登入的企業網路(依據:[AOSP 的 `WifiQrCode.java`](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/wifi/dpp/WifiQrCode.java))。
+
+#### 只用內建無線網卡
+
+查網卡位址和一鍵設定的腳本用同一個規則。不看網卡名稱，只看系統提供的資訊：
+
+| 系統 | 算內建的條件 |
+|---|---|
+| Windows | 裝置屬性 `DEVPKEY_Device_InLocalMachineContainer` 是 True |
+| Linux | 不在 USB 上時，`removable` 沒有這個檔案或是 `fixed`。在 USB 上時，USB 裝置的 `removable` 要是 `fixed` |
+| macOS | `ioreg` 的 `IOBuiltin` 是 Yes |
+
+- 走內部 USB 匯流排的內建網卡，靠上面的欄位和外接的分開。分不出來就當作沒有內建網卡。
+- 沒有內建網卡，或有兩張以上時，只顯示請聯絡管理員，結束碼 1，不產生檔案也不改設定。
+- macOS 還沒在有無線網卡的 Mac 上測過。
+
+#### 測試
 
 測試只用測試用的 CA 和假的 SSID:
 
@@ -836,11 +856,36 @@ bash wifi-setup-linux.sh --remove
 - CI 的 `radius-windows` 要求略過數為 0。兩個 `netsh` 實機測試只在 GitHub Actions 跑，所以在自己的 Windows 電腦上會略過這 2 項，確認失敗數為 0 即可。
 - Windows 一鍵設定檔和 Apple 描述檔還沒在真的裝置上測過(Windows 11 實測成功的是手動設定)。Linux 一鍵設定檔 2026-12-29 實際連線成功。
 
+### 說明轉 PDF
+
+給使用者的說明(新人須知、Wi-Fi、SSH、Zabbix)都用同一套轉檔，樣式和 GitHub 上看到的 Markdown 相近。這台電腦要能執行 `docker`。
+
+```sh
+bash radius/client/pdf/to-pdf.sh <資料夾>
+```
+
+- 資料夾和子資料夾裡的每份 `.md` 旁邊會產生同名 `.pdf`，圖片會嵌進去。
+- 內容照順序排，不主動換頁。
+- 連結是藍色、點得開。指到其他說明的連結會改指同名 PDF，後面附檔案路徑，閱讀器打不開時可以自己找。
+
+### 產生新人須知
+
+範本是 [newcomer/README.md](newcomer/README.md)。NAS 名稱、憑證名稱和憑證指紋在產生時填入。
+
+```sh
+bash radius/client/build-newcomer.sh --nas-host <NAS 完整名稱> --nas-ca nas-ca.crt --out <資料夾>
+```
+
+Wi-Fi 說明用 `build-kit.sh` 產生後，發佈到同一個資料夾的 `Wi-Fi/`。
+
 ## 檔案說明
 
 | 檔案 | 用途 |
 |---|---|
-| `guide/` | 給使用者的連線步驟(最上層一份、各系統一份) |
+| `guide/` | 給使用者的連線步驟(一份，各系統一章) |
+| `newcomer/` | 新人須知範本 |
+| `client/build-newcomer.sh` | 產生填好 NAS 名稱與憑證指紋的新人須知和 PDF |
+| `client/pdf/to-pdf.sh` | 把資料夾裡的說明轉成 PDF |
 | `compose.yaml` | Container Station 用的容器設定。不含密碼 |
 | `images.lock` | 固定的映像檔版本(名稱、registry digest、Image ID),給 `tools/stage-image.sh`、`tools/check-images.sh` 用，不用上傳 |
 | `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |

@@ -14,6 +14,15 @@ scan_lang() {
         shift
     done
 }
+detect_lang() {
+    local lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$lang" in
+        ''|C|C.*|POSIX) ;;
+        *) [ -z "${LANGUAGE:-}" ] || lang="${LANGUAGE%%:*}" ;;
+    esac
+    case "$lang" in [zZ][hH]*) UI_LANG=zh ;; esac
+}
+detect_lang
 scan_lang "$@"
 
 usage() {
@@ -25,7 +34,7 @@ Set up lab Wi-Fi (__WIFI_SSID__, WPA2-Enterprise AES, EAP-TTLS + PAP) with Netwo
   bash wifi-setup-linux.sh --remove [--name <name>] [--lang en|zh]
 
 Options:
-  --lang en|zh       English (default) or Traditional Chinese
+  --lang en|zh       English or Traditional Chinese (default: system language)
   --user <account>   LDAP account (prompt if omitted)
   --name <name>      NetworkManager connection name (default __WIFI_SSID__)
   --ifname <device>  Bind the connection to this Wi-Fi device
@@ -45,7 +54,7 @@ USAGE
   bash wifi-setup-linux.sh --remove [--name <連線名稱>] [--lang en|zh]
 
 選項：
-  --lang en|zh       英文（預設）或繁體中文
+  --lang en|zh       英文或繁體中文（預設跟系統語言相同，其他語言用英文）
   --user <帳號>      LDAP 帳號；沒給就詢問
   --name <名稱>      NetworkManager 連線名稱（預設 __WIFI_SSID__）
   --ifname <網卡>    只用這張無線網卡
@@ -175,9 +184,19 @@ perm_mac() {
     echo unknown
 } </dev/null
 
+built_in() {
+    local sys="${LAB_WIFI_SYSFS:-/sys/class/net}" dev
+    dev="$(readlink -f "$sys/$1/device")" || return 1
+    case "$(readlink -f "$dev/subsystem")" in
+        '') return 1 ;;
+        */usb) [ "$(cat "${dev%/*}/removable" 2>/dev/null)" = fixed ] ;;
+        *) case "$(cat "$dev/removable" 2>/dev/null)" in ''|fixed) ;; *) return 1 ;; esac ;;
+    esac
+}
+
 select_device() {
-    local rows dev type state count i choice
-    local -a devices=() states=()
+    local rows dev type state
+    local -a devices=()
     rows="$(LC_ALL=C nmcli -t -f DEVICE,TYPE,STATE device </dev/null 2>/dev/null)" ||
         die "Could not list Wi-Fi devices" "無法列出無線網卡"
     while IFS=: read -r dev type state; do
@@ -186,35 +205,13 @@ select_device() {
             [ "$dev" != "$IFNAME" ] || die "$dev is not managed by NetworkManager" "網卡 $dev 未由 NetworkManager 管理"
             continue
         fi
-        devices+=("$dev")
-        states+=("$state")
+        if built_in "$dev"; then devices+=("$dev"); fi
     done <<< "$rows"
-    count=${#devices[@]}
-    [ "$count" -gt 0 ] || die "No Wi-Fi device found" "找不到無線網卡"
-    if [ -n "$IFNAME" ]; then
-        for dev in "${devices[@]}"; do
-            [ "$dev" != "$IFNAME" ] || return 0
-        done
-        die "Invalid --ifname '$IFNAME'. Available Wi-Fi devices: ${devices[*]}" "找不到網卡「$IFNAME」，可用的無線網卡有 ${devices[*]}"
+    if [ "${#devices[@]}" != 1 ] || { [ -n "$IFNAME" ] && [ "${devices[0]}" != "$IFNAME" ]; }; then
+        say "Contact the lab administrator." "請聯絡管理員。" >&2
+        exit 1
     fi
-    if [ "$count" = 1 ]; then
-        IFNAME="${devices[0]}"
-        return
-    fi
-    for i in "${!devices[@]}"; do
-        dev="${devices[i]}"
-        printf '%d) %s  %s  %s\n' "$((i+1))" "$dev" "$(perm_mac "$dev")" "${states[i]}" >&2
-    done
-    [ -t 0 ] && t "Choose the Wi-Fi device [1-$count]: " "請選擇無線網卡 [1-$count]：" >&2
-    if IFS= read -r choice; then
-        for i in "${!devices[@]}"; do
-            if [ "$choice" = "$((i+1))" ]; then
-                IFNAME="${devices[i]}"
-                return
-            fi
-        done
-    fi
-    die "Invalid device choice. Use --ifname to specify a Wi-Fi device." "網卡選擇無效，請用 --ifname 指定無線網卡"
+    IFNAME="${devices[0]}"
 }
 
 check_ssid() {
@@ -261,7 +258,7 @@ check_own
 
 case "$(stat -f -c %T "$HOME" 2>/dev/null || true)" in
     nfs*|cifs|smb*|ceph|afs|9p)
-        die "NetworkManager cannot read the CA from a network home directory. Follow the manual setup instructions and put the CA in /etc/ssl/wifi-radius-ca.pem" "家目錄在網路磁碟上，NetworkManager 讀不到這裡的 CA。請照連線說明手動設定（CA 放 /etc/ssl/wifi-radius-ca.pem）" ;;
+        die "NetworkManager cannot read the CA from a network home directory. Contact the lab administrator" "家目錄在網路磁碟上，NetworkManager 讀不到這裡的 CA。請聯絡管理員" ;;
 esac
 new_state=0; new_cert=0; new_ca=0
 [ -d "$STATE_DIR" ] || new_state=1
