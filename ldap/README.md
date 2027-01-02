@@ -308,11 +308,18 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 
 ## 更換 CA
 
-1. 用新的資料夾建立新 CA,`--ca-name` 取和舊的不同的名稱。先不匯入 NAS。
-2. 把新舊 `ca.pem` 接成一個檔案,在每台主機用 `install-ldap-ca.sh install --ca` 安裝,RADIUS、Zabbix 等用到 CA 的服務也換成這個檔案並重建容器。
-3. 每台主機確認新的伺服器憑證驗得過:`openssl verify -CAfile /etc/ssl/nas-ldap-ca.pem -verify_hostname <NAS 名稱> server.pem`。
-4. 全部通過後才在 NAS 匯入新的伺服器憑證。
-5. 確認都正常後,只用新的 `ca.pem` 再安裝一次,拿掉舊 CA。
+1. 用新的資料夾建立新 CA,`--ca-name` 取和舊的不同的名稱,`--permit-dns` 要包含監控網頁等同一張 CA 會簽的名稱。先不匯入 NAS。
+2. 把新舊 `ca.pem` 接成一個檔案(新的放前面):`cat 新/ca.pem 舊/ca.pem > both.pem`。
+3. 所有信任舊 CA 的地方換成 `both.pem`:
+   - 每台主機:`install-ldap-ca.sh install --ca both.pem`;新機器上線設定的 `LDAP_CA` 指向同一個檔案。
+   - RADIUS 的 `certs/ldap-ca.pem`(歡迎信容器共用時一起),重建容器。
+   - Zabbix 的 `ldap-ca.pem`,重建 web、provision、agent 等有掛載的容器。
+   - 其他給過 CA 檔的地方:gateway 的 `NAS_CACERT`、`network/add-host.sh`、還原演練的 `--ca`。
+4. 每台主機確認新的伺服器憑證驗得過(先把 `server.pem` 複製到主機):`openssl verify -CAfile /etc/ssl/nas-ldap-ca.pem -verify_hostname <NAS 名稱> server.pem`。
+5. 全部通過後才在 NAS 匯入新的伺服器憑證。
+6. 監控網頁([`monitor/zabbix-https`](../monitor/zabbix-https/README.md)):NAS 的 `CA_DIR` 換成新的資料夾(單張新 `ca.pem` 與 `ca.key`),管理電腦的 `CA_FILE` 指向同一張新 `ca.pem`(這兩個不能用 `both.pem`),重新部署。
+7. 發佈新的 `ca.pem` 給使用者。瀏覽器匯入過舊 CA 的,先 `trust-lab-ca-browser.sh --remove` 再匯入。
+8. 確認都正常後拿掉舊 CA:第 3 步的每個地方改用只有新 CA 的 `ca.pem` 再做一次,Zabbix 重建後重跑 `zabbix-alert` 的 `cert` 更新 CA 到期日。
 
 ## NAS 匯入
 
