@@ -320,6 +320,7 @@ id <管理帳號>
 - `dockergc` 確認 [Docker 空間清理](#docker-空間清理)已啟用，可用 `--skip dockergc` 跳過
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載，類別設定應該掛的資料夾沒有缺少，來源是設定的 NAS，實際掛載和 `/etc/fstab` 一致;類別不掛共用資料夾時，確認沒有共用資料夾的設定
+- 已安裝的 SSH 公鑰離線檢查程式和登入時處理 NAS 資料夾的程式,要和 repo 產生的版本相同;不同時重跑 `ldap`、`folders` 步驟(跟著 `--skip ldap`、`--skip folders` 一起跳過)
 - docker:rootful socket 沒有 LDAP 群組的 ACL;rootless 用 `install-rootless-docker.sh check` 檢查(有 `LDAP_CHECK_USER` 時也確認該帳號碰不到 rootful socket、自己的 daemon 有回應),`--rootless no` 的類別確認沒有 rootless 設定
 - syslog 送出一筆 `onboard-verify` 的測試訊息(用 `auth.notice`,在轉送到 NAS 的範圍內;要到 NAS 確認收到)
 - node-exporter 的 9100、GPU exporter 的 9835(Jetson 9101)有回應

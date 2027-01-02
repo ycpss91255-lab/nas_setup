@@ -382,6 +382,13 @@ audit() { audit_password_ssh; audit_sudoers; audit_login_allowlist; audit_wifi_g
 
 norm_groups() { tr ',' '\n' <<< "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tr '[:upper:]' '[:lower:]' | sort -u | paste -sd, -; }
 
+check_program() {
+    local installed="$1" label="$2"; shift 2
+    [ -e "$installed" ] || return 0
+    if "$@" 2>/dev/null | cmp -s - "$installed"; then ok "${label}和 repo 版本相同"
+    else ng "${label}($installed)和 repo 版本不同,要重跑安裝"; fi
+}
+
 check_ldap() {
     systemctl is-active --quiet sssd 2>/dev/null && ok "sssd 執行中" || ng "sssd 沒有在執行"
     local d st have first
@@ -401,6 +408,8 @@ check_ldap() {
     fi
     [ -z "$LDAP_USER" ] || { getent passwd "$LDAP_USER" >/dev/null && ok "查得到 LDAP 帳號 $LDAP_USER" || ng "查不到 LDAP 帳號 $LDAP_USER"; }
     if [ "$LDAP_CA" -eq 1 ]; then r="$(result bash "$DIR/../ldap/install-ldap-ca.sh" check)" && ok "$r" || ng "$r"; fi
+    check_program /usr/local/sbin/ldap-offline-key-check "SSH 公鑰的離線檢查程式" \
+        bash -c 'source "$1"; key_check_content' _ "$DIR/../ldap/install-sssd-ldap.sh"
 }
 
 addrs() { { getent ahosts "$1" 2>/dev/null || true; } | awk '{print $1}' | sort -u; }
@@ -434,6 +443,8 @@ check_folders() {
         if grep -q '^shared[[:space:]]' /etc/nas-folders.conf 2>/dev/null; then ng "還有共用資料夾的設定(/etc/nas-folders.conf)"
         else ok "沒有共用資料夾"; fi
     fi
+    check_program /usr/local/sbin/nas-folders-login "登入時處理 NAS 資料夾的程式" \
+        bash -c 'source "$1"; HOOK="$(mktemp)"; write_hook >/dev/null; cat "$HOOK"; rm -f "$HOOK"' _ "$DIR/../ldap/install-nas-folders.sh"
 }
 
 docker_issues() {
