@@ -971,3 +971,38 @@ exec \"$T/search\" \"\$@\""
     [[ "$output" == *確認期間* ]]
     ! grep -q '^ldapadd ' "$FAKE_LDAP_LOG" || false
 }
+
+@test "ldap-user:restore 確認期間 uidNumber 或 sambaSID 被占用時不建立帳號" {
+    restore_backup
+    cp "$FAKE_LDAP" "$T/clean"
+    cp "$T/bin/ldapsearch" "$T/search"
+    local key attr value
+    for key in uidNumber=1000004 "sambaSID=$SID-1009"; do
+        attr="${key%%=*}"; value="${key#*=}"
+        cp "$T/clean" "$FAKE_LDAP"
+        rm -f "$T/seen"
+        cat > "$T/take.py" <<PY
+import json
+d = json.load(open("$FAKE_LDAP"))
+d["uid=bob,ou=people,$B"] = {"objectClass": ["posixAccount"], "uid": ["bob"], "$attr": ["$value"]}
+json.dump(d, open("$FAKE_LDAP", "w"))
+PY
+        stub ldapsearch "\"$T/search\" \"\$@\"; rc=\$?; case \"\$*\" in *\"($key)\"*) [ -e \"$T/seen\" ] || { touch \"$T/seen\"; python3 \"$T/take.py\"; } ;; esac; exit \$rc"
+        restore_rejected
+        [[ "$output" == *"$attr $value 已經存在"* ]]
+        not has_dn "uid=alice,ou=people,$B"
+    done
+}
+
+@test "ldap-user:restore 備份以外的群組仍列有此帳號時不建立帳號" {
+    restore_backup
+    python3 - "$FAKE_LDAP" <<PY
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["cn=extra,ou=group,$B"] = {"objectClass": ["posixGroup"], "cn": ["extra"], "gidNumber": ["1000009"], "memberUid": ["alice"]}
+json.dump(d, open(sys.argv[1], "w"))
+PY
+    restore_rejected
+    [[ "$output" == *extra* ]]
+    not has_dn "uid=alice,ou=people,$B"
+}
