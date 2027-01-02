@@ -115,7 +115,7 @@ nvidia-smi
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from gpu-exporter --until gpu-exporter
 ```
 
-這台若已經加進 Zabbix，`new-host.sh` 不會覆寫既有的項目。在 NAS 的 `Container/monitor/zabbix/nodes.yml` 替那一筆的 `labels` 加 `gpu`(`nvidia` 或 `jetson`)，再啟動 `zabbix-setup`，見 [Zabbix 的加減機器](../monitor/zabbix/README.md#加減機器改權限)。
+這台若已經加進 Zabbix，`new-host.sh` 不會覆寫既有的項目。在 NAS 的 `Container/monitor/zabbix/nodes.yml` 替那一筆的 `labels` 加 `gpu`(`nvidia` 或 `jetson`)，位置在 `host` 之後、`access` 之前，例如 `labels: {host: box-01, gpu: nvidia, access: team}`(順序不同時 `add-node.sh` 之後會判定設定不同)，再啟動 `zabbix-setup`，見 [Zabbix 的加減機器](../monitor/zabbix/README.md#加減機器改權限)。
 
 ### 密碼
 
