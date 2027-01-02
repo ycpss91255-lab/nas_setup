@@ -770,6 +770,11 @@ def run():
             if found[0].get("group_membership") or "%{ref}" in group_filter or "%{user}" not in group_filter:
                 die("remove cannot check LDAP before restoring roles and groups. Clear the group membership attribute "
                     "and use a group filter containing %{user} but no %{ref}, or rename the directory first.")
+    titles = [DASHBOARD_NAME_PREFIX + e["name"] for e in entries if e["dashboard"]]
+    for board in call("dashboard.get", {"output": ["dashboardid", "name"]}, auth):
+        if board["dashboardid"] == DASHBOARD_ID or board["name"] in titles:
+            state.record("dashboard", {"dashboardid": board["dashboardid"], "name": None, "private": None,
+                                       "users": [], "userGroups": [], "pages": []}, auth)
     state.save()
     if password:
         auth = change_admin_password(auth, password)

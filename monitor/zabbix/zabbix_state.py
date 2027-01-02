@@ -271,6 +271,40 @@ class State:
             raise StateError(f"{method} would overwrite or delete secret macro {', '.join(lost)}. The API cannot "
                              "read its value and remove cannot restore it. Change it to a text macro or delete it first.")
 
+    def record(self, obj, params, auth):
+        key = KEYS.get(obj, obj + "id")
+        if params[key] in self.data["created"].get(obj, []):
+            return params
+        before = self.data["before"]
+        ident = params[key]
+        saved = before.setdefault(obj, {})
+        baseline = saved.get(ident, {})
+        if "status" in baseline and "status" not in params:
+            params = dict(params, status=baseline["status"])
+        missing = params.keys() - baseline.keys() - {"templates_clear", "bind_password"}
+        if missing or obj == "host" or params.keys() & COLLECTION_FIELDS.keys():
+            row = self.call(obj + ".get", {key + "s": [ident], "output": "extend",
+                                           **SELECT.get(obj, {})}, auth)[0]
+            old = original(obj, row, params)
+            if obj == "dashboard" and "pages" in missing:
+                self.data.setdefault("dashboard_refs", {})[ident] = dashboard_refs(self.call, auth, old)
+            saved[ident] = {key: ident, **old, **saved.get(ident, {})}
+            if obj == "host":
+                for field in ("groups", "templates"):
+                    if field in params:
+                        added = self.data.setdefault("added", {}).setdefault(ident, {})
+                        known = added.setdefault(field, [])
+                        known.extend(v for v in params[field] if v not in old[field] and v not in known)
+        for field in COLLECTION_FIELDS:
+            if field in params:
+                applied = self.data.setdefault("applied", {}).setdefault(obj, {})
+                known = applied.setdefault(ident, {}).setdefault(field, [])
+                for value in params[field]:
+                    if fields(value, COLLECTION_FIELDS[field]) not in old[field] and value not in known:
+                        known.append(value)
+        self.save()
+        return params
+
     def write(self, method, params, auth):
         obj, verb = method.split(".")
         key = KEYS.get(obj, obj + "id")
@@ -296,35 +330,9 @@ class State:
                 if obj not in before:
                     before[obj] = self.call(obj + ".get", {"output": list(params)}, auth)
                     self.save()
-            elif params[key] not in created:
+            else:
                 self.keep_secrets(method, params, auth)
-                ident = params[key]
-                saved = before.setdefault(obj, {})
-                baseline = saved.get(ident, {})
-                if "status" in baseline and "status" not in params:
-                    params = dict(params, status=baseline["status"])
-                missing = params.keys() - baseline.keys() - {"templates_clear", "bind_password"}
-                if missing or obj == "host" or params.keys() & COLLECTION_FIELDS.keys():
-                    row = self.call(obj + ".get", {key + "s": [ident], "output": "extend",
-                                                   **SELECT.get(obj, {})}, auth)[0]
-                    old = original(obj, row, params)
-                    if obj == "dashboard" and "pages" in missing:
-                        self.data.setdefault("dashboard_refs", {})[ident] = dashboard_refs(self.call, auth, old)
-                    saved[ident] = {key: ident, **old, **saved.get(ident, {})}
-                    if obj == "host":
-                        for field in ("groups", "templates"):
-                            if field in params:
-                                added = self.data.setdefault("added", {}).setdefault(ident, {})
-                                known = added.setdefault(field, [])
-                                known.extend(v for v in params[field] if v not in old[field] and v not in known)
-                for field in COLLECTION_FIELDS:
-                    if field in params:
-                        applied = self.data.setdefault("applied", {}).setdefault(obj, {})
-                        known = applied.setdefault(ident, {}).setdefault(field, [])
-                        for value in params[field]:
-                            if fields(value, COLLECTION_FIELDS[field]) not in old[field] and value not in known:
-                                known.append(value)
-                self.save()
+                params = self.record(obj, params, auth)
         elif verb in ("massadd", "massremove"):
             add = verb == "massadd"
             host = params["hosts"][0]["hostid"] if add else params["hostids"][0]
