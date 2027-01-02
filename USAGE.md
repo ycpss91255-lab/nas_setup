@@ -15,6 +15,7 @@
 - [資料夾](#資料夾)
 - [docker](#docker)
   - [清理 docker 空間](#清理-docker-空間)
+- [看自己服務的紀錄](#看自己服務的紀錄)
 - [GPU](#gpu)
 - [監控網頁](#監控網頁)
 - [改密碼](#改密碼)
@@ -168,6 +169,31 @@ docker-clean
 - 看裝了哪個版本、會用到哪一份：`docker-clean status`。兩份都有時，通常會用自己目錄那份。兩份版本不同時，會顯示更新自己那份的指令。
 - 移除自己那份：`docker-clean remove`。
 - 連到實驗室主機時預設顯示英文。想看中文，加 `--lang zh`，或自己設定語言（例如 `export LC_MESSAGES=zh_TW.UTF-8`）。
+
+## 看自己服務的紀錄
+
+你自己的程式(例如 `systemctl --user` 啟動的服務)寫進系統的紀錄，用 `lab-journal` 看。不用 `sudo`,只看得到自己的:
+
+```sh
+lab-journal
+```
+
+只看某個服務(名稱換成你的服務):
+
+```sh
+lab-journal -u myapp
+```
+
+指定筆數與時間(沒給時顯示最近 200 筆):
+
+```sh
+lab-journal -n 1000 --since "1 hour ago"
+```
+
+- 節點上的 `journalctl --user` 對實驗室帳號沒有權限，要用上面的指令。
+- 容器的輸出用 `docker logs 容器名稱` 看。
+- 不能持續追蹤(沒有 `-f`),要看新的就再執行一次。
+- 只看得到這一台的。有些節點的紀錄只放在記憶體，重開機就清掉。
 
 ## GPU
 

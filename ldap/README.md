@@ -54,6 +54,7 @@
   - [切換步驟](#切換步驟)
   - [移除](#移除-3)
   - [測試](#測試)
+- [lab-journal](#lab-journal)
 - [sssd-reconnect](#sssd-reconnect)
 
 ## 用法:在你自己的電腦上執行,不帶參數
@@ -1009,6 +1010,30 @@ ldap/test/run.sh ldap/test/install-rootless-docker.bats
 ```
 
 `ldap/test/run.sh` 轉給根目錄的 `test/run.sh`(映像檔有 `python3`,部分 ldap 測試要用),在沒有網路的容器裡執行,repo 唯讀掛載。`apt-get`、`dpkg`、`systemctl`、`loginctl`、`rootlesskit` 等用假指令代替;帳號、`/etc/subuid`、socket 的 ACL、`runuser` 是真的。容器裡跑不了 rootless daemon,daemon 本身的行為以 #64、#65、#203 的實機結果為準。
+
+# lab-journal
+
+讓一般 LDAP 帳號看自己程式寫進系統的紀錄，只看得到自己的。使用方式見 [USAGE.md](../USAGE.md#看自己服務的紀錄)。
+
+`install-rootless-docker.sh here` 會一起安裝,`check` 一起檢查,`remove` 一起移除。只裝這一項時:
+
+```sh
+sudo bash lab-journal.sh here
+sudo bash lab-journal.sh check
+sudo bash lab-journal.sh remove
+```
+
+多台同時做(在你的電腦執行,sudo 密碼只問一次，各台要相同;`--action` 可用 `here`、`check`、`remove`,預設 `here`):
+
+```sh
+bash lab-journal.sh remote --host <管理帳號>@<節點1>,<管理帳號>@<節點2> --action check
+```
+
+- **為什麼需要**:LDAP 帳號的 uid(1000000 起)在 systemd 保留給容器的範圍，journald 不替這個範圍建個人 journal 檔，所以 `journalctl --user` 沒有權限。把人加進 `systemd-journal` 或 `adm` 群組會看到所有人的紀錄，不採用。
+- **做法**:`/run/lab-journal.sock` 有人連線時 systemd 啟動 `lab-journal.service`,服務以臨時身分(`DynamicUser`)加上 `systemd-journal` 群組執行。要查誰的紀錄只看核心回報的連線端 uid(`SO_PEERCRED`),用 `_UID=` 過濾;uid 不在 1000000～1999999999 一律拒絕(2000000000 起是 rootless 容器的 subuid)。不用 root 執行，沒有 sudo 規則。
+- 同一個帳號同時最多 4 個查詢、全部帳號合計 32 個，超過的直接斷線;每次查詢最多 60 秒。
+- 建帳號請用不會重複使用 uid 的方式(`ldap-user.sh`):沿用刪掉帳號的 uid,新帳號會看得到舊帳號留下的紀錄。
+- NAS syslog 上各節點的紀錄混在一起，沒有逐人分開，只給管理員。
 
 # sssd-reconnect
 

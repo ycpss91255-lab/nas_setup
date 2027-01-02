@@ -36,6 +36,7 @@ here 會做的事:
   - /etc/systemd/system/user@.service.d/rootless-docker-delegate.conf:cgroup 委派 cpu cpuset io memory pids
   - /usr/local/sbin/lab-rootless-docker(這支腳本)與 /usr/local/bin/docker(連到它,rootless 帳號指向自己的 socket,第一次用時啟動 daemon)
   - /usr/local/bin/docker-clean(旁邊的 docker-clean.sh):使用者自己執行,清自己的 rootless docker 的建置快取與沒有名稱的映像
+  - lab-journal(旁邊的 lab-journal.sh):使用者看自己程式的系統紀錄,只看得到自己的
   - /etc/profile.d/rootless-docker.sh:rootless 帳號登入時設定 DOCKER_HOST
   - /etc/systemd/system/user@.service.d/rootless-docker-prepare.conf:每個帳號的 user manager 啟動前(root、systemd 的乾淨環境)
     配 subuid/subgid、建 data-root、預設開 linger(登出後容器繼續跑)
@@ -60,6 +61,7 @@ SELF_DST=/usr/local/sbin/lab-rootless-docker
 WRAP=/usr/local/bin/docker
 CLEAN=/usr/local/bin/docker-clean
 CLEAN_SRC="$(dirname "$SELF")/docker-clean.sh"
+JOURNAL_SRC="$(dirname "$SELF")/lab-journal.sh"
 REAL_DOCKER=/usr/bin/docker
 UNIT=/etc/systemd/user/docker.service
 DELEGATE_DIR=/etc/systemd/system/user@.service.d
@@ -625,6 +627,7 @@ here_main() {
     systemctl enable "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 沒有啟用"
     rm -f "$REMOVED"
     refresh_running "$unit_changed"
+    if [ -f "$JOURNAL_SRC" ]; then bash "$JOURNAL_SRC" here || die "無法安裝 lab-journal"; else warn "沒有 $JOURNAL_SRC,不安裝也不更新 lab-journal"; fi
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
     esac
@@ -651,6 +654,7 @@ remove_main() {
     rm -f "$MANAGED"
     rmdir "$DELEGATE_DIR" 2>/dev/null || true
     [ "$(readlink "$WRAP" 2>/dev/null)" != "$SELF_DST" ] || rm -f "$WRAP"
+    if [ -f "$JOURNAL_SRC" ]; then bash "$JOURNAL_SRC" remove || fail=1; else warn "沒有 $JOURNAL_SRC,lab-journal 沒有移除"; fi
     if ours_clean; then rm -f "$CLEAN"; else warn "$CLEAN 不是 docker-clean.sh 裝的,保留"; fi
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     for s in /run/user/*/docker.sock; do
@@ -796,6 +800,7 @@ check_main() {
     fi
     [ -x "$SELF_DST" ] && [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] && r_ok "docker 指令 $WRAP -> $SELF_DST" || r_ng "沒有 $SELF_DST 或 $WRAP"
     [ "$(stat -c '%u %a' "$CLEAN" 2>/dev/null)" = "0 755" ] && ours_clean && r_ok "清理指令 $CLEAN" || r_ng "沒有 $CLEAN,或擁有者、權限不對,用 docker-clean.sh install 安裝或重跑 here"
+    if [ -f "$JOURNAL_SRC" ]; then bash "$JOURNAL_SRC" check || R_FAIL=1; fi
     [ -f "$PROFILE" ] && r_ok "有 $PROFILE" || r_ng "沒有 $PROFILE"
     systemctl is-enabled --quiet "$BOOT_UNIT" 2>/dev/null && r_ok "開機時沒起來的 rootless 使用者服務會補啟動($BOOT_UNIT)" || r_ng "$BOOT_UNIT 沒有啟用,重跑 here"
     grep -qF "${SELF_DST} prepare" "$PREPARE" 2>/dev/null && r_ok "user manager 啟動前會配 subuid/subgid($PREPARE)" || r_ng "沒有 $PREPARE"
@@ -929,6 +934,7 @@ remote_main() {
         rc=0
         scp -q -- "$SELF" "$h:$rd/install-rootless-docker.sh" || rc=1
         if [ "$rc" -eq 0 ] && [ -f "$CLEAN_SRC" ]; then scp -q -- "$CLEAN_SRC" "$h:$rd/docker-clean.sh" || rc=1; fi
+        if [ "$rc" -eq 0 ] && [ -f "$JOURNAL_SRC" ]; then scp -q -- "$JOURNAL_SRC" "${JOURNAL_SRC%.sh}.py" "$h:$rd/" || rc=1; fi
         if [ "$rc" -eq 0 ] && [ -n "$STAGE" ]; then scp -q -r -- "$STAGE" "$h:$rd/stage" || rc=1; args+=(--stage "$rd/stage"); fi
         [ "$rc" -ne 0 ] || ssh -t -- "$h" "sudo bash $rd/install-rootless-docker.sh ${args[*]}" || rc=$?
         ssh -- "$h" "rm -rf $rd" </dev/null || warn "$h:無法刪除 $rd"
