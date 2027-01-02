@@ -61,13 +61,14 @@ on_local_disk() {
 
 walk() {
     local rootless=/var/lib/rootless-docker dir uid root path list dev fsroot type target rc
-    local -a homes=() skip=() mounts=() roots=(/) prune=()
-    local -A device=() done_root=()
+    local -a homes=() skip=() excluded=() mounts=() roots=(/) prune=() sources=()
+    local -A device=() origin=() done_root=()
     list="$(findmnt -rn -o MAJ:MIN,FSROOT,FSTYPE,TARGET)" || { echo F; return; }
     while read -r dev fsroot type target; do
         target="$(printf '%b' "$target")"
         [ -n "$target" ] || continue
         device[$target]=$dev
+        origin[$target]="$(printf '%b' "$fsroot")"
         mounts+=("$target")
         case $type in
             ext2|ext3|ext4|xfs|btrfs|zfs|f2fs) [ "$fsroot" != / ] || roots+=("$target") ;;
@@ -78,7 +79,7 @@ walk() {
         rc=0
         on_local_disk "$dir" || rc=$?
         [ "$rc" -ne 2 ] || echo F
-        if [ "$rc" -ne 0 ]; then skip+=("$dir"); continue; fi
+        if [ "$rc" -ne 0 ]; then excluded+=("$dir"); continue; fi
         uid="$(stat -c %u -- "$dir")" || continue
         [ "$uid" -ge 1000 ] && [ "$uid" -ne 65534 ] || continue
         homes+=("$dir")
@@ -86,14 +87,24 @@ walk() {
     done
     for dir in "$rootless"/[0-9]*; do
         [ -d "$dir" ] && [[ "${dir##*/}" =~ ^[0-9]+$ ]] || continue
-        on_local_disk "$dir" || continue
+        rc=0
+        on_local_disk "$dir" || rc=$?
+        [ "$rc" -ne 2 ] || echo F
+        [ "$rc" -eq 0 ] || continue
         scan r "${dir##*/}" "$dir"
     done
-    skip+=("${homes[@]}" "$rootless" /var/lib/docker /var/lib/containerd /var/lib/rancher /var/lib/kubelet)
+    excluded+=("$rootless" /var/lib/docker /var/lib/containerd /var/lib/rancher /var/lib/kubelet)
+    skip=("${homes[@]}" "${excluded[@]}")
+    for path in "${mounts[@]}"; do
+        [ "${origin[$path]}" != / ] || continue
+        for dir in "${skip[@]}"; do
+            [[ "$path" != "$dir" && "$path" != "$dir"/* ]] || { sources+=("$path"); break; }
+        done
+    done
     for root in "${roots[@]}"; do
         [ -z "${done_root[$root]:-}" ] || continue
         done_root[$root]=1
-        for path in "${skip[@]}"; do
+        for path in "${excluded[@]}"; do
             [[ "$root" != "$path" && "$root" != "$path"/* ]] || continue 2
         done
         prune=()
@@ -104,6 +115,10 @@ walk() {
                 [[ "$path" != "$dir"/* ]] || continue 2
             done
             prune+=(-path "$(literal "$path")" -prune -o)
+        done
+        for path in "${sources[@]}"; do
+            [ "${device[$path]}" = "${device[$root]:-}" ] || continue
+            prune+=(-path "$(literal "${root%/}${origin[$path]}")" -prune -o)
         done
         scan o %U "$root" "${prune[@]}"
     done
