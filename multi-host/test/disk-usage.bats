@@ -81,6 +81,33 @@ fake_findmnt() {
     [ "$(mib du-bob 5)" = 0 ]
 }
 
+@test "disk-usage:家目錄是其他本機目錄的 bind mount 時不重複算來源" {
+    dev="$(findmnt -n -o MAJ:MIN /)"
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || { "'"$(command -v findmnt)"'" "$@"; echo "'"$dev"' /srv/du ext4 /home/du-alice"; exit 0; }'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(mib du-alice 5)" = 1 ]
+}
+
+@test "disk-usage:另掛在家目錄底下的本機磁碟會另外掃描" {
+    mkdir /home/du-bob/disk
+    fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || { "'"$(command -v findmnt)"'" "$@"; echo "250:2 / ext4 /home/du-bob/disk"; exit 0; }'
+    printf '#!/bin/bash\necho "$1" >> %q\nexec %q "$@"\n' "$T/finds" "$(command -v find)" > "$T/bin/find"
+    chmod 755 "$T/bin/find"
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    rmdir /home/du-bob/disk
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx /home/du-bob/disk "$T/finds")" = 1 ]
+}
+
+@test "disk-usage:rootless 目錄查不到檔案系統時不回報成功" {
+    fake_findmnt '[[ " $* " != *" -T /var/lib/rootless-docker/4001 "* ]] || exit 1'
+    PATH="$T/bin:$PATH" run bash "$S" --collect
+    [ "$status" -ne 0 ]
+    [[ $output != *DU-END* ]]
+}
+
 @test "disk-usage:掛載清單或彙整失敗時不回報成功" {
     fake_findmnt '[[ " $* " != *MAJ:MIN* ]] || exit 1'
     PATH="$T/bin:$PATH" run bash "$S" --collect
