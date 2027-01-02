@@ -36,6 +36,10 @@
 # --personal 的資料夾要讓使用者能在頂層建立自己的子資料夾,
 # --shared 的資料夾要給 LDAP 使用者讀寫。
 #
+# 依群組建立連結(--shared-group)只決定家目錄裡出不出現連結,不是權限控制:
+# 能不能打開仍由 NAS 的權限決定。對照檔是 /etc/nas-folders-groups.conf。非成員下次登入時移除已有的連結;
+# 查不到群組時維持原狀。改群組後要等 SSSD 快取更新,重新登入才生效。
+#
 # 再執行一次:可以加新的資料夾(原本的保留),或用 --nas 換 NAS 位址。
 # NAS 只改允許的 IP 時,機器不用重跑。移除請用 remove-nas-folders.sh。
 #
@@ -50,6 +54,8 @@
 #   --shared   NAS資料夾:家目錄內路徑 大家共用一個資料夾,可重複
 #   --extra-link NAS資料夾:家目錄內路徑 另外多一個連結指到共用資料夾的掛載點,可重複
 #                                  (預設 lab-share:nas-share,讓舊的 ~/nas-share 繼續可用)
+#   --shared-group NAS資料夾:群組  只有這個 LDAP 群組的成員登入時才建立該資料夾的連結(含相容連結),
+#                                  可重複(任一群組即可);寫 NAS資料夾:none 取消限制。不給就保留原本的
 #   --remove-shared NAS資料夾       拿掉一個已設定的共用資料夾,可重複
 #                                  (只給這個參數時不套用預設的對應,其他原本的保留)
 #   --host [SSH_USER@]IP           目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
@@ -68,6 +74,7 @@ CFG_NAS=""                    # --nas,例如 192.168.1.10
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
 CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,多個用逗號
 CFG_LINK="lab-share:nas-share" # --extra-link,多個用逗號;和 --personal/--shared 的預設一起套用
+CFG_SHARED_GROUPS=""
 CFG_HOSTS=""                  # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_YES=0                     # 1 = 所有確認自動回答 y
 # =========================================================================
@@ -80,6 +87,9 @@ ARG_PERSONAL=()          # --personal FOLDER:REL as given
 ARG_SHARED=()            # --shared FOLDER:REL as given
 ARG_REMOVE=()
 ARG_LINK=()
+ARG_GROUP=()
+G_FOLDER=()
+G_GROUP=()
 L_FOLDER=()
 L_REL=()
 P_KIND=()                # parsed mappings: personal|shared
@@ -102,6 +112,7 @@ LOCAL_UID_SAFE=5000
 CONFLICT_SH="awk -F: '\$3>=${LOCAL_UID_MIN} && \$3<${LOCAL_UID_SAFE} {print \"uid \" \$3 \":\" \$1}' /etc/passwd; awk -F: '\$3==100 && \$4!=\"\" {print \"群組 100(\" \$1 \"):\" \$4}' /etc/group; awk -F: '\$3>=1000 && \$3<60000 && (\$4==100 || \$4==0) {print \"主要群組 \" \$4 \":\" \$1}' /etc/passwd"
 
 CONF="/etc/nas-folders.conf"
+GROUPS_CONF="/etc/nas-folders-groups.conf"
 HOOK="/usr/local/sbin/nas-folders-login"
 PAM_PROFILE="/usr/share/pam-configs/nas-folders"
 FSTAB="/etc/fstab"
@@ -176,6 +187,7 @@ parse_opts() {
             --shared)      ARG_SHARED+=("${2:?}"); shift 2 ;;
             --remove-shared) ARG_REMOVE+=("${2:?}"); shift 2 ;;
             --extra-link)  ARG_LINK+=("${2:?}"); shift 2 ;;
+            --shared-group) ARG_GROUP+=("${2:?}"); shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
             --from-deploy) FROM_DEPLOY=1; shift ;;   # internal
@@ -188,10 +200,17 @@ parse_opts() {
 # apply_defaults: fill what the options did not give from the CFG_* block
 apply_defaults() {
     [ -n "$NAS_ARG" ] || NAS_ARG="$CFG_NAS"
-    if [ ${#ARG_PERSONAL[@]} -eq 0 ] && [ ${#ARG_SHARED[@]} -eq 0 ] && [ ${#ARG_REMOVE[@]} -eq 0 ]; then
+    if [ ${#ARG_PERSONAL[@]} -eq 0 ] && [ ${#ARG_SHARED[@]} -eq 0 ] && [ ${#ARG_REMOVE[@]} -eq 0 ] && [ ${#ARG_GROUP[@]} -eq 0 ]; then
         [ -z "$CFG_PERSONAL" ] || IFS=',' read -ra ARG_PERSONAL <<< "$CFG_PERSONAL"
         [ -z "$CFG_SHARED" ]   || IFS=',' read -ra ARG_SHARED   <<< "$CFG_SHARED"
         [ ${#ARG_LINK[@]} -gt 0 ] || [ -z "$CFG_LINK" ] || IFS=',' read -ra ARG_LINK <<< "$CFG_LINK"
+    fi
+    if [ ${#ARG_GROUP[@]} -eq 0 ] && [ -n "$CFG_SHARED_GROUPS" ]; then
+        local g r; IFS=',' read -ra _cg <<< "$CFG_SHARED_GROUPS"
+        for g in "${_cg[@]}"; do
+            for r in "${ARG_REMOVE[@]}"; do [ "$(echo "${g%%:*}" | xargs)" != "$r" ] || continue 2; done
+            ARG_GROUP+=("$g")
+        done
     fi
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
     [ "$CFG_YES" != "1" ] || ASSUME_YES=1
@@ -233,6 +252,16 @@ add_link() {
     L_FOLDER+=("$f"); L_REL+=("$r")
 }
 
+add_group() {
+    local f g
+    [[ "$1" == *:* ]] || { warn "格式是 <NAS 資料夾>:<群組>:$1"; return 1; }
+    f="$(echo "${1%%:*}" | xargs)"; g="${1#*:}"
+    g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
+    valid_name "$f" || { warn "NAS 資料夾名稱不正確:$f"; return 1; }
+    [ -n "$g" ] && [[ "$g" != *[,:[:cntrl:]]* && "$g" != -* && ! "$g" =~ ^[0-9]+$ ]] || { warn "群組名稱不正確:$g"; return 1; }
+    G_FOLDER+=("$f"); G_GROUP+=("$g")
+}
+
 ask_settings() {
     local a p
     if [ -n "$NAS_ARG" ]; then
@@ -247,7 +276,8 @@ ask_settings() {
         valid_name "$p" || die "--remove-shared 不正確:$p"
         for a in "${ARG_SHARED[@]}"; do [ "${a%%:*}" != "$p" ] || die "$p 不能同時 --shared 又 --remove-shared"; done
     done
-    if [ ${#ARG_PERSONAL[@]} -gt 0 ] || [ ${#ARG_SHARED[@]} -gt 0 ] || [ ${#ARG_REMOVE[@]} -gt 0 ]; then
+    for p in "${ARG_GROUP[@]}"; do add_group "$p" || die "--shared-group 不正確:$p"; done
+    if [ ${#ARG_PERSONAL[@]} -gt 0 ] || [ ${#ARG_SHARED[@]} -gt 0 ] || [ ${#ARG_REMOVE[@]} -gt 0 ] || [ ${#ARG_GROUP[@]} -gt 0 ]; then
         for p in "${ARG_PERSONAL[@]}"; do add_mapping personal "$p" || die "--personal 不正確:$p"; done
         for p in "${ARG_SHARED[@]}";   do add_mapping shared   "$p" || die "--shared 不正確:$p"; done
         for p in "${ARG_LINK[@]}";     do add_link "$p" || die "--extra-link 不正確:$p"; done
@@ -322,6 +352,82 @@ write_conf() {
         done
     } > "$CONF"
     chmod 644 "$CONF"
+}
+
+check_group_folders() {
+    local f i x
+    for f in "${G_FOLDER[@]}"; do
+        for i in "${!P_FOLDER[@]}"; do [ "${P_KIND[$i]}" = shared ] && [ "${P_FOLDER[$i]}" = "$f" ] && continue 2; done
+        for x in "${L_FOLDER[@]}"; do [ "$x" = "$f" ] && continue 2; done
+        die "--shared-group 的 $f 不是這台的共用資料夾,沒有修改任何東西"
+    done
+}
+
+write_groups() {
+    local f g i x lines=()
+    [ -e "$GROUPS_CONF" ] || [ ${#G_FOLDER[@]} -gt 0 ] || return 0
+    if [ -f "$GROUPS_CONF" ]; then
+        while read -r f g; do
+            for x in "${G_FOLDER[@]}" "${ARG_REMOVE[@]}"; do [ "$x" != "$f" ] || continue 2; done
+            lines+=("$f $g")
+        done < <(grep -v '^#' "$GROUPS_CONF")
+    fi
+    for i in "${!G_FOLDER[@]}"; do
+        [ "${G_GROUP[$i]}" = none ] || lines+=("${G_FOLDER[$i]} ${G_GROUP[$i]}")
+    done
+    if [ ${#lines[@]} -eq 0 ]; then rm -f "$GROUPS_CONF"; return 0; fi
+    log "寫入 $GROUPS_CONF"
+    {
+        echo "# Managed by install-nas-folders.sh (${STAMP})."
+        echo "# <NAS folder> <group allowed to get its links>"
+        printf '%s\n' "${lines[@]}"
+    } > "$GROUPS_CONF.new"
+    chmod 644 "$GROUPS_CONF.new"
+    mv "$GROUPS_CONF.new" "$GROUPS_CONF"
+}
+
+warn_unknown_groups() {
+    local f g
+    [ -f "$GROUPS_CONF" ] || return 0
+    while read -r f g; do
+        getent -s sss group "$g" >/dev/null 2>&1 || warn "查不到群組 $g($f):非成員的連結會維持原狀,請確認群組名稱與 LDAP 連線"
+    done < <(grep -v '^#' "$GROUPS_CONF")
+}
+
+group_allowed() {
+    local key="$1/$2" rc=0
+    declare -gA GROUP_SEEN
+    if [ -z "${GROUP_SEEN[$key]:-}" ]; then
+        group_lookup "$1" "$2" || rc=$?
+        GROUP_SEEN[$key]=$rc
+    fi
+    return "${GROUP_SEEN[$key]}"
+}
+
+group_lookup() {
+    [ -e "$GROUPS_CONF" ] || return 0
+    [ -r "$GROUPS_CONF" ] || return 2
+    local f g line gid ids pg a restricted=0 unknown=0
+    declare -gA GROUP_IDS
+    while read -r f g; do
+        [ "$f" = "$2" ] || continue
+        restricted=1
+        if [ -z "${GROUP_IDS[$1]+x}" ]; then
+            GROUP_IDS[$1]=""
+            line="$(timeout 2 getent -s sss passwd "$1")" && IFS=: read -r _ _ _ pg _ <<< "$line" &&
+                line="$(timeout 2 getent -s sss initgroups "$1")" && read -r -a a <<< "$line" &&
+                [ "${#a[@]}" -ge 2 ] && GROUP_IDS[$1]="$pg ${a[*]:1}"
+        fi
+        ids="${GROUP_IDS[$1]}"; [ -n "$ids" ] || return 2
+        [ "$SECONDS" -lt 8 ] || { unknown=1; continue; }
+        line="$(timeout 2 getent -s sss group "$g")" || { unknown=1; continue; }
+        IFS=: read -r _ _ gid _ <<< "$line"
+        [[ "$gid" =~ ^[0-9]+$ ]] || { unknown=1; continue; }
+        [[ " $ids " != *" $gid "* ]] || return 0
+    done < <(grep -v '^#' "$GROUPS_CONF")
+    [ "$restricted" = 1 ] || return 0
+    [ "$unknown" = 0 ] || return 2
+    return 1
 }
 
 live_mounts() {
@@ -433,6 +539,7 @@ write_hook() {
 # "shared" lines: link ~/<path> to <mount> (nothing to create on the NAS).
 MNT_BASE=${MNT_BASE}
 CONF=${CONF}
+GROUPS_CONF=${GROUPS_CONF}
 EOF
     cat >> "$HOOK" <<'EOF'
 [ "${PAM_TYPE:-}" = "open_session" ] || exit 0
@@ -447,6 +554,9 @@ IFS=: read -r _ _ uid gid _ home _ <<< "$ent"
 [ -r "$CONF" ] || exit 0
 say() { logger -t nas-folders -- "$u: $*"; }
 as_user() { setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"; }
+EOF
+    declare -f group_allowed group_lookup >> "$HOOK"
+    cat >> "$HOOK" <<'EOF'
 # make_link: (re)create $link -> $target as the user; $stale = replace our old link
 make_link() {
     if [ "$stale" = 1 ]; then
@@ -474,6 +584,18 @@ while read -r kind folder rel; do
         *)        continue ;;
     esac
     link="${home}/${rel}"
+    if [ "$kind" != "personal" ]; then
+        rc=0; group_allowed "$u" "$folder" || rc=$?
+        if [ "$rc" = 1 ]; then
+            if [ -L "$link" ]; then
+                case "$(readlink "$link")" in
+                    "${MNT_BASE}"/*) as_user rm -f "$link" && say "不在群組,移除連結 $link" ;;
+                esac
+            fi
+            continue
+        fi
+        [ "$rc" = 0 ] || { say "查不到群組,$link 維持原狀"; continue; }
+    fi
     # Already set up: done without touching the NAS (a NAS that is down
     # would hang this login on the hard mount). A link of ours that points
     # to another place under MNT_BASE (mapping changed) is repointed.
@@ -544,6 +666,7 @@ confirm() {
         fi
     done
     for i in "${!L_FOLDER[@]}"; do printf ' 相容連結 :~/%s  ->  NAS %s\n' "${L_REL[$i]}" "${L_FOLDER[$i]}"; done
+    for i in "${!G_FOLDER[@]}"; do printf ' 連結限定 :NAS %s  群組 %s\n' "${G_FOLDER[$i]}" "${G_GROUP[$i]}"; done
     for i in "${ARG_REMOVE[@]}"; do printf ' 移除共用 :NAS %s(卸載,舊連結在使用者下次登入時刪除)\n' "$i"; done
     echo " 會修改   :/etc/fstab、${CONF}、${HOOK}、PAM(common-session)"
     echo " 會安裝   :nfs-common"
@@ -573,6 +696,8 @@ install_tool() {
     timeout 5 bash -c "</dev/tcp/${NAS_HOST}/${NFS_PORT}" 2>/dev/null \
         || die "$(hostname) 連不到 ${NAS_HOST}:${NFS_PORT}(NFS)"
     merge_conf
+    [ ${#P_FOLDER[@]} -gt 0 ] || [ ${#ARG_REMOVE[@]} -gt 0 ] || die "沒有要對應的資料夾(--personal / --shared)"
+    check_group_folders
     [ "$FROM_DEPLOY" -eq 1 ] || confirm "$(hostname)"
 
     log "安裝 nfs-common"
@@ -580,6 +705,8 @@ install_tool() {
     apt_q install nfs-common
 
     write_fstab
+    write_groups
+    warn_unknown_groups
     write_hook
     write_pam
     test_mounts || die "掛載有問題,登入設定已裝好,修好 NAS 端後重新登入即可"
@@ -689,6 +816,7 @@ run_on() {
     cmd+=" --nas $(printf '%q' "$NAS_HOST")"
     for p in "${!P_FOLDER[@]}"; do cmd+=" --${P_KIND[$p]} $(printf '%q' "${P_FOLDER[$p]}:${P_REL[$p]}")"; done
     for p in "${ARG_REMOVE[@]}"; do cmd+=" --remove-shared $(printf '%q' "$p")"; done
+    for p in "${!G_FOLDER[@]}"; do cmd+=" --shared-group $(printf '%q' "${G_FOLDER[$p]}:${G_GROUP[$p]}")"; done
     for p in "${!L_FOLDER[@]}"; do cmd+=" --extra-link $(printf '%q' "${L_FOLDER[$p]}:${L_REL[$p]}")"; done
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?
@@ -744,6 +872,8 @@ deploy_tool() {
 check_tool() {
     local u="${1:-}" kind f r home
     echo "--- $CONF";   cat "$CONF" 2>/dev/null || echo "(沒有)"
+    echo "--- $GROUPS_CONF"; cat "$GROUPS_CONF" 2>/dev/null || echo "(沒有,連結不限群組)"
+    warn_unknown_groups
     echo "--- fstab";   awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1} p; $0==e{p=0}' "$FSTAB"
     echo "--- 掛載";    findmnt -t nfs4,autofs -o TARGET,SOURCE,FSTYPE | grep -F "$MNT_BASE" || echo "(沒有)"
     echo "--- PAM";     grep -F "$HOOK" /etc/pam.d/common-session || echo "(沒有啟用)"
@@ -751,7 +881,17 @@ check_tool() {
     home="$(getent passwd "$u" | cut -d: -f6)" || { echo "--- 找不到使用者 $u"; return 0; }
     while read -r kind f r; do
         case "$kind" in personal|shared|link) ;; *) continue ;; esac
-        echo "--- $u:~/$r($kind)"; ls -ld "$home/$r" 2>&1 || true
+        if [ "$kind" != personal ]; then
+            local rc=0 verdict="不限群組"
+            group_allowed "$u" "$f" || rc=$?
+            if [ "$rc" = 1 ]; then verdict="不在群組,登入時不建立"
+            elif [ "$rc" = 2 ]; then verdict="查不到群組,維持原狀"
+            elif awk -v f="$f" '$1==f {x=1} END {exit !x}' "$GROUPS_CONF" 2>/dev/null; then verdict="在群組,登入時建立"; fi
+            echo "--- $u:~/$r($kind):$verdict"
+        else
+            echo "--- $u:~/$r($kind)"
+        fi
+        ls -ld "$home/$r" 2>&1 || true
     done < <(grep -v '^#' "$CONF" 2>/dev/null)
     echo "--- 登入記錄"; journalctl -t nas-folders -n 10 --no-pager 2>/dev/null || true
 }

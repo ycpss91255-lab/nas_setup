@@ -39,6 +39,9 @@ def fake_call(method, params, auth=None):
         return [{"templateid": extra, "macros": macros}]
     if method == "usermacro.get" and params.get("hostids") == [extra]:
         return macros
+    if method == "usermacro.get" and params.get("hostids") == ["10"] and params.get("filter", {}).get("macro") == "{$VFS.FS.PUSED.MAX.CRIT}":
+        value = os.environ.get("FAKE_DISK_MACRO", "90")
+        return [{"hostmacroid": "85", "value": value}] if value else []
     if macros and method in ("item.get", "trigger.get") and params.get("templateids") == [extra]:
         if method == "item.get":
             return [{"itemid": "82", "key_": "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"}]
@@ -47,6 +50,9 @@ def fake_call(method, params, auth=None):
             return [{"triggerid": "83", "description": desc}]
     if method in ("template.get", "templategroup.get"):
         return [{"templateid": "10", "groupid": "1"}]
+    if method == "triggerprototype.get" and not os.environ.get("FAKE_NO_DISK"):
+        return [{"triggerid": "90", "tags": [{"tag": "scope", "value": "capacity"},
+                                             {"tag": "lab-mail", "value": "old"}]}]
     if method == "role.get":
         if "roleids" in params:
             ui = [{"name": "monitoring." + name} for name in ("dashboard", "problems", "hosts", "latest_data", "maps")]

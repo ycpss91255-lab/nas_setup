@@ -39,21 +39,54 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  harness:
+  probe:
+    if: vars.HARNESS_RUNNER != 'github' && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: x86-cpu-1
+    timeout-minutes: 5
+    container: ghcr.io/actions/actions-runner:2.338.2
+    steps:
+      - run: docker version
+
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSIONS: ${{ github.event_name == 'merge_group' && '["26.04","24.04","22.04"]' || '["26.04"]' }}
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          host="$(bash test/pick-runner.sh)"
+          echo "harness: $host"
+          python3 -I test/shards.py plan "$host" "$VERSIONS" > "$RUNNER_TEMP/matrix"
+          python3 -I test/shards.py check "$RUNNER_TEMP/matrix" "$VERSIONS"
+          echo "matrix=$(cat "$RUNNER_TEMP/matrix")" >> "$GITHUB_OUTPUT"
+
+  harness:
+    name: harness (${{ matrix.ubuntu }}, ${{ matrix.shard }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
     timeout-minutes: 35
+    env:
+      HOME: /tmp
     strategy:
       fail-fast: false
-      matrix:
-        ubuntu: ${{ fromJSON(github.event_name == 'merge_group' && '["26.04","24.04","22.04"]' || '["26.04"]') }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - env:
           UBUNTU: ${{ matrix.ubuntu }}
-        run: bash test/run.sh
-      - if: matrix.ubuntu == '26.04'
+        run: bash test/run.sh ${{ matrix.files }}
+      - if: matrix.ubuntu == '26.04' && contains(matrix.files, 'radius/client/test/publish.bats')
         env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" "nas-setup-test:$UBUNTU" bats radius/client/test/publish.bats
@@ -151,6 +184,8 @@ jobs:
         run: bash syslog-watch/test/run.sh
       - if: ${{ !cancelled() && steps.diff.outputs.login-watch != 'false' }}
         run: bash login-watch/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.port-policy != 'false' }}
+        run: bash port-policy/test/run.sh
 
   radius-macos:
     needs: changes
@@ -223,7 +258,7 @@ jobs:
 
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, restore-ldap, monitor, services, radius-macos, radius-windows]
+    needs: [changes, plan, harness, onboard, restore-ldap, monitor, services, radius-macos, radius-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

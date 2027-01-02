@@ -17,6 +17,10 @@ LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "")
 LDAP_BIND_USER = os.environ.get("LDAP_BIND_USER", "")
 TEMPLATE = os.environ.get("ZBX_TEMPLATE", "Linux by Prom")
 HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
+DISK_FULL_TAG = {"tag": "lab-mail", "value": "disk-full"}
+DISK_TRIGGER = "Linux: FS [{#FSNAME}]: Space is critically low"
+DISK_FULL_MACRO = "{$VFS.FS.PUSED.MAX.CRIT}"
+DISK_FULL_PERCENT = "80"
 HISTORY = os.environ.get("ZBX_HISTORY", "7d")
 TRENDS = os.environ.get("ZBX_TRENDS", "365d")
 GROUP_PREFIX = "Nodes/"
@@ -227,8 +231,12 @@ def parse_nodes():
         if not m:
             die(f"{NODES}: entry without targets: {' '.join(item.split())}")
         entry = {"target": m.group(1)}
-        for key, value in re.findall(r"\b(host|gpu|gpu_port|access):\s*['\"]?([A-Za-z0-9_.-]+)", item):
+        for key, value in re.findall(r"\b(host|gpu|gpu_port):\s*['\"]?([A-Za-z0-9_.-]+)", item):
             entry.setdefault(key, value)
+        access = re.search(r"\baccess:\s*['\"]?([^,}'\"\n]*)", item)
+        entry["access"] = access.group(1).strip().split("+") if access else []
+        if "" in entry["access"]:
+            die(f"{NODES}: {entry['target']} 的 access 名稱不能空白")
         entries.append(entry)
     nodes = []
     for e in entries:
@@ -248,7 +256,7 @@ def parse_nodes():
             die(f"{NODES}: host {e['host']}: gpu_port needs gpu and must be a number")
         nodes.append({"host": e["host"], "addr": addr, "port": port, "gpu": gpu,
                       "gpu_port": gpu_port or (GPU_KINDS[gpu]["port"] if gpu else None),
-                      "access": [e["access"]] if "access" in e else []})
+                      "access": e["access"]})
     if not nodes:
         die(f"{NODES} has no node")
     return nodes
@@ -358,6 +366,28 @@ def ensure_extra_template(auth):
     return tplid
 
 
+def mail_disk_full(auth, tplid):
+    found = call("triggerprototype.get", {"output": ["triggerid"], "selectTags": ["tag", "value"],
+                                          "templateids": [tplid], "inherited": False,
+                                          "filter": {"description": DISK_TRIGGER}}, auth)
+    if not found:
+        print(f"warning: template {TEMPLATE} has no trigger {DISK_TRIGGER}; disk full is not mailed",
+              file=sys.stderr, flush=True)
+        return
+    tags = [t for t in found[0]["tags"] if t["tag"] != DISK_FULL_TAG["tag"]]
+    call("triggerprototype.update", {
+        "triggerid": found[0]["triggerid"], "tags": tags + [DISK_FULL_TAG], "recovery_mode": "1",
+        "recovery_expression": (f'max(/{TEMPLATE}/vfs.fs.pused[node_exporter,"{{#FSNAME}}"],15m)'
+                                '<{$VFS.FS.PUSED.MAX.CRIT:"{#FSNAME}"}-5'),
+    }, auth)
+    macro = call("usermacro.get", {"output": ["hostmacroid", "value"], "hostids": [tplid],
+                                   "filter": {"macro": DISK_FULL_MACRO}}, auth)
+    if not macro:
+        call("usermacro.create", {"hostid": tplid, "macro": DISK_FULL_MACRO, "value": DISK_FULL_PERCENT}, auth)
+    elif macro[0]["value"] != DISK_FULL_PERCENT:
+        call("usermacro.update", {"hostmacroid": macro[0]["hostmacroid"], "value": DISK_FULL_PERCENT}, auth)
+
+
 def wait_api():
     for _ in range(120):
         try:
@@ -409,6 +439,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     tpl = call("template.get", {"output": ["templateid"], "filter": {"host": TEMPLATE}}, auth)
     if not tpl:
         die(f"template {TEMPLATE} not found")
+    mail_disk_full(auth, tpl[0]["templateid"])
     base = {tpl[0]["templateid"], extra_tplid}
     gpu_managed = set(gpu_tplids.values())
     managed = set(groupids.values())
