@@ -243,3 +243,38 @@ reject_remote_dir() {
 @test "cleanup-ldap-user:遠端 mktemp 路徑不合法時失敗且不 scp 或刪除" {
     reject_remote_dir cleanup-ldap-user ldap-user-rm
 }
+
+ca_backups() {
+    mkdir -p "$T/ca/backup-1" "$T/ca/remove-1"
+    echo SECRETPW > "$T/ca/backup-1/_etc_sssd_sssd.conf"
+    echo SECRETPW > "$T/ca/remove-1/_etc_sssd_sssd.conf"
+    echo BASE > "$T/ca/ldap.conf.orig"
+}
+remove_ldap_here() {
+    stub systemctl 'case "$1" in is-active) echo inactive ;; is-enabled) exit 1 ;; esac'
+    bash -c 'source /repo/ldap/remove-sssd-ldap.sh
+        CA_STATE_DIR="$T/ca" SSSD_CONF="$T/sssd.conf" SUDOERS_FILE="$T/sudoers" STATE_DIR="$T/state" STATE_FILE="$T/state/state"
+        SSS_CACHE_DIRS=("$T/cache")
+        remove_here'
+}
+
+@test "移除 LDAP 後,CA 腳本留下的 sssd.conf 備份要刪掉,ldap.conf 原檔保留,重跑不失敗" {
+    ca_backups
+    echo "# Managed by install-sssd-ldap.sh" > "$T/sssd.conf"
+    run remove_ldap_here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -z "$(grep -rl SECRETPW "$T/ca")" ]
+    [ -e "$T/ca/ldap.conf.orig" ]
+    run remove_ldap_here
+    [ "$status" -eq 0 ]
+}
+
+@test "沒有 LDAP 安裝紀錄時,CA 腳本留下的 sssd.conf 備份也要刪掉" {
+    ca_backups
+    run remove_ldap_here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -z "$(grep -rl SECRETPW "$T/ca")" ]
+    [ -e "$T/ca/ldap.conf.orig" ]
+}
