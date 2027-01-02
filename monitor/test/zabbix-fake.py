@@ -56,6 +56,10 @@ def fake_call(method, params, auth=None):
             return [{"roleid": params["roleids"][0], "rules": {"ui": ui}}]
         name = (params.get("filter") or {}).get("name")
         return [{"roleid": roles[name], "type": "1"}] if name in roles else []
+    if method == "host.get" and "groupids" in params:
+        sizes = json.loads(os.environ.get("FAKE_GROUP_HOSTS", "{}"))
+        return [{"hostid": f"{name}-{i}"} for name, groupid in state["hostgroup"].items()
+                if groupid in params["groupids"] for i in range(sizes.get(name, 0))]
     if method == "module.get":
         return modules
     if verb == "get" and obj in ("hostgroup", "usergroup", "dashboard"):
