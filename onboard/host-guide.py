@@ -222,8 +222,8 @@ def account(group, names, facts):
     rights = (f"- 能用 sudo 的主機：{'、'.join(sudo) or '沒有'}。\n"
               "- 能登入哪些主機、能不能 sudo，由所屬群組決定，在主機上用 `id` 看自己的群組。\n"
               "- 群組有變動，下次登入生效。需要裝系統套件或加權限找管理員。")
-    offline = ("主機連不到 NAS 時，30 天內在**那台**用密碼登入成功過的人仍可登入。"
-               "沒在那台登入過的人，要等 NAS 恢復。")
+    offline = ("主機連不到 NAS 時，從你上次在**那台**、連得到 NAS 時登入成功起算 30 天內仍可登入（密碼與 SSH key 同一期限，"
+               "用密碼登入要在那台用密碼登入過）。離線登入不會延長期限。沒在那台登入過的人，要等 NAS 恢復。")
     return [("帳號與密碼", login), ("權限與 sudo", rights), ("NAS 斷線時登入", offline)]
 
 
@@ -259,7 +259,6 @@ def user_doc(label, group, names, facts, nodes, runners, domain, port_note, uses
               "- CPU 沒有硬上限時，和 CI 依權重分配，CI 忙碌時可能變慢。\n"
               "- 上限是替 CI 保留資源。CI 下線時自動解除、上線時套回**尚未生效**，目前由管理員手動解除。\n"
               "- CI 欄位是收集當天的狀態，會隨管理員調整。")
-    jetson = [n for n in names if "Jetson" in one(facts[n], "model")]
     ranges = sorted({one(facts[n], "ports") for n in names
                      if re.fullmatch(r"[\d,-]+", one(facts[n], "ports"))})
     port_text = port_note + "\n\n" if port_note else ""
@@ -270,8 +269,9 @@ def user_doc(label, group, names, facts, nodes, runners, domain, port_note, uses
     port_text += (table(["主機", "對外 port"], [[n, ports(facts[n])] for n in names])
                   + "\n\n- 自己開的服務，實驗室網路裡的其他人可能連得到，請自己加上驗證。\n"
                     "- 自己的 docker 在主機這邊不能用 1024 以下的 port。")
-    if ranges and jetson:
-        port_text += f"\n- {'、'.join(jetson)} 的 UDP 32768–60999 擋不住。"
+    for name in names:
+        if one(facts[name], "udp_open"):
+            port_text += f"\n- {name} 是相容模式，UDP {one(facts[name], 'udp_open')} 擋不住。"
     folder = (table(["路徑", "NAS 資料夾", "誰能用", "哪幾台"], links(names, facts, group))
               + "\n\n- 這些是 NAS 上的資料夾，每台看到同一份。\n"
                 "- 家目錄其他位置只存在那一台，主機重灌會消失。")
@@ -383,15 +383,13 @@ def admin_doc(every, facts, nodes, runners, domain, mapping, admin_code, port_no
             + "\n\n- 告警信：SSH 或 sudo 在 10 分鐘內連續失敗 3 次（`login-watch/README.md`）；"
               "主機連得到但 120 分鐘沒有紀錄（`syslog-watch/README.md`）。\n"
               "- 主機下線與狀態看 Zabbix。")
-    field = ("帶到場域、長時間連不到 NAS 的主機。**整節尚未生效**：腳本未合併（#371），目前沒有任何主機標為場域。\n\n"
+    field = ("帶到場域、長時間連不到 NAS 的主機。上線用 `--class field`：LDAP 帳號離線登入不過期（見 `ldap/README.md`「場域主機:離線不過期」）。"
+             "帶出去前，要用的人在連得到 NAS 時先登入一次；有連接埠限制的主機另外解除。目前沒有任何主機標為場域。\n\n"
+             "以下**尚未生效**（#371，腳本未合併）：`--field` 旗標，以及另外兩個本機帳號。\n\n"
              + table(["用途", "帳號", "權限", "SSH"], [
                  ["正式部署", "本機帳號，場域主機共用", "沒有 sudo，rootless docker，開機自動啟動", "只收 key"],
-                 ["臨時測試", "個人 LDAP 帳號", "和主機原本規定相同", "和原本相同"],
                  ["管理", "本機帳號，上線時指定名稱", "sudo", "只收專用 key"]])
-             + "\n\n- 兩個本機帳號的 SSH 不限來源網段。\n"
-               "- 上線時加 `--field`，之後重跑也要帶，否則離線期限改回 30 天。\n"
-               "- 帶出去前：要用個人帳號的人在連得到 NAS 時先登入一次；兩個本機帳號跑 `check`；有連接埠限制的主機另外解除。\n"
-               "- 沒測到：Jetson 實機、部署帳號在 rootless docker 裡用 GPU、整套遠端上線。")
+             + "\n\n沒測到：Jetson 實機、部署帳號在 rootless docker 裡用 GPU、整套遠端上線。")
     revoke = ("要立刻停掉某人的使用，**先移出群組，不要先刪帳號**。移出群組只擋之後的登入，已開著的 SSH、程式和容器要逐台結束；"
               "離線主機在期限內仍可用舊密碼或 key 登入。完整步驟照 `lab_resource` 的 `admin/ldap/emergency-revoke.md`。\n\n"
               + code("bash ldap/ldap-user.sh --nas <NAS> --domain <LDAP 網域> group-del --group <群組> --user <帳號>"))

@@ -334,3 +334,36 @@ for f in pathlib.Path(sys.argv[1]).glob("*/README.md"):
     assert not set(re.findall(r"\]\(#([^)]+)\)", t)) - set(heads), f
 PY
 }
+
+@test "run PREVIEW 的權限指令在還有其他人讀得到時失敗" {
+    run runcfg PREVIEW=yes
+    sed -n '/setfacl/,$p' "$T/ssh.log" | sed '1s/.*-- host-nas //' | sed '/ssh-guide\|^-o /,$d' > "$T/cmd"
+    for c in setfacl mkdir; do printf '#!/bin/sh\nexit 0\n' > "$T/bin/$c"; chmod +x "$T/bin/$c"; done
+    printf '#!/bin/sh\necho "group::---"; echo "other::r-x"\n' > "$T/bin/getfacl"
+    chmod +x "$T/bin/getfacl"
+    run sh "$T/cmd"
+    [ "$status" -ne 0 ]
+    printf '#!/bin/sh\necho "group::---"; echo "other::---"\n' > "$T/bin/getfacl"
+    run sh "$T/cmd"
+    [ "$status" -eq 0 ]
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/getfacl"
+    run sh "$T/cmd"
+    [ "$status" -ne 0 ]
+}
+
+@test "run NAS 權限設定失敗就不發佈" {
+    run runcfg PREVIEW=yes
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$T/ssh.log"\ncase "$*" in *setfacl*) exit 1 ;; esac\n' > "$T/bin/ssh"
+    : > "$T/ssh.log"
+    run bash "$script" run --config "$T/config"
+    [ "$status" -ne 0 ]
+    [[ $output == *"沒有發佈"* ]]
+}
+
+@test "probe 相容模式回報擋不住的 UDP 範圍" {
+    run probe 'exit 0'
+    [[ $output != *$'udp_open\t3'* ]]
+    sed -i "2i case \"\$*\" in *chain*) echo '  udp dport 32768-60999 accept'; exit 0 ;; esac" "$T/bin/nft"
+    run sh "$BATS_TEST_DIRNAME/../host-probe.sh"
+    [[ $output == *$'udp_open\t32768-60999'* ]]
+}

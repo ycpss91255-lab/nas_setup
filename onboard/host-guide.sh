@@ -71,8 +71,8 @@ remote_root() {
     local target=$1 script=$2
     local ssh=(ssh -o BatchMode=yes -o ConnectTimeout=8 -- "$target")
     if [[ -n $collect_cmd ]]; then
-        [[ -n $work ]] || work=$(mktemp -d)
-        printf '%s\n' "$script" > "$work/remote.sh"
+        [[ -n $work ]] || work=$(mktemp -d) || return 1
+        printf '%s\n' "$script" > "$work/remote.sh" || return 1
         timeout 120 bash -c "$collect_cmd \"\$@\"" collect "$target" "$work/remote.sh" </dev/null
     elif [[ -n $password ]]; then
         { cat -- "$password" && echo; } | "${ssh[@]}" "sudo -S -p '' sh -c $(quote "$script")"
@@ -208,9 +208,13 @@ run_all() {
     else
         command="[ -d $(quote "$dest") ] || { mkdir $(quote "$dest") && setfacl -m g::--- $(quote "$dest"); }"
         if [[ $preview == yes ]]; then
-            command+="; for g in \$(getfacl -cpn $(quote "$dest") | sed -n 's/^group:\([1-9][0-9]*\):.*/\1/p'); do setfacl -x g:\$g $(quote "$dest") && setfacl -d -x g:\$g $(quote "$dest"); done"
+            local q
+            q=$(quote "$dest")
+            command="set -e; $command; setfacl -m g::---,o::--- $q"
+            command+="; acl=\$(getfacl -cpn $q); for g in \$(printf '%s\n' \"\$acl\" | sed -n 's/^group:\([1-9][0-9]*\):.*/\1/p'); do setfacl -x g:\$g $q; setfacl -d -x g:\$g $q; done"
+            command+="; acl=\$(getfacl -cpn $q); ! printf '%s\n' \"\$acl\" | grep -qE '^group:[1-9]|^other::.*[rwx]|^group::.*[rwx]'"
         fi
-        ssh -o BatchMode=yes -- "$nas" "$command" </dev/null
+        ssh -o BatchMode=yes -- "$nas" "$command" </dev/null || die "NAS 目的地權限設定失敗，沒有發佈"
         mode=()
     fi
     publish
