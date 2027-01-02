@@ -321,7 +321,7 @@ def api(method, params):
             if obj in ("template", "host") and "selectMacros" in params:
                 ident = row[IDS[obj][:-1]]
                 row.setdefault("macros", []).extend(m for m in seed["usermacro"] if m["hostid"] == ident)
-            if obj == "trigger":
+            if obj in ("trigger", "triggerprototype"):
                 read_trigger(row, params)
                 if "selectDependencies" in params:
                     row.setdefault("dependencies", [])
