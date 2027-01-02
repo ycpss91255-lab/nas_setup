@@ -192,9 +192,9 @@ client() {
             done < input
             return "$failed" ;;
         add)
-            : > done
+            : > "done"
             : > attempted
-            exec 3< names 4>> done 5> attempted
+            exec 3< names 4>> "done" 5> attempted
             while IFS= read -r line; do
                 [[ -n $line ]] || continue
                 IFS= read -r dn <&3 || return 1
@@ -202,7 +202,7 @@ client() {
                     printf '%s\n' "$line"
                     while IFS= read -r attr && [[ -n $attr ]]; do printf '%s\n' "$attr"; done
                 } > entry
-                [[ -f active && -f done && -f attempted ]] || return 1
+                [[ -f active && -f "done" && -f attempted ]] || return 1
                 printf '%s\n' "$dn" > /proc/self/fd/5
                 found=$(ldapadd "${auth[@]}" -e '!postread=entryUUID' -f entry) || {
                     rc=$?
@@ -213,7 +213,7 @@ client() {
                 uuid=${found##*entryUUID: }
                 uuid=${uuid%%$'\n'*}
                 [[ $uuid =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-                [[ -f done && -f attempted ]] || return 1
+                [[ -f "done" && -f attempted ]] || return 1
                 printf '%s\t%s\t%s\n' "$uuid" "$line" "$dn" >&4
                 : > /proc/self/fd/5
             done < input ;;
