@@ -4,7 +4,7 @@ load helper
 @test "中斷只停止自己的群組，第二次中斷仍等 EXIT 清理並還原 trap" {
     library <<'SH'
 task() {
-    trap 'sleep .4; echo done > cleaned' EXIT
+    trap 'echo start > cleaning; while [[ ! -e second && -d /proc/$parent ]]; do sleep .02; done; sleep .4; echo done > cleaned' EXIT
     echo "$BASHPID" > "$1"
     while :; do sleep .1; done
 }
@@ -16,17 +16,16 @@ parent=$BASHPID
 (
     until [[ -s a ]]; do sleep .02; done
     kill -TERM "$parent"
-    sleep .1
+    until [[ -s cleaning ]]; do kill -0 "$parent"; sleep .02; done
     kill -INT "$parent"
+    touch second
 ) &
-sender=$!
 rc=0
 mh_run --jobs 1 --grace 3 -- task a b || rc=$?
 [[ $rc == 143 && ${MH_STATE[a]} == stopped && ${MH_STATE[b]} == skipped ]]
 [[ ! -e b && ! -e original && $(cat cleaned) == done && ! -d /proc/$(cat a) ]]
 trap -p > after
 cmp before after
-wait "$sender"
 kill -0 "$other"
 kill "$other"
 wait "$other" || :
@@ -46,7 +45,23 @@ start=$SECONDS
 rc=0
 mh_run --grace 2 -- task a || rc=$?
 [[ $rc == 129 && ${MH_STATE[a]} == stopped && ! -d /proc/$(cat pid) ]]
-(( SECONDS - start >= 2 && SECONDS - start < 10 ))
+(( SECONDS - start >= 4 && SECONDS - start < 10 ))
+SH
+}
+
+@test "漏收第一次 TERM 的指令到寬限時間再收一次，收尾照常執行" {
+    library <<'SH'
+task() {
+    trap 'echo done > cleaned' EXIT
+    bash -c 'n=0; trap "n=\$((n+1)); ((n<2)) || exit 0" TERM; echo ready > ready; while :; do sleep .05; done'
+}
+parent=$BASHPID
+( until [[ -s ready ]]; do sleep .02; done; kill -TERM "$parent" ) &
+start=$SECONDS
+rc=0
+mh_run --grace 2 -- task a || rc=$?
+[[ $rc == 143 && ${MH_STATE[a]} == stopped && $(cat cleaned) == done ]]
+(( SECONDS - start >= 2 ))
 SH
 }
 

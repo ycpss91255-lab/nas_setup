@@ -13,7 +13,13 @@
 - kern 只送 warning 以上：跑 k3s/Docker 的節點，容器每次啟動、結束都會產生好幾行網路介面訊息(`veth… entered promiscuous mode` 等),全送會灌爆 NAS。
 
 - 用 TCP 傳送。
-- NAS 連不上時，先暫存在節點的 `/var/spool/rsyslog`(最多 200 MB),連回來後自動補送。
+- NAS 連不上時，先暫存在節點的 `/var/spool/rsyslog`(每段最多 200 MB),連回來後自動補送。
+  - 分兩段暫存：`nas_fwd` 收進紀錄並決定等級，`nas_fwd.out` 負責轉送和重試。`nas_fwd.out` 滿了之後，新的紀錄可能被丟掉。兩段每次都只處理 1 筆(`queue.dequeueBatchSize`)，因為停止時手上正在送的那一批可能被丟掉，不會補送。
+  - 從舊設定升級時如果中途被中斷，會還原舊設定。腳本顯示還有紀錄暫存在 `nas_fwd.out` 時，重跑一次安裝就會補送。手動改回舊設定時不會提醒，也要重跑安裝。
+  - 限制：停止或重啟 rsyslog 仍可能漏送，22.04、24.04、26.04 都會。漏的紀錄在節點本機還有，只是 NAS 沒有。
+    - NAS 在 rsyslog 執行中斷線，之後停止或重啟：實測每次最多漏 1 筆。實測的是接收端關閉連線(例如 NAS 停掉 Syslog 服務)；NAS 斷電、拔網路線沒有測過，不能套用這個數字。
+    - NAS 恢復後、正在補送大量紀錄時重啟：實測過磁碟慢的節點漏數十到數百筆。負載很高時測 90 輪(每輪 3000 筆、補送中重啟最多 5 次)有 20 輪漏，共 6862 筆，單輪最多 761 筆。大量漏送的原因還沒查明。補送完再重啟。
+    - 磁碟慢的節點也看過補送中沒有重啟、等兩分多鐘仍沒送完(5000 筆只到 4381 筆)，原因沒有追查。
 - 斷線期間每 60 秒重試一次。每次重試失敗的錯誤(`cannot connect to ...`)只記在節點本機，不送 NAS;NAS 只會收到「暫停送出(suspended,Warning)」和「恢復(resumed)」各一筆，看得出斷了多久，也不會在連回來時補送上千筆 Err、觸發寄信。
   - rsyslog 文件說重試間隔會越拉越長(`resumeIntervalMax`),但實測 v8.2512 搭配暫存佇列時間隔固定不變，所以改成不轉送這些錯誤。
 - dhcpd 的「no free leases」(Err)只記在節點本機，不送 NAS;dhcpd 的其他錯誤照常送。
@@ -202,6 +208,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | `syslog-watch` | 節點紀錄中斷與恢復([`syslog-watch/`](../syslog-watch/)) | 直接送 NAS |
 | `sim-watchdog` | SIM 路由器自動恢復 | 直接送 NAS |
 | `expiry-reminder` | 到期日提醒([`expiry-reminder.sh`](expiry-reminder.sh)) | 直接送 NAS |
+| `etcd-backup` | 叢集設定備份超過 24 小時沒送到 NAS 與恢復（程式在叢集的 repo） | 節點 rsyslog(經過白名單) |
 
 直接送 NAS 的來源不經過節點 rsyslog,本來就不受名單影響;列在名單裡是為了集中記錄，以及它們改走節點 rsyslog 時仍會寄信。
 
