@@ -194,7 +194,7 @@ as_user() {
     (cd / && runuser -u "$USER_NAME" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" "$@")
 }
 
-user_unit() { timeout -k 3 30 systemctl --user -M "${USER_NAME}@" "$@"; }
+user_unit() { timeout -k 3 120 systemctl --user -M "${USER_NAME}@" "$@"; }
 
 put_keys() {
     key_lines | as_user sh -c 'umask 077; mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" && rm -f "$HOME/.ssh/authorized_keys" && cat > "$HOME/.ssh/authorized_keys"'
@@ -212,8 +212,8 @@ setup_rootless() {
         || die "建立 docker context 失敗"
     as_user docker context use rootless >/dev/null || die "切換 docker context 失敗"
     loginctl enable-linger "$USER_NAME" || die "開 linger 失敗"
-    user_unit daemon-reload && user_unit start docker.service \
-        || warn "rootless docker 現在沒有啟動;重新開機後再用 check 確認"
+    timeout -k 3 120 systemctl start "user@${uid}.service" && user_unit daemon-reload && user_unit start docker.service \
+        || die "rootless docker 沒有啟動;看 journalctl _UID=${uid},修好後重跑 add"
 }
 
 do_add() {
@@ -296,6 +296,7 @@ do_remove() {
         usermod -L -e 1 "$USER_NAME"
         loginctl disable-linger "$USER_NAME" 2>/dev/null || true
         loginctl terminate-user "$USER_NAME" 2>/dev/null || true
+        systemctl stop "user@${uid}.service" "user-${uid}.slice" 2>/dev/null || true
         pkill -KILL -u "$uid" 2>/dev/null || true
         for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -u "$uid" >/dev/null 2>&1 || break; sleep 1; done
         userdel -r "$USER_NAME" 2> >(grep -v 'mail spool' >&2) || die "userdel ${USER_NAME} 失敗"
