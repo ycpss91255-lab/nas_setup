@@ -6,7 +6,7 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh onboard/language.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh onboard/language.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
+             onboard/verify.sh onboard/field-account.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh onboard/language.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              onboard/docker-engine.sh onboard/docker-gc.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/sshd-log.sh onboard/mdns.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
@@ -257,7 +257,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
 @test "onboard:onboard.conf.example 每個類別都讀得進來" {
     for c in cluster gpu jetson field jump dgx; do
-        run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
+        run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run --field-admin fieldop --field-pubkey "$T/key.pub"
         echo "$output"
         [ "$status" -eq 0 ]
     done
@@ -1234,12 +1234,12 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ ! -e "$T/log/steps" ]
 }
 
-@test "onboard:範例設定的 field 類別離線不過期，和 jetson 一樣的群組與 GPU" {
-    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class field --name node-01 --dry-run
+@test "onboard:範例設定的 field 類別離線不過期，只讓管理群組與場域群組登入" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class field --name node-01 --dry-run --field-admin fieldop --field-pubkey "$T/key.pub"
     echo "$output"
     [ "$status" -eq 0 ]
     grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days 0'
-    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-field --sudo-groups group-admins '
     grep -q 'install-gpu-exporter.sh' <<< "$output"
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
     ! grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days'
@@ -1268,4 +1268,62 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     run h --class cluster --from verify
     [ "$status" -eq 0 ]
     grep -Eq '^onboard/verify\.sh .*--device-group example-group( |$)' "$T/log/steps"
+}
+
+field_conf() { printf 'FIELD_DEPLOY_USER=shipper\nCLASS_field_ALLOW=grp-a,grp-field\nCLASS_field_SUDO=grp-a\n' >> "$T/onboard.conf"; }
+fa=(--field-admin fieldop)
+
+@test "onboard:--field 沿用主機原本的類別群組,離線不過期,並建兩個場域帳號" {
+    field_conf
+    run h --class cluster --field "${fa[@]}" --field-pubkey "$T/key.pub" --field-deploy-pubkey "$T/key.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    all="$(steps | tr '\n' ' ')"
+    [[ "$all" == *"onboard/admin-account.sh onboard/field-account.sh onboard/remove-tailscale.sh "* ]]
+    [[ "$all" == *"ldap/install-rootless-docker.sh onboard/field-account.sh ldap/install-docker-access.sh "* ]]
+    grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q -- '--allow-groups grp-a,grp-b --sudo-groups grp-a '
+    grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q -- '--offline-days 0'
+    grep -qx "onboard/field-account.sh add --role admin --user fieldop --pubkey $T/key.pub secrets=" "$T/log/steps"
+    grep -qx "onboard/field-account.sh add --role deploy --user shipper --pubkey $T/key.pub secrets=" "$T/log/steps"
+}
+
+@test "onboard:--class field 一樣建兩個場域帳號,部署帳號的公鑰可以不給" {
+    field_conf
+    run h --class field "${fa[@]}" --field-pubkey "$T/key.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "onboard/field-account.sh add --role deploy --user shipper secrets=" "$T/log/steps"
+}
+
+@test "onboard:場域主機缺帳號名或公鑰時,改主機前就停下" {
+    field_conf
+    for a in "--field-admin fieldop" "--field-pubkey $T/key.pub" "" "--field-admin opsadmin --field-pubkey $T/key.pub" \
+             "--field-admin shipper --field-pubkey $T/key.pub" "--field-admin fieldop --field-pubkey $T/key.pub --field-deploy-pubkey $T/none"; do
+        run h --class cluster --field $a
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"--field-"* || "$output" == *"FIELD_DEPLOY_USER"* ]]
+        [ ! -e "$T/log/steps" ]
+    done
+    sed -i '/DEPLOY_USER/d' "$T/onboard.conf"
+    run h --class field "${fa[@]}" --field-pubkey "$T/key.pub"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"FIELD_DEPLOY_USER"* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard:場域主機可以用 --skip 略過兩個場域帳號" {
+    field_conf
+    run h --class field --skip field-admin,field-deploy --until rootless
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! steps | grep -q field-account || false
+}
+
+@test "onboard:不是場域主機不建場域帳號,給了參數也一樣" {
+    field_conf
+    run h --class cluster "${fa[@]}" --field-pubkey "$T/key.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! steps | grep -q field-account || false
+    ! grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q -- '--offline-days'
 }
