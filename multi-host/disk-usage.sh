@@ -59,9 +59,18 @@ on_local_disk() {
     case $type in nfs*|cifs|smb*|fuse*|autofs|tmpfs|9p|ceph) return 1 ;; esac
 }
 
+inner_binds() {
+    local path
+    inner=()
+    for path in "${mounts[@]}"; do
+        [[ "${origin[$path]}" != / && "$path" == "$1"/* ]] || continue
+        inner+=(-path "$(literal "$path")" -prune -o)
+    done
+}
+
 walk() {
     local rootless=/var/lib/rootless-docker dir uid root path list dev fsroot type target rc
-    local -a homes=() skip=() excluded=() mounts=() roots=(/) prune=() sources=()
+    local -a homes=() skip=() excluded=() mounts=() roots=(/) prune=() sources=() inner=()
     local -A device=() origin=() done_root=()
     list="$(findmnt -rn -o MAJ:MIN,FSROOT,FSTYPE,TARGET)" || { echo F; return; }
     while read -r dev fsroot type target; do
@@ -83,7 +92,8 @@ walk() {
         uid="$(stat -c %u -- "$dir")" || continue
         [ "$uid" -ge 1000 ] && [ "$uid" -ne 65534 ] || continue
         homes+=("$dir")
-        scan h "$uid" "$dir"
+        inner_binds "$dir"
+        scan h "$uid" "$dir" "${inner[@]}"
     done
     for dir in "$rootless"/[0-9]*; do
         [ -d "$dir" ] && [[ "${dir##*/}" =~ ^[0-9]+$ ]] || continue
@@ -91,17 +101,15 @@ walk() {
         on_local_disk "$dir" || rc=$?
         [ "$rc" -ne 2 ] || echo F
         [ "$rc" -eq 0 ] || continue
-        scan r "${dir##*/}" "$dir"
+        inner_binds "$dir"
+        scan r "${dir##*/}" "$dir" "${inner[@]}"
     done
     excluded+=("$rootless" /var/lib/docker /var/lib/containerd /var/lib/rancher /var/lib/kubelet)
     skip=("${homes[@]}" "${excluded[@]}")
     for path in "${mounts[@]}"; do
         [ "${origin[$path]}" != / ] || continue
-        for dir in "${homes[@]}" "$rootless"; do
-            [[ "$path" != "$dir"/* ]] || { sources+=("$path"); continue 2; }
-        done
         for dir in "${skip[@]}"; do
-            [ "$path" != "$dir" ] || { sources+=("$path"); break; }
+            [[ "$dir" != "$path" && "$dir" != "$path"/* ]] || { sources+=("$path"); break; }
         done
     done
     for root in "${roots[@]}"; do
