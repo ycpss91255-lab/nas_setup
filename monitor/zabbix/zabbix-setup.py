@@ -714,7 +714,7 @@ def run():
     from zabbix_state import State, read, restore
 
     global state
-    path = os.environ.get("SETUP_STATE", os.path.join(SECRETS, "state", "setup.json"))
+    path = os.environ.get("SETUP_STATE", "/run/zabbix/state/setup.json")
     if sys.argv[1:] == ["remove"]:
         data = read(path)
         if data is None:
@@ -728,7 +728,8 @@ def run():
                 for directory in data["before"]["userdirectory"].values():
                     directory["bind_password"] = password
         problems = restore(call, auth, data, ("dashboard", "token", "user", "userdirectory", "usergroup",
-                                              "role", "host", "trigger", "item", "usermacro", "template", "hostgroup"), log)
+                                              "role", "host", "triggerprototype", "trigger", "item", "usermacro",
+                                              "template", "hostgroup"), log)
         if problems:
             die("\n".join(problems))
         if "token_digest" in data:
@@ -748,11 +749,6 @@ def run():
     version = wait_api()
     log(f"Zabbix API {version}")
     auth, password = admin_login()
-    if "SETUP_STATE" not in os.environ:
-        try:
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        except OSError as e:
-            die(str(e))
     state = State(path, call, log, lambda: call("user.get", {
         "output": ["userid"], "filter": {"username": SERVICE_USER}}, auth), setup_auth=auth)
     found = [d for d in call("userdirectory.get", {"output": [

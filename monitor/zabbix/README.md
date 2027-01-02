@@ -83,13 +83,13 @@
      - 選精簡配置時會跳出「不支援快照保證空間」的確認框,選「是」。
      - 權限只給管理員(建立精靈的預設就是只有管理員,不用改);不開資源回收筒;隱藏網路磁碟。
    - `monitor-data/zabbix`(資料庫)。
-   - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
+   - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`、`state/`(權限 `0700`,`setup` 和 `alert` 的狀態檔放這裡)。
 2. **上傳**。先準備實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA),見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
    - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix_state.py`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
    - **既有部署更新權限同步**。若網頁尚未驗證 LDAP 憑證，先完成下方的驗證步驟。
 
-     1. 停止 `zabbix-provision`，更新 NAS 上的 `zabbix-provision.py` 和 `zabbix-setup.py`，確認 `ldap-ca.pem` 可讀。
-     2. 在 Container Station 依 [compose.yaml](compose.yaml) 更新 `provision`，唯讀掛入 CA，填入與 `setup` 相同的 `LDAP_HOST`、`LDAP_PORT`，並依第 5 步設定 DNS。
+     1. 停止 `zabbix-provision`，建立 `Container/monitor/zabbix/state/`(權限 `0700`),更新 NAS 上的 `zabbix_state.py`、`zabbix-provision.py` 和 `zabbix-setup.py`，確認 `ldap-ca.pem` 可讀。
+     2. 在 Container Station 依 [compose.yaml](compose.yaml) 在 `setup` 加上 `zabbix_state.py` 和 `state/` 掛載,並更新 `provision`，唯讀掛入 CA，填入與 `setup` 相同的 `LDAP_HOST`、`LDAP_PORT`，並依第 5 步設定 DNS。
      3. 重建並執行 `setup`，確認 log 出現 `setup done`，讓網頁的更新週期改為每天。重建並啟動 `provision`，確認 log 有 `provisioned ...`，且沒有 `LDAP_HOST` 警告或 LDAP 連線錯誤。
 
    - **已經在跑的 Zabbix 改成驗證**請照以下順序操作。
@@ -365,7 +365,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
    tools/check-images.sh --nas <SSH 目標> monitor/zabbix/images.lock
    ```
    `alert`、`agent` 設了 `pull_policy: never`,NAS 上沒有映像檔時直接失敗，不會去拉。
-3. Container Station → 應用程式 `zabbix` → 編輯，依 [`compose.yaml`](compose.yaml) 更新告警相關段落，更新 `zabbix-setup.py` 時也要在 `setup` 服務加上 `/share/Container/monitor/zabbix/zabbix_state.py:/opt/zabbix/zabbix_state.py:ro` 掛載，保留 `setup` 的 LDAP 設定(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, cert, self, syslog`。
+3. Container Station → 應用程式 `zabbix` → 編輯，依 [`compose.yaml`](compose.yaml) 更新告警相關段落，更新 `zabbix-setup.py` 時也要在 `setup` 服務加上 `/share/Container/monitor/zabbix/zabbix_state.py:/opt/zabbix/zabbix_state.py:ro` 和 `/share/Container/monitor/zabbix/state:/run/zabbix/state` 掛載，保留 `setup` 的 LDAP 設定(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, cert, self, syslog`。
 4. 確認:
    - DNS:Zabbix 網頁「監測 → 最新資料」主機 `Lab DNS`,`DNS UDP answer` / `DNS TCP answer` 是 1,`DNS A record` 有預期位址。是 0 就是 `zabbix-agent` 容器連不到 NAS 的 53 埠:SSH 到 NAS 執行 `<docker 路徑> exec zabbix-agent zabbix_agent2 -t 'net.dns[<NAS_IP>,<名稱>,A,2,2,tcp]'` 確認。
    - 告警：網頁「告警 → 媒體類型」→ `Lab syslog` → 測試(主旨填 `PROBLEM`,訊息填 `host=node-01`、`trigger=test`、`severity=High`、`event=1`、`trigger_id=1` 各一行),NAS 的 Syslog(`/share/syslog/messages`)要多一行 `zabbix-alert: Monitoring alert: node-01 has an unclassified problem (event 1), see the monitoring web page.`。
@@ -411,14 +411,14 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 **執行前先備份資料庫**，並確認內建 Admin 能登入。只有新版套用時才會記錄還原所需的物件 ID、首次修改前的值和範本連結異動。重跑會保留原值。請一併部署 `zabbix_state.py` 和新版 Compose，並保護好下列狀態檔（權限 `0600`），只搭配原本的資料庫使用。狀態檔會存修改前的一般巨集值與 SNMP 介面設定，內容可能含密碼。
 
-- setup 預設寫到 `$SECRETS_DIR/state/setup.json`（NAS 上的 `secrets/state/setup.json`），可用 `SETUP_STATE` 指定檔案。
-- alert 預設寫到 `/run/zabbix/state/alert.json`，可用 `ALERT_STATE` 指定檔案。請先建立 NAS 上的 `/share/Container/monitor/zabbix/state` 並讓 alert 容器可寫入。自訂路徑也要有可寫的持久掛載，移除時使用相同路徑。
+- setup 預設寫到 `/run/zabbix/state/setup.json`（NAS 上的 `state/setup.json`），可用 `SETUP_STATE` 指定檔案。setup 和 alert 容器掛同一個 `state/` 資料夾。
+- alert 預設寫到 `/run/zabbix/state/alert.json`，可用 `ALERT_STATE` 指定檔案。套用前先建立 NAS 上的 `/share/Container/monitor/zabbix/state`（權限 `0700`）。自訂路徑也要有可寫的持久掛載，移除時使用相同路徑。
 
 狀態檔寫入失敗時，腳本會停止套用。若一開始就無法寫入，腳本不會變更 Zabbix 設定。若原有物件已不存在，`remove` 會警告並列出類型與 ID，略過該物件後繼續還原。若為誤刪，請從備份手動還原。原有物件引用的群組、範本、媒體類型、使用者或主機若已被刪除，也會警告並略過該引用。若有物件還原失敗，會繼續還原其他物件，但不刪除任何新建物件、也不同步帳號，最後以非 0 結束並保留狀態檔，排除原因後重跑即可。若原因是原值引用的物件已刪除且無法重建，請依錯誤訊息手動調整設定、刪除新建物件，再刪除狀態檔。狀態檔內容損壞時不會變更任何設定。缺少狀態檔時，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。
 
 **舊版環境升級前請先停止 provision。** 若偵測到舊版已套用但沒有狀態檔，腳本會警告並以新版第一次套用前的狀態為還原點。若既有 `LDAP` 目錄的 `bind_dn` 與設定不同，setup 會拒絕套用，因為 API 讀不回原密碼。請先手動調整 `bind_dn` 或將目錄改名。若既有 `LDAP` 目錄未開啟自動佈建，只有在已有帳號時才會拒絕套用。若已開啟自動佈建，只要使用群組成員屬性，或群組過濾條件缺少 `%{user}` 或含有 `%{ref}`，即使目前沒有帳號，setup 也會拒絕套用，因為 remove 也會重新同步套用後才首次登入的帳號。上述檢查未通過時，setup 不會建立或覆寫狀態檔。還原既有目錄時，setup 會使用 `secrets/ldap_bind_password`，請確認該密碼仍適用。
 
-套用時會停用並保留既有的過時監控項、觸發條件、舊郵件動作與媒體類型。需要替換的同名 token 也會停用並改名。`remove` 會恢復這些物件，並保留管理者在套用後新增的通知媒體、巨集與主機介面。套用前就有、之後才被修改的通知媒體與巨集會改回原值。若修改過通知媒體的收件位址，新舊位址都會存在，請手動刪除不要的那一筆。
+套用時會停用並保留既有的過時監控項、觸發條件、舊郵件動作與媒體類型。需要替換的同名 token 也會停用並改名。`remove` 會恢復這些物件，並保留管理者在套用後新增的通知媒體、巨集與主機介面。套用前就有、之後才被修改的通知媒體與巨集會改回原值。觸發條件的相依也改回套用前的清單，套用後自行加的相依要再加一次。若修改過通知媒體的收件位址，新舊位址都會存在，請手動刪除不要的那一筆。
 
 保持 web 和資料庫運作，在 NAS 的 Compose 專案目錄依序執行，專案名稱以 Container Station 為準。確認每一步成功後再繼續。各腳本只在還原成功後刪除自己的狀態檔，失敗時可排除原因後重試。
 

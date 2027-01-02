@@ -460,7 +460,7 @@ zsetup() { compose run --rm --no-deps -e LDAP_HOST=ldap.example.test setup pytho
 compose stop provision >/dev/null 2>&1
 printf 'admins test-admins super\nlab lab-wifi node-.*\n' > "$Z/access"
 check "LDAP 還原：用實際的 LDAP 套用舊設定" zsetup
-docker run --rm -v "$Z:/z" "$PY" rm /z/secrets/state/setup.json
+docker run --rm -v "$Z:/z" "$PY" rm /z/state/setup.json
 check "LDAP 還原：兩個假帳號登入後由 LDAP 群組得到權限" zcheck ldap-login member:member-pw quoted:quoted-pw
 zcheck snapshot > "$WORK/ldap-before.json"
 printf 'admins lab-wifi super\nlab test-users node-.*\n' > "$Z/access"
@@ -472,7 +472,7 @@ same_users() { diff <(python3 "$WORK/users.py" "$WORK/ldap-applied.json") <(zche
 remove_fails() {
     local out
     if out="$(zsetup remove)"; then echo "remove 應該失敗" >&2; return 1; fi
-    grep -qF "$1" <<<"$out" && docker run --rm -v "$Z:/z:ro" "$PY" test -s /z/secrets/state/setup.json || { echo "$out" >&2; return 1; }
+    grep -qF "$1" <<<"$out" && docker run --rm -v "$Z:/z:ro" "$PY" test -s /z/state/setup.json || { echo "$out" >&2; return 1; }
 }
 sed 's/^access to \* by users/access to dn.subtree="ou=group,dc=example,dc=com" by * none\n&/' "$REPO/radius/test/ldap.sh" > "$WORK/ldap.sh"
 compose restart ldap >/dev/null 2>&1

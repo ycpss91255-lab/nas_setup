@@ -239,8 +239,8 @@ def depend_host_down(auth, triggerid):
         print("warning: dns: no host down trigger, run zabbix-setup first", file=sys.stderr)
     for t in found:
         keep = {d["triggerid"] for d in t["dependencies"]} | {triggerid}
-        call("trigger.update", {"triggerid": t["triggerid"],
-                                "dependencies": [{"triggerid": i} for i in sorted(keep)]}, auth)
+        state.write("trigger.update", {"triggerid": t["triggerid"],
+                                       "dependencies": [{"triggerid": i} for i in sorted(keep)]}, auth)
 
 
 def simple(name, key, value_type, delay, units=""):

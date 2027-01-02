@@ -445,7 +445,7 @@ def main():
 
     inject_save = os.environ.get("FAKE_SAVE_FAIL")
     if script.endswith("setup.py"):
-        path = os.environ.get("SETUP_STATE", os.path.join(mod.SECRETS, "state", "setup.json"))
+        path = os.environ.get("SETUP_STATE", "/run/zabbix/state/setup.json")
     else:
         path = os.environ.get("ALERT_STATE", "/run/zabbix/state/alert.json")
     replace = os.replace

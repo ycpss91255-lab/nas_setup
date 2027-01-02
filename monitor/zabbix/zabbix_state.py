@@ -3,7 +3,8 @@ import os
 import re
 import tempfile
 
-KEYS = {"hostgroup": "groupid", "usergroup": "usrgrpid", "usermacro": "hostmacroid"}
+KEYS = {"hostgroup": "groupid", "usergroup": "usrgrpid", "usermacro": "hostmacroid",
+        "triggerprototype": "triggerid"}
 COLLECTION_FIELDS = {
     "macros": ("macro", "value", "description", "type"),
     "medias": ("mediatypeid", "sendto", "active", "severity", "period"),
@@ -24,6 +25,8 @@ SELECT = {
     "trigger": {"selectFunctions": "extend", "selectItems": ["itemid", "hostid", "key_"],
                 "selectHosts": ["hostid", "host"], "selectTags": ["tag", "value"], "selectDependencies": ["triggerid"]},
 }
+
+SELECT["triggerprototype"] = SELECT["trigger"]
 
 
 class StateError(Exception):
@@ -77,7 +80,7 @@ def original(obj, row, params):
             row[field] = [fields(v, allowed) for v in row[field]]
     if obj == "dashboard":
         params = dict(params, name=None)
-    if obj == "trigger":
+    if obj in ("trigger", "triggerprototype"):
         for field in ("expression", "recovery_expression"):
             if field in row:
                 row[field] = trigger_expression(row, row[field])
