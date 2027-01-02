@@ -205,7 +205,13 @@ apply_defaults() {
         [ -z "$CFG_SHARED" ]   || IFS=',' read -ra ARG_SHARED   <<< "$CFG_SHARED"
         [ ${#ARG_LINK[@]} -gt 0 ] || [ -z "$CFG_LINK" ] || IFS=',' read -ra ARG_LINK <<< "$CFG_LINK"
     fi
-    if [ ${#ARG_GROUP[@]} -eq 0 ] && [ -n "$CFG_SHARED_GROUPS" ]; then IFS=',' read -ra ARG_GROUP <<< "$CFG_SHARED_GROUPS"; fi
+    if [ ${#ARG_GROUP[@]} -eq 0 ] && [ -n "$CFG_SHARED_GROUPS" ]; then
+        local g r; IFS=',' read -ra _cg <<< "$CFG_SHARED_GROUPS"
+        for g in "${_cg[@]}"; do
+            for r in "${ARG_REMOVE[@]}"; do [ "$(echo "${g%%:*}" | xargs)" != "$r" ] || continue 2; done
+            ARG_GROUP+=("$g")
+        done
+    fi
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
     [ "$CFG_YES" != "1" ] || ASSUME_YES=1
 }
@@ -252,7 +258,7 @@ add_group() {
     f="$(echo "${1%%:*}" | xargs)"; g="${1#*:}"
     g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
     valid_name "$f" || { warn "NAS 資料夾名稱不正確:$f"; return 1; }
-    [ -n "$g" ] && [[ "$g" != *[,:[:cntrl:]]* ]] || { warn "群組名稱不正確:$g"; return 1; }
+    [ -n "$g" ] && [[ "$g" != *[,:[:cntrl:]]* && ! "$g" =~ ^[0-9]+$ ]] || { warn "群組名稱不正確:$g"; return 1; }
     G_FOLDER+=("$f"); G_GROUP+=("$g")
 }
 
